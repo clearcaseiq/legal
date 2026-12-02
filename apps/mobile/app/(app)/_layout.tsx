@@ -203,6 +203,23 @@ export default function AppLayout() {
               headerBackTitle: 'Back',
             }}
           />
+          {[
+            { name: 'team/[userId]', title: 'Team chat' },
+            { name: 'signatures', title: 'Signatures' },
+            { name: 'firm', title: 'Overview & analytics' },
+          ].map((screen) => (
+            <Stack.Screen
+              key={screen.name}
+              name={screen.name}
+              options={{
+                headerShown: true,
+                title: screen.title,
+                headerStyle: { backgroundColor: colors.nav },
+                headerTintColor: '#fff',
+                headerBackTitle: 'Back',
+              }}
+            />
+          ))}
         </Stack>
       </View>
     </AttorneyDashboardProvider>

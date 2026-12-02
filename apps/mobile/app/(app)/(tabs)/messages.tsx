@@ -24,6 +24,7 @@ import {
 } from '../../../src/lib/api'
 import { InlineErrorBanner } from '../../../src/components/InlineErrorBanner'
 import { ScreenState } from '../../../src/components/ScreenState'
+import { MentionsList, TeamChatList } from '../../../src/components/TeamMessaging'
 import { colors, radii, space, shadows } from '../../../src/theme/tokens'
 import { formatClaimType } from '../../../src/lib/formatLead'
 import { buildPlaintiffCaseStageSummary } from '../../../src/lib/plaintiffCaseStage'
@@ -38,7 +39,40 @@ export default function MessagesScreen() {
   return <AttorneyMessagesScreen />
 }
 
+/** Mirrors the web Messages hub: client threads, team chat, and mentions. */
+const ATTORNEY_SEGMENTS = [
+  { id: 'clients', label: 'Clients' },
+  { id: 'team', label: 'Team' },
+  { id: 'mentions', label: 'Mentions' },
+] as const
+
 function AttorneyMessagesScreen() {
+  const [segment, setSegment] = useState<(typeof ATTORNEY_SEGMENTS)[number]['id']>('clients')
+  return (
+    <View style={styles.container}>
+      <View style={styles.segmentBar}>
+        {ATTORNEY_SEGMENTS.map((s) => {
+          const on = segment === s.id
+          return (
+            <TouchableOpacity
+              key={s.id}
+              style={[styles.segment, on && styles.segmentOn]}
+              onPress={() => setSegment(s.id)}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: on }}
+              activeOpacity={0.85}
+            >
+              <Text style={[styles.segmentText, on && styles.segmentTextOn]}>{s.label}</Text>
+            </TouchableOpacity>
+          )
+        })}
+      </View>
+      {segment === 'clients' ? <ClientThreads /> : segment === 'team' ? <TeamChatList /> : <MentionsList />}
+    </View>
+  )
+}
+
+function ClientThreads() {
   const [rooms, setRooms] = useState<AttorneyChatRoom[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -326,6 +360,19 @@ function PlaintiffMessagesScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.surface },
+  segmentBar: {
+    flexDirection: 'row',
+    gap: space.xs,
+    marginHorizontal: space.lg,
+    marginTop: space.md,
+    padding: 4,
+    borderRadius: radii.lg,
+    backgroundColor: colors.border,
+  },
+  segment: { flex: 1, paddingVertical: space.sm, borderRadius: radii.md, alignItems: 'center' },
+  segmentOn: { backgroundColor: colors.card, ...shadows.soft },
+  segmentText: { fontSize: 14, fontWeight: '700', color: colors.textSecondary },
+  segmentTextOn: { color: colors.text },
   list: { padding: space.lg, paddingBottom: space.xxl },
   listEmpty: { flexGrow: 1, justifyContent: 'center' },
   card: {

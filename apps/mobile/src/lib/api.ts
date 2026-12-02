@@ -1340,3 +1340,394 @@ export async function createLeadExpense(
   const { data } = await api.post(`/v1/attorney-dashboard/leads/${leadId}/expenses`, payload)
   return data
 }
+
+const leadPath = (leadId: string, rest = '') => `/v1/attorney-dashboard/leads/${leadId}${rest}`
+
+// ---- Resolution: settlement waterfall + demand letters ----------------------
+
+export type SettlementLien = { id: string; name: string; type: string | null; status: string; asserted: number; final: number; negotiated: boolean; savings: number }
+
+export type CaseSettlement = {
+  gross: number
+  grossIsEstimate: boolean
+  contingencyPct: number
+  attorneyFee: number
+  costs: number
+  liens: SettlementLien[]
+  liensAsserted: number
+  liensFinal: number
+  lienSavings: number
+  netToClient: number
+  netPct: number
+  warnings: Array<{ level: 'danger' | 'warning' | 'info'; message: string }>
+  status: 'draft' | 'finalized' | 'disbursed'
+  finalizedAt: string | null
+  disbursedAt: string | null
+}
+
+export async function getCaseSettlement(leadId: string): Promise<CaseSettlement> {
+  const { data } = await api.get(leadPath(leadId, '/settlement'))
+  return data
+}
+
+export type DemandLetterSummary = {
+  id: string
+  title: string | null
+  targetAmount: number
+  status: 'DRAFT' | 'FINAL' | 'SENT'
+  recipient: { name: string; address?: string; email?: string } | null
+  reviewStatus: 'pending' | 'approved' | null
+  finalizedAt: string | null
+  sentAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export async function getDemandLetters(leadId: string): Promise<DemandLetterSummary[]> {
+  const { data } = await api.get(leadPath(leadId, '/demand-letters'))
+  return Array.isArray(data?.letters) ? data.letters : []
+}
+
+export async function markDemandLetterSent(leadId: string, demandId: string): Promise<void> {
+  await api.post(leadPath(leadId, `/demand-letters/${demandId}/send`), {})
+}
+
+// ---- Claim: liability, damages, medical timeline, insurance ---------------
+
+export type LiabilityRecord = {
+  faultTheory: string | null
+  faultPosture: string
+  defendantFaultPct: number
+  comparativeNegPct: number
+  policeReportStatus: string
+  policeReportNumber: string | null
+  citationIssuedTo: string | null
+  witnessCount: number
+  hasPhotos: boolean
+  hasVideo: boolean
+  strength: number
+  strengthBasis: string[]
+  notes: string | null
+}
+
+export type CaseLiability = {
+  liability: LiabilityRecord | null
+  defendants: Array<{ id: string; name: string; role: string; faultPct: number | null; insurerName: string | null; counselName: string | null; counselFirm: string | null }>
+  evidence: Array<{ id: string; type: string; status: string; description: string | null; witnessName?: string | null; date: string | null }>
+}
+
+export async function getCaseLiability(leadId: string): Promise<CaseLiability> {
+  const { data } = await api.get(leadPath(leadId, '/liability'))
+  return {
+    liability: data?.liability ?? null,
+    defendants: Array.isArray(data?.defendants) ? data.defendants : [],
+    evidence: Array.isArray(data?.evidence) ? data.evidence : [],
+  }
+}
+
+export type DamagesSummary = {
+  medical: { billed: number; paid: number; outstanding: number; claimed: number }
+  measure: 'billed' | 'paid_or_owed'
+  futureMedical: number
+  lostWages: number
+  lostEarningCapacity: number
+  propertyDamage: number
+  outOfPocket: number
+  other: number
+  totals: { specials: number; future: number; grand: number }
+  itemCount: number
+}
+
+export async function getCaseDamages(leadId: string): Promise<{ summary: DamagesSummary | null; itemCount: number }> {
+  const { data } = await api.get(leadPath(leadId, '/damages'))
+  return { summary: data?.summary ?? null, itemCount: Array.isArray(data?.items) ? data.items.length : 0 }
+}
+
+export type MedicalTimeline = {
+  entries: Array<{ id: string; provider: string; specialty: string | null; visitType: string; startDate: string | null; endDate: string | null; status: string; diagnosis: string | null; billedAmount: number | null; isFuture: boolean }>
+  status: { treatmentStatus: string; mmi: boolean; mmiDate: string | null; stillTreating: boolean; futureTreatment: string | null }
+  providerCount: number
+  visitCount: number
+  firstTreatmentDate: string | null
+  lastTreatmentDate: string | null
+  gaps: Array<{ afterDate: string; beforeDate: string; gapDays: number }>
+  billedTotal: number
+}
+
+export async function getCaseMedicalTimeline(leadId: string): Promise<MedicalTimeline | null> {
+  const { data } = await api.get(leadPath(leadId, '/medical-timeline'))
+  return data?.timeline ?? null
+}
+
+export type InsurancePolicy = {
+  id: string
+  carrierName: string
+  policyNumber: string | null
+  policyLimit: number | null
+  adjusterName: string | null
+  adjusterEmail: string | null
+  adjusterPhone: string | null
+  insuredParty: string | null
+  coverageType: string | null
+  claimNumber: string | null
+  claimStatus: string
+  coverageConfirmed: boolean
+  liabilityDecision: string | null
+}
+
+export async function getCaseInsurancePolicies(leadId: string): Promise<InsurancePolicy[]> {
+  const { data } = await api.get(leadPath(leadId, '/insurance'))
+  return Array.isArray(data) ? data : []
+}
+
+// ---- Overview: client info, case name, lifecycle, portal invite, contact log
+
+export type ClientContact = {
+  firstName: string | null
+  lastName: string | null
+  email: string | null
+  phone: string | null
+  addressLine1: string | null
+  addressLine2: string | null
+  city: string | null
+  state: string | null
+  postalCode: string | null
+}
+
+export async function getClientContact(leadId: string): Promise<ClientContact> {
+  const { data } = await api.get(leadPath(leadId, '/client-contact'))
+  return data
+}
+
+export async function updateClientContact(leadId: string, payload: Partial<ClientContact>): Promise<ClientContact> {
+  const { data } = await api.patch(leadPath(leadId, '/client-contact'), payload)
+  return data?.contact ?? data
+}
+
+export async function updateCaseName(leadId: string, caseName: string | null): Promise<void> {
+  await api.patch(leadPath(leadId, '/case-name'), { caseName })
+}
+
+export const CLOSE_REASONS = [
+  { value: 'settled', label: 'Settled' },
+  { value: 'verdict', label: 'Verdict' },
+  { value: 'dropped', label: 'Dropped' },
+  { value: 'client_withdrew', label: 'Client withdrew' },
+  { value: 'referred_out', label: 'Referred out' },
+  { value: 'other', label: 'Other' },
+] as const
+
+export async function closeCase(leadId: string, reason: string): Promise<{ caseStage: string }> {
+  const { data } = await api.post(leadPath(leadId, '/close'), { reason })
+  return data
+}
+
+export async function reopenCase(leadId: string): Promise<{ caseStage: string }> {
+  const { data } = await api.post(leadPath(leadId, '/reopen'), {})
+  return data
+}
+
+export type ClientInviteState = {
+  state: 'active' | 'invited' | 'not_invited'
+  email: string | null
+  hasAccount: boolean
+  inviteCount: number
+  lastInvitedAt: string | null
+  nextInviteAt: string | null
+  limitReached: boolean
+}
+
+export async function getClientInvite(leadId: string): Promise<ClientInviteState> {
+  const { data } = await api.get(leadPath(leadId, '/client-invite'))
+  return data
+}
+
+export async function sendClientInvite(leadId: string): Promise<ClientInviteState> {
+  const { data } = await api.post(leadPath(leadId, '/client-invite'), {})
+  return data
+}
+
+export type ContactLogEntry = {
+  id: string
+  contactType: string
+  contactMethod: string | null
+  status: string | null
+  scheduledAt: string | null
+  completedAt: string | null
+  notes: string | null
+  createdAt: string
+}
+
+export async function getContactLog(leadId: string): Promise<ContactLogEntry[]> {
+  const { data } = await api.get(leadPath(leadId, '/contacts'))
+  return Array.isArray(data) ? data : []
+}
+
+// ---- Video call (Zoom) -------------------------------------------------------
+
+export async function getZoomStatus(): Promise<{ configured: boolean; connected: boolean }> {
+  const { data } = await api.get('/v1/attorney-zoom/status')
+  return { configured: Boolean(data?.configured), connected: Boolean(data?.connected) }
+}
+
+export async function connectZoom(): Promise<string | null> {
+  const { data } = await api.post('/v1/attorney-zoom/connect', {})
+  return data?.authorizeUrl ?? null
+}
+
+export async function startCaseVideoCall(leadId: string): Promise<{ startUrl: string | null; joinUrl: string | null; clientNotified: boolean }> {
+  const { data } = await api.post(leadPath(leadId, '/video-call'), {})
+  return { startUrl: data?.startUrl ?? null, joinUrl: data?.joinUrl ?? null, clientNotified: Boolean(data?.clientNotified) }
+}
+
+// ---- E-sign -------------------------------------------------------------------
+
+export type EnvelopeStatus = 'draft' | 'sent' | 'viewed' | 'signed' | 'declined' | 'voided' | 'expired'
+
+export type DocumentEnvelope = {
+  id: string
+  documentType: string
+  title: string
+  signerName: string
+  signerEmail: string
+  status: EnvelopeStatus
+  sentAt?: string | null
+  viewedAt?: string | null
+  signedAt?: string | null
+  createdAt: string
+  countersignerName?: string | null
+  countersignerEmail?: string | null
+  countersignUrl?: string | null
+  clientSignedAt?: string | null
+}
+
+export async function getCaseEnvelopes(leadId: string): Promise<DocumentEnvelope[]> {
+  const { data } = await api.get(`/v1/documents/leads/${leadId}/envelopes`)
+  return Array.isArray(data?.envelopes) ? data.envelopes : []
+}
+
+export async function remindEnvelope(leadId: string, envelopeId: string): Promise<void> {
+  await api.post(`/v1/documents/leads/${leadId}/envelopes/${envelopeId}/remind`)
+}
+
+export type CountersignItem = {
+  id: string
+  leadId: string
+  title: string
+  documentType: string
+  clientName: string
+  clientSignedAt: string
+  countersignUrl: string | null
+}
+
+export async function getCountersignQueue(): Promise<CountersignItem[]> {
+  const { data } = await api.get('/v1/documents/countersign-queue')
+  return Array.isArray(data?.items) ? data.items : []
+}
+
+export async function resendCountersignEmail(envelopeId: string): Promise<void> {
+  await api.post(`/v1/documents/envelopes/${envelopeId}/resend-countersign`)
+}
+
+export type FirmEnvelope = DocumentEnvelope & { leadId: string; clientName: string | null; claimType: string | null }
+
+export async function getAllEnvelopes(): Promise<FirmEnvelope[]> {
+  const { data } = await api.get('/v1/attorney-dashboard/document-envelopes')
+  return Array.isArray(data) ? data : []
+}
+
+// ---- Team chat + mentions ------------------------------------------------------
+
+export type FirmColleague = {
+  userId: string
+  name: string
+  email: string
+  role: string | null
+  title: string | null
+  isAttorney: boolean
+  lastMessage: { body: string; at: string; fromMe: boolean } | null
+  lastMessageAt: string | null
+  unreadCount: number
+}
+
+export async function getFirmColleagues(): Promise<{ colleagues: FirmColleague[]; unreadTotal: number }> {
+  const { data } = await api.get('/v1/firm-dashboard/colleagues')
+  return { colleagues: Array.isArray(data?.colleagues) ? data.colleagues : [], unreadTotal: Number(data?.unreadTotal) || 0 }
+}
+
+export type DirectMessage = { id: string; body: string; at: string; fromMe: boolean; pending?: boolean }
+
+export async function getDirectMessages(userId: string): Promise<{ colleague: { userId: string; name: string } | null; messages: DirectMessage[] }> {
+  const { data } = await api.get(`/v1/firm-dashboard/direct-messages/${userId}`)
+  return { colleague: data?.colleague ?? null, messages: Array.isArray(data?.messages) ? data.messages : [] }
+}
+
+export async function sendDirectMessage(userId: string, body: string): Promise<DirectMessage> {
+  const { data } = await api.post(`/v1/firm-dashboard/direct-messages/${userId}`, { body })
+  return data?.message
+}
+
+export type ActivityItem = { id: string; author: string; snippet: string; threadTitle: string | null; caseName: string | null; claimType: string | null; leadId: string; at: string }
+
+export async function getFirmActivity(): Promise<{ mentions: ActivityItem[]; discussion: ActivityItem[] }> {
+  const { data } = await api.get('/v1/attorney-dashboard/activity')
+  return {
+    mentions: Array.isArray(data?.mentions) ? data.mentions : [],
+    discussion: Array.isArray(data?.discussion) ? data.discussion : [],
+  }
+}
+
+// ---- Workflow + referrals --------------------------------------------------------
+
+export type WorkflowStep = { id: string; title: string; status: 'pending' | 'done' | 'skipped'; assignedName: string | null; dueDate: string | null; required: boolean; readOnly?: boolean }
+
+export type CaseWorkflow = {
+  id: string
+  name: string
+  totalSteps: number
+  completedSteps: number
+  currentPhaseOrder: number | null
+  phases: Array<{ name: string; order: number; totalSteps: number; completedSteps: number; stages: Array<{ name: string; order: number; steps: WorkflowStep[] }> }>
+}
+
+export async function getCaseWorkflow(leadId: string): Promise<CaseWorkflow | null> {
+  const { data } = await api.get(leadPath(leadId, '/workflow'))
+  return data?.workflow ?? null
+}
+
+export async function updateWorkflowStep(leadId: string, itemId: string, status: WorkflowStep['status']): Promise<void> {
+  await api.patch(leadPath(leadId, `/workflow/items/${itemId}`), { status })
+}
+
+export type CaseCollaboration = {
+  referrals: any[]
+  shares: any[]
+  coCounsel: any[]
+}
+
+export async function getCaseCollaboration(leadId: string): Promise<CaseCollaboration> {
+  const [referrals, shares, coCounsel] = await Promise.allSettled([
+    api.get(leadPath(leadId, '/referrals')),
+    api.get(leadPath(leadId, '/case-shares')),
+    api.get(leadPath(leadId, '/co-counsel')),
+  ])
+  const list = (r: PromiseSettledResult<{ data: unknown }>) =>
+    r.status === 'fulfilled' && Array.isArray(r.value.data) ? (r.value.data as any[]) : []
+  return { referrals: list(referrals), shares: list(shares), coCounsel: list(coCounsel) }
+}
+
+// ---- Firm analytics ----------------------------------------------------------------
+
+export type FirmIntelligence = {
+  caseLevel: Array<{ leadId: string; claimType: string | null; venueState: string | null; cost: number; outcome: number | null; durationDays: number | null }>
+  firmLevel: {
+    profitabilityByCaseType?: Array<Record<string, any>>
+    attorneyPerformance?: Array<Record<string, any>>
+    forecast?: { nextQuarterFees: number; nextQuarterSpend: number; projectedRoi: number }
+  } | null
+}
+
+export async function getFirmIntelligence(): Promise<FirmIntelligence> {
+  const { data } = await api.get('/v1/attorney-dashboard/analytics/intelligence')
+  return { caseLevel: Array.isArray(data?.caseLevel) ? data.caseLevel : [], firmLevel: data?.firmLevel ?? null }
+}

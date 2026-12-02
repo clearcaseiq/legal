@@ -43,6 +43,9 @@ import {
   updateCaseTask,
   updateLeadStatus,
   updatePlaintiffCaseStatus,
+  getCaseTime,
+  getLeadExpenses,
+  type CaseTimeResponse,
   type LeadEvidenceFile,
   type LeadQualityDetails,
   type NegotiationEvent,
@@ -62,6 +65,37 @@ import { colors, radii, space, shadows } from '../../../src/theme/tokens'
 import { formatClaimType, formatLifecycleState, formatStatus, leadLabel, parseFacts } from '../../../src/lib/formatLead'
 import { webLink } from '../../../src/lib/legalLinks'
 import { InsuranceReviewCard, MedicalReviewCard, SceneDiagramCard } from '../../../src/components/CaseReviewCards'
+import { BillingEntrySheet, type BillingEntryKind } from '../../../src/components/BillingEntrySheet'
+import {
+  CaseActivityCard,
+  CaseControlsCard,
+  ClientInfoCard,
+  DamagesCard,
+  DemandLettersCard,
+  ESignCard,
+  InsurancePoliciesCard,
+  LiabilityCard,
+  MedicalTimelineCard,
+  ReferralsCard,
+  SettlementCard,
+  WorkflowCard,
+} from '../../../src/components/CaseWorkspaceCards'
+import { useAuth } from '../../../src/contexts/AuthContext'
+
+/** Mirrors the web case workspace tabs (app/src/features/casework/caseSections.ts). */
+const CASE_TABS = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'tasks', label: 'Tasks' },
+  { id: 'documents', label: 'Documents' },
+  { id: 'claim', label: 'Claim' },
+  { id: 'resolution', label: 'Resolution' },
+  { id: 'billing', label: 'Billing' },
+] as const
+type CaseTab = (typeof CASE_TABS)[number]['id']
+
+function toCaseTab(value?: string): CaseTab {
+  return CASE_TABS.some((t) => t.id === value) ? (value as CaseTab) : 'overview'
+}
 
 type AcceptOptions = {
   conflictAcknowledged?: boolean
@@ -93,7 +127,18 @@ const NEGOTIATION_TYPES = [
 
 export default function LeadDetailScreen() {
   const insets = useSafeAreaInsets()
-  const { id, action, paid } = useLocalSearchParams<{ id: string; action?: string; paid?: string }>()
+  const { id, action, paid, tab: tabParam } = useLocalSearchParams<{
+    id: string
+    action?: string
+    paid?: string
+    tab?: string
+  }>()
+  const { user } = useAuth()
+  const [tab, setTab] = useState<CaseTab>(() => toCaseTab(tabParam))
+  const [billingTime, setBillingTime] = useState<CaseTimeResponse | null>(null)
+  const [billingCosts, setBillingCosts] = useState<number | null>(null)
+  const [billingError, setBillingError] = useState<string | null>(null)
+  const [entryKind, setEntryKind] = useState<BillingEntryKind | null>(null)
   const { data: dashboardData, refresh: refreshDashboard } = useAttorneyDashboardData()
   const hasFocusedOnceRef = useRef(false)
   const [lead, setLead] = useState<any>(null)
@@ -343,6 +388,29 @@ export default function LeadDetailScreen() {
       .filter((task) => Number.isFinite(task.ts) && task.ts <= horizon)
       .sort((a, b) => a.ts - b.ts)
   }, [caseTasks])
+
+  useEffect(() => {
+    if (tabParam) setTab(toCaseTab(tabParam))
+  }, [tabParam])
+
+  // Pre-acceptance review has no tabs, so every section renders in one scroll.
+  const showTab = (t: CaseTab) => !canWorkCase || tab === t
+
+  const loadBilling = useCallback(async () => {
+    if (!id) return
+    setBillingError(null)
+    const [time, costs] = await Promise.allSettled([getCaseTime(id), getLeadExpenses(id)])
+    if (time.status === 'fulfilled') setBillingTime(time.value)
+    if (costs.status === 'fulfilled') setBillingCosts(costs.value.reduce((sum, c) => sum + (Number(c.amount) || 0), 0))
+    if (time.status === 'rejected' && costs.status === 'rejected') {
+      setBillingError(getApiErrorMessage(time.reason))
+    }
+  }, [id])
+
+  useEffect(() => {
+    if (canWorkCase && tab === 'billing') void loadBilling()
+  }, [canWorkCase, tab, loadBilling])
+
   const venueText = [assessment.venueCounty, assessment.venueState].filter(Boolean).join(', ') || '—'
   const lifecycleHelp =
     lifecycleState === 'manual_review_needed'
@@ -734,6 +802,80 @@ export default function LeadDetailScreen() {
     }
   }
 
+  const openCaseAi = (rose?: boolean) =>
+    id && router.push({ pathname: '/(app)/case-ai', params: rose ? { leadId: id, tab: 'rose' } : { leadId: id } })
+  const openTaskQueue = () =>
+    id && router.push({ pathname: '/(app)/tasks', params: { leadId: id, caseLabel: caseTasksLabel } })
+  const openRoute = (pathname: '/(app)/request-docs' | '/(app)/files' | '/(app)/contacts' | '/(app)/notes' | '/(app)/schedule-consult' | '/(app)/billing') =>
+    id && router.push({ pathname, params: { leadId: id } })
+
+  const tabActions: Record<CaseTab, Array<{ icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void }>> = {
+    overview: [
+      { icon: 'chatbubbles-outline', label: 'Message', onPress: () => { void openInAppChat() } },
+      { icon: 'calendar-outline', label: 'Schedule', onPress: () => openRoute('/(app)/schedule-consult') },
+      { icon: 'people-outline', label: 'Contacts', onPress: () => openRoute('/(app)/contacts') },
+      { icon: 'create-outline', label: 'Notes', onPress: () => openRoute('/(app)/notes') },
+    ],
+    tasks: [
+      { icon: 'checkbox-outline', label: 'Task queue', onPress: openTaskQueue },
+      { icon: 'sparkles-outline', label: 'AI Copilot', onPress: () => openCaseAi() },
+      { icon: 'hardware-chip-outline', label: 'Rose', onPress: () => openCaseAi(true) },
+    ],
+    documents: [
+      { icon: 'document-attach-outline', label: 'Doc requests', onPress: () => openRoute('/(app)/request-docs') },
+      { icon: 'folder-outline', label: 'Files', onPress: () => openRoute('/(app)/files') },
+    ],
+    claim: [],
+    resolution: [],
+    billing: [],
+  }
+
+  const renderTaskRows = (limit: number) =>
+    caseTasksNext30.length > 0 ? (
+      caseTasksNext30.slice(0, limit).map((task) => {
+        const overdue = task.ts < todayStartMs
+        const completing = actionBusy === `task:${task.id}`
+        return (
+          <View key={task.id} style={styles.taskRow}>
+            <TouchableOpacity
+              style={styles.taskCheckbox}
+              onPress={() => { void handleCompleteTask(task) }}
+              disabled={completing}
+              activeOpacity={0.7}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: false, disabled: completing }}
+              accessibilityLabel={`Mark "${task.title}" complete`}
+            >
+              {completing ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Ionicons
+                  name={overdue ? 'alert-circle' : 'ellipse-outline'}
+                  size={20}
+                  color={overdue ? colors.danger : colors.primary}
+                />
+              )}
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.taskRowBody} onPress={openTaskQueue} activeOpacity={0.85}>
+              <Text style={styles.taskRowTitle} numberOfLines={1}>{task.title}</Text>
+              <Text style={[styles.taskRowMeta, overdue && styles.taskRowMetaOverdue]}>
+                {[
+                  // Rose raises these; a person still actions them.
+                  isAiTask(task.taskType) ? 'Rose' : null,
+                  `${overdue ? 'Overdue · ' : 'Due '}${fmtFull(task.dueDate)}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </Text>
+            </TouchableOpacity>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </View>
+        )
+      })
+    ) : (
+      <Text style={styles.emptyOverviewText}>No tasks due in the next 30 days.</Text>
+    )
+
   if (loading) {
     return <ScreenState title="Loading case" message="Fetching the latest case details." loading />
   }
@@ -758,6 +900,7 @@ export default function LeadDetailScreen() {
       <ScrollView
         style={styles.container}
         contentContainerStyle={[styles.scrollPad, { paddingBottom: 120 + insets.bottom }]}
+        stickyHeaderIndices={canWorkCase ? [1] : undefined}
       >
         <View style={styles.hero}>
           {plaintiff ? <Text style={styles.heroPlaintiff}>{plaintiff}</Text> : null}
@@ -766,7 +909,30 @@ export default function LeadDetailScreen() {
           {lifecycleLabel ? <Text style={styles.heroLifecycle}>{lifecycleLabel}</Text> : null}
         </View>
 
-        {canWorkCase && suggestedNext?.title ? (
+        {/* Always the second child so stickyHeaderIndices can pin the tab bar. */}
+        <View style={canWorkCase ? styles.tabBarWrap : undefined}>
+          {canWorkCase ? (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabBar}>
+              {CASE_TABS.map((t) => {
+                const on = tab === t.id
+                return (
+                  <TouchableOpacity
+                    key={t.id}
+                    style={[styles.tabItem, on && styles.tabItemOn]}
+                    onPress={() => setTab(t.id)}
+                    activeOpacity={0.85}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: on }}
+                  >
+                    <Text style={[styles.tabItemText, on && styles.tabItemTextOn]}>{t.label}</Text>
+                  </TouchableOpacity>
+                )
+              })}
+            </ScrollView>
+          ) : null}
+        </View>
+
+        {canWorkCase && tab === 'overview' && suggestedNext?.title ? (
           <TouchableOpacity
             style={styles.nextStepCard}
             onPress={() =>
@@ -791,84 +957,16 @@ export default function LeadDetailScreen() {
         ) : null}
 
         {canWorkCase ? (
-        <View style={styles.quickLinks}>
-          <TouchableOpacity style={styles.quickLink} onPress={() => { void openInAppChat() }} activeOpacity={0.85}>
-            <Ionicons name="chatbubbles-outline" size={18} color={colors.primary} />
-            <Text style={styles.quickLinkText}>Message</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.quickLink}
-            onPress={() => id && router.push({ pathname: '/(app)/schedule-consult', params: { leadId: id } })}
-            activeOpacity={0.85}
-          >
-            <Ionicons name="calendar-outline" size={18} color={colors.primary} />
-            <Text style={styles.quickLinkText}>Schedule</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.quickLink}
-            onPress={() => id && router.push({ pathname: '/(app)/tasks', params: { leadId: id, caseLabel: caseTasksLabel } })}
-            activeOpacity={0.85}
-          >
-            <Ionicons name="checkbox-outline" size={18} color={colors.primary} />
-            <Text style={styles.quickLinkText}>Tasks</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.quickLink}
-            onPress={() => id && router.push({ pathname: '/(app)/request-docs', params: { leadId: id } })}
-            activeOpacity={0.85}
-          >
-            <Ionicons name="document-attach-outline" size={18} color={colors.primary} />
-            <Text style={styles.quickLinkText}>Doc requests</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.quickLink}
-            onPress={() => id && router.push({ pathname: '/(app)/contacts', params: { leadId: id } })}
-            activeOpacity={0.85}
-          >
-            <Ionicons name="people-outline" size={18} color={colors.primary} />
-            <Text style={styles.quickLinkText}>Contacts</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.quickLink}
-            onPress={() => id && router.push({ pathname: '/(app)/notes', params: { leadId: id } })}
-            activeOpacity={0.85}
-          >
-            <Ionicons name="create-outline" size={18} color={colors.primary} />
-            <Text style={styles.quickLinkText}>Notes</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.quickLink}
-            onPress={() => id && router.push({ pathname: '/(app)/billing', params: { leadId: id } })}
-            activeOpacity={0.85}
-          >
-            <Ionicons name="card-outline" size={18} color={colors.primary} />
-            <Text style={styles.quickLinkText}>Billing</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.quickLink}
-            onPress={() => id && router.push({ pathname: '/(app)/files', params: { leadId: id } })}
-            activeOpacity={0.85}
-          >
-            <Ionicons name="folder-outline" size={18} color={colors.primary} />
-            <Text style={styles.quickLinkText}>Files</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.quickLink}
-            onPress={() => id && router.push({ pathname: '/(app)/case-ai', params: { leadId: id } })}
-            activeOpacity={0.85}
-          >
-            <Ionicons name="sparkles-outline" size={18} color={colors.primary} />
-            <Text style={styles.quickLinkText}>AI Copilot</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.quickLink}
-            onPress={() => id && router.push({ pathname: '/(app)/case-ai', params: { leadId: id, tab: 'rose' } })}
-            activeOpacity={0.85}
-          >
-            <Ionicons name="hardware-chip-outline" size={18} color={colors.primary} />
-            <Text style={styles.quickLinkText}>Rose</Text>
-          </TouchableOpacity>
-        </View>
+          tabActions[tab].length > 0 ? (
+            <View style={styles.quickLinks}>
+              {tabActions[tab].map((a) => (
+                <TouchableOpacity key={a.label} style={styles.quickLink} onPress={a.onPress} activeOpacity={0.85}>
+                  <Ionicons name={a.icon} size={18} color={colors.primary} />
+                  <Text style={styles.quickLinkText}>{a.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          ) : null
         ) : canDecide ? (
           <View style={styles.lockedToolsCard}>
             <Ionicons name="lock-closed-outline" size={18} color={colors.textSecondary} />
@@ -920,6 +1018,7 @@ export default function LeadDetailScreen() {
           </View>
         ) : null}
 
+        {showTab('overview') ? (
         <View style={styles.card}>
           <Row icon="location-outline" label="Venue" value={[assessment.venueCounty, assessment.venueState].filter(Boolean).join(', ') || '—'} />
           {plaintiff ? <Row icon="person-outline" label="Plaintiff" value={plaintiff} /> : null}
@@ -961,7 +1060,9 @@ export default function LeadDetailScreen() {
             />
           )}
         </View>
+        ) : null}
 
+        {showTab('overview') ? (
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Case overview</Text>
 
@@ -994,61 +1095,14 @@ export default function LeadDetailScreen() {
             <View style={styles.sectionHeader}>
               <Text style={styles.overviewLabel}>Tasks (next 30 days)</Text>
               <TouchableOpacity
-                onPress={() => id && router.push({ pathname: '/(app)/tasks', params: { leadId: id, caseLabel: caseTasksLabel } })}
+                onPress={() => setTab('tasks')}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 activeOpacity={0.7}
               >
                 <Text style={styles.viewAllLink}>View all</Text>
               </TouchableOpacity>
             </View>
-            {caseTasksNext30.length > 0 ? (
-              caseTasksNext30.slice(0, 4).map((task) => {
-                const overdue = task.ts < todayStartMs
-                const completing = actionBusy === `task:${task.id}`
-                return (
-                  <View key={task.id} style={styles.taskRow}>
-                    <TouchableOpacity
-                      style={styles.taskCheckbox}
-                      onPress={() => { void handleCompleteTask(task) }}
-                      disabled={completing}
-                      activeOpacity={0.7}
-                      accessibilityRole="checkbox"
-                      accessibilityState={{ checked: false, disabled: completing }}
-                      accessibilityLabel={`Mark "${task.title}" complete`}
-                    >
-                      {completing ? (
-                        <ActivityIndicator size="small" color={colors.primary} />
-                      ) : (
-                        <Ionicons
-                          name={overdue ? 'alert-circle' : 'ellipse-outline'}
-                          size={20}
-                          color={overdue ? colors.danger : colors.primary}
-                        />
-                      )}
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.taskRowBody}
-                      onPress={() => id && router.push({ pathname: '/(app)/tasks', params: { leadId: id, caseLabel: caseTasksLabel } })}
-                      activeOpacity={0.85}
-                    >
-                      <Text style={styles.taskRowTitle} numberOfLines={1}>{task.title}</Text>
-                      <Text style={[styles.taskRowMeta, overdue && styles.taskRowMetaOverdue]}>
-                        {[
-                          // Rose raises these; a person still actions them.
-                          isAiTask(task.taskType) ? 'Rose' : null,
-                          `${overdue ? 'Overdue · ' : 'Due '}${fmtFull(task.dueDate)}`,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </Text>
-                    </TouchableOpacity>
-                    <Ionicons name="chevron-forward" size={16} color={colors.muted} />
-                  </View>
-                )
-              })
-            ) : (
-              <Text style={styles.emptyOverviewText}>No tasks due in the next 30 days.</Text>
-            )}
+            {renderTaskRows(4)}
           </View>
           ) : null}
 
@@ -1072,7 +1126,58 @@ export default function LeadDetailScreen() {
             />
           </View>
         </View>
+        ) : null}
 
+        {canWorkCase && tab === 'overview' && id ? (
+          <>
+            <CaseControlsCard
+              leadId={id}
+              caseName={assessment?.caseName || null}
+              closed={String(assessment?.caseStage || lead?.caseStage || '').toUpperCase() === 'CLOSED' || Boolean(assessment?.closedAt)}
+              onChanged={() => { void loadLead() }}
+            />
+            <ClientInfoCard leadId={id} />
+            <CaseActivityCard
+              leadId={id}
+              submittedAt={openedAtRaw}
+              retainedAt={retainedAtRaw}
+              evidenceFiles={evidenceFiles}
+              negotiations={negotiations}
+            />
+          </>
+        ) : null}
+
+        {canWorkCase && tab === 'tasks' ? (
+          <>
+            {id ? <WorkflowCard leadId={id} /> : null}
+            <View style={styles.card}>
+              <View style={styles.sectionHeader}>
+                <Text style={styles.cardTitle}>Tasks (next 30 days)</Text>
+                <Text style={styles.sectionCount}>{caseTasksNext30.length}</Text>
+              </View>
+              {renderTaskRows(20)}
+              <TouchableOpacity style={[styles.inlineAction, styles.inlineActionSpaced]} onPress={openTaskQueue} activeOpacity={0.85}>
+                <Text style={styles.inlineActionText}>Open the full task queue</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>AI help on this case</Text>
+              <Text style={styles.qualitySummary}>
+                Ask Copilot about the file, or let Rose review the case and suggest tasks for you to approve.
+              </Text>
+              <View style={styles.inlineActionRow}>
+                <TouchableOpacity style={styles.inlineAction} onPress={() => openCaseAi()} activeOpacity={0.85}>
+                  <Text style={styles.inlineActionText}>Ask Copilot</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.inlineAction} onPress={() => openCaseAi(true)} activeOpacity={0.85}>
+                  <Text style={styles.inlineActionText}>Open Rose</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </>
+        ) : null}
+
+        {showTab('claim') ? (
         <View style={styles.card}>
           <View style={styles.sectionHeader}>
             <Text style={styles.cardTitle}>Case Snapshot</Text>
@@ -1125,7 +1230,9 @@ export default function LeadDetailScreen() {
             </View>
           ) : null}
         </View>
+        ) : null}
 
+        {showTab('overview') ? (
         <View style={styles.card}>
           <View style={styles.sectionHeader}>
             <Text style={styles.cardTitle}>Conflict check</Text>
@@ -1142,8 +1249,9 @@ export default function LeadDetailScreen() {
             {actionBusy === 'conflict' ? <ActivityIndicator color={colors.primary} /> : <Text style={styles.inlineActionText}>Run conflict check</Text>}
           </TouchableOpacity>
         </View>
+        ) : null}
 
-        {canWorkCase ? (
+        {canWorkCase && tab === 'overview' ? (
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Case status updates</Text>
           <Text style={styles.qualitySummary}>Update your internal pipeline or send a plaintiff-facing stage update.</Text>
@@ -1169,7 +1277,7 @@ export default function LeadDetailScreen() {
         {/* Working the document pass is post-acceptance casework. Before that
             this is a review-only offer, and the Evidence files card below still
             shows what was uploaded so the accept/decline call is informed (CP-416). */}
-        {canWorkCase ? (
+        {canWorkCase && tab === 'documents' ? (
         <View style={styles.card}>
           <View style={styles.sectionHeader}>
             <Text style={styles.cardTitle}>Document review checklist</Text>
@@ -1192,7 +1300,7 @@ export default function LeadDetailScreen() {
         </View>
         ) : null}
 
-        {canWorkCase ? (
+        {canWorkCase && tab === 'resolution' ? (
         <View style={styles.card}>
           <View style={styles.sectionHeader}>
             <Text style={styles.cardTitle}>Settlement tracker</Text>
@@ -1204,12 +1312,27 @@ export default function LeadDetailScreen() {
           {negotiationSummary.recommendedMove || negotiationSummary.nextMove ? (
             <Text style={styles.qualitySummary}>{negotiationSummary.recommendedMove || negotiationSummary.nextMove}</Text>
           ) : null}
-          <TouchableOpacity style={styles.inlineAction} onPress={() => setNegotiationOpen(true)} activeOpacity={0.85}>
+          <View style={styles.overviewBlock}>
+            <Text style={styles.overviewLabel}>Demand, offer and settlement history</Text>
+            {negotiations.length > 0 ? (
+              negotiations.slice(0, 10).map((event) => (
+                <InfoLine
+                  key={event.id}
+                  label={`${formatNegotiationType(event.eventType)} · ${fmtFull(event.eventDate || event.createdAt)}`}
+                  value={event.amount ? formatMoney(event.amount) : event.notes || '—'}
+                />
+              ))
+            ) : (
+              <Text style={styles.emptyOverviewText}>No demands or offers logged yet.</Text>
+            )}
+          </View>
+          <TouchableOpacity style={[styles.inlineAction, styles.inlineActionSpaced]} onPress={() => setNegotiationOpen(true)} activeOpacity={0.85}>
             <Text style={styles.inlineActionText}>Log offer / demand</Text>
           </TouchableOpacity>
         </View>
         ) : null}
 
+        {showTab('overview') ? (
         <View style={[styles.card, isSolUrgent && styles.warningCard]}>
           <View style={styles.sectionHeader}>
             <Text style={styles.cardTitle}>Statute of limitations alert</Text>
@@ -1250,7 +1373,9 @@ export default function LeadDetailScreen() {
             ) : null}
           </View>
         </View>
+        ) : null}
 
+        {showTab('documents') ? (
         <View style={styles.card}>
           <View style={styles.sectionHeader}>
             <Text style={styles.cardTitle}>Evidence files</Text>
@@ -1293,7 +1418,10 @@ export default function LeadDetailScreen() {
             ))
           )}
         </View>
+        ) : null}
 
+        {showTab('claim') ? (
+        <>
         <View style={styles.card}>
           <Text style={styles.cardTitle}>What the claimant reported</Text>
           <InfoLine label="Incident type" value={formatClaimType(assessment.claimType) || 'Not provided'} />
@@ -1342,8 +1470,56 @@ export default function LeadDetailScreen() {
           )}
         />
         <InsuranceReviewCard facts={facts} />
+        {canWorkCase && id ? (
+          <>
+            <LiabilityCard leadId={id} />
+            <DamagesCard leadId={id} />
+            <MedicalTimelineCard leadId={id} />
+            <InsurancePoliciesCard leadId={id} />
+          </>
+        ) : null}
+        </>
+        ) : null}
 
-        {!canDecide && (
+        {canWorkCase && tab === 'resolution' && id ? (
+          <>
+            <DemandLettersCard leadId={id} />
+            <SettlementCard leadId={id} />
+          </>
+        ) : null}
+
+        {canWorkCase && tab === 'documents' && id ? <ESignCard leadId={id} userEmail={user?.email} /> : null}
+
+        {canWorkCase && tab === 'billing' ? (
+        <View style={styles.card}>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.cardTitle}>Billing</Text>
+            <TouchableOpacity onPress={() => openRoute('/(app)/billing')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <Text style={styles.viewAllLink}>View all</Text>
+            </TouchableOpacity>
+          </View>
+          {billingError ? <InlineErrorBanner message={billingError} onAction={() => { void loadBilling() }} /> : null}
+          <Row icon="time-outline" label="Hours logged" value={billingTime ? String(Math.round(billingTime.totals.totalHours * 10) / 10) : '—'} />
+          <Row icon="cash-outline" label="Billable" value={billingTime ? formatMoney(billingTime.totals.billableAmount) : '—'} />
+          <Row icon="pricetag-outline" label="Case costs" value={billingCosts != null ? formatMoney(billingCosts) : '—'} />
+          <View style={[styles.inlineActionRow, styles.inlineActionSpaced]}>
+            {billingTime?.canLog !== false ? (
+              <TouchableOpacity style={styles.inlineAction} onPress={() => setEntryKind('time')} activeOpacity={0.85}>
+                <Text style={styles.inlineActionText}>Log time</Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity style={styles.inlineAction} onPress={() => setEntryKind('expense')} activeOpacity={0.85}>
+              <Text style={styles.inlineActionText}>Add cost</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.inlineAction} onPress={() => setEntryKind('invoice')} activeOpacity={0.85}>
+              <Text style={styles.inlineActionText}>Invoice</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+        ) : null}
+        {canWorkCase && tab === 'billing' && id ? <ReferralsCard leadId={id} /> : null}
+
+        {!canDecide && showTab('overview') && (
           <View style={styles.infoBanner}>
             <Ionicons name="information-circle-outline" size={20} color={colors.primary} />
             <Text style={styles.infoBannerText}>
@@ -1594,6 +1770,19 @@ export default function LeadDetailScreen() {
         </KeyboardAvoidingView>
       </Modal>
 
+      {id ? (
+        <BillingEntrySheet
+          kind={entryKind}
+          leadId={id}
+          activityTypes={billingTime?.activityTypes || []}
+          onClose={() => setEntryKind(null)}
+          onSaved={() => {
+            setEntryKind(null)
+            void loadBilling()
+          }}
+        />
+      ) : null}
+
       <Modal visible={negotiationOpen} animationType="slide" transparent>
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.modalOverlay}>
           <View style={styles.modalSheet}>
@@ -1804,6 +1993,27 @@ const styles = StyleSheet.create({
     borderColor: colors.primary + '28',
   },
   quickLinkText: { fontSize: 13, fontWeight: '700', color: colors.primaryDark },
+  tabBarWrap: {
+    backgroundColor: colors.surface,
+    marginHorizontal: -space.lg,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
+    marginBottom: space.md,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  tabBar: { gap: space.xs },
+  tabItem: {
+    paddingVertical: space.sm,
+    paddingHorizontal: space.md,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.card,
+  },
+  tabItemOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+  tabItemText: { fontSize: 14, fontWeight: '700', color: colors.textSecondary },
+  tabItemTextOn: { color: '#fff' },
   lockedToolsCard: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -1924,6 +2134,7 @@ const styles = StyleSheet.create({
   },
   inlineActionText: { fontSize: 14, fontWeight: '800', color: colors.primaryDark },
   inlineActionRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space.sm },
+  inlineActionSpaced: { marginTop: space.md },
   inlineActionGhost: {
     flexDirection: 'row',
     alignItems: 'center',

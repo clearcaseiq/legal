@@ -242,6 +242,12 @@ function AttorneyHomeDashboardScreen() {
   // Two colour-coded domains, mirroring the attorney web workspace sidebar.
   const leadgenNav: HubEntry[] = [
     {
+      icon: 'analytics-outline',
+      label: 'Overview & Analytics',
+      description: 'Firm activity, conversion & ROI',
+      onPress: () => router.push('/(app)/firm'),
+    },
+    {
       icon: 'mail-unread-outline',
       label: 'New Matches',
       description: 'Cases awaiting your review',
@@ -285,7 +291,7 @@ function AttorneyHomeDashboardScreen() {
     {
       icon: 'chatbubbles-outline',
       label: 'Messages',
-      description: 'Client & adjuster threads',
+      description: 'Clients, team chat & mentions',
       badge: messagingSummary.unreadCount,
       onPress: () => router.push('/(app)/(tabs)/messages'),
     },
@@ -295,6 +301,12 @@ function AttorneyHomeDashboardScreen() {
       description: 'Requests & uploads',
       badge: Number(qa.documentRequests ?? 0),
       onPress: () => router.push('/(app)/document-requests'),
+    },
+    {
+      icon: 'create-outline',
+      label: 'Signatures',
+      description: 'E-sign & countersign',
+      onPress: () => router.push('/(app)/signatures'),
     },
     {
       icon: 'checkbox-outline',
