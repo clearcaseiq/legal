@@ -207,6 +207,7 @@ export default function AppLayout() {
             { name: 'team/[userId]', title: 'Team chat' },
             { name: 'signatures', title: 'Signatures' },
             { name: 'firm', title: 'Overview & analytics' },
+            { name: 'task/[taskId]', title: 'Task' },
           ].map((screen) => (
             <Stack.Screen
               key={screen.name}

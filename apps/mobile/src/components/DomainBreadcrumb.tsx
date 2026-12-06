@@ -1,5 +1,14 @@
-import { View, Text, StyleSheet, type ViewStyle } from 'react-native'
+import { View, Text, StyleSheet, TouchableOpacity, type ViewStyle } from 'react-native'
+import { router, type Href } from 'expo-router'
 import { colors, space, domains, type DomainId } from '../theme/tokens'
+
+const HOME_ROUTE: Href = '/(app)/(tabs)'
+
+/** Where each domain crumb leads: the screen that domain's work starts from. */
+const DOMAIN_ROUTES: Record<DomainId, Href> = {
+  leadgen: '/(app)/new-matches',
+  casework: '/(app)/(tabs)/inbox',
+}
 
 /**
  * Shared workspace header — mirrors the attorney web redesign's two colour-coded
@@ -7,6 +16,9 @@ import { colors, space, domains, type DomainId } from '../theme/tokens'
  * `ClearCaseIQ / <domain>` breadcrumb tinted with the domain accent, plus an
  * optional screen title and subtitle. Use at the top of every domain screen so
  * both areas feel like one system.
+ *
+ * Both crumbs are links: the brand goes to the Home dashboard and the domain
+ * goes to that domain's landing screen.
  */
 export function DomainBreadcrumb({
   domain,
@@ -23,15 +35,34 @@ export function DomainBreadcrumb({
   return (
     <View style={style}>
       <View style={styles.crumb}>
-        <Text style={styles.brand}>ClearCaseIQ</Text>
+        <TouchableOpacity
+          onPress={() => router.navigate(HOME_ROUTE)}
+          hitSlop={crumbHitSlop}
+          activeOpacity={0.6}
+          accessibilityRole="link"
+          accessibilityLabel="Go to Home"
+        >
+          <Text style={styles.brand}>ClearCaseIQ</Text>
+        </TouchableOpacity>
         <Text style={styles.sep}>/</Text>
-        <Text style={[styles.leaf, { color: d.accent }]}>{d.label}</Text>
+        <TouchableOpacity
+          onPress={() => router.navigate(DOMAIN_ROUTES[domain])}
+          hitSlop={crumbHitSlop}
+          activeOpacity={0.6}
+          accessibilityRole="link"
+          accessibilityLabel={`Go to ${d.label}`}
+        >
+          <Text style={[styles.leaf, { color: d.accent }]}>{d.label}</Text>
+        </TouchableOpacity>
       </View>
       {title ? <Text style={styles.title}>{title}</Text> : null}
       {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
     </View>
   )
 }
+
+// The crumbs are 12pt text; pad the touch area so they are hittable on a phone.
+const crumbHitSlop = { top: 12, bottom: 12, left: 6, right: 6 }
 
 const styles = StyleSheet.create({
   crumb: { flexDirection: 'row', alignItems: 'center', gap: 6 },

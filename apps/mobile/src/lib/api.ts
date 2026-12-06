@@ -674,7 +674,7 @@ export async function updateLeadStatus(leadId: string, status: 'contacted' | 'co
 export async function updatePlaintiffCaseStatus(
   leadId: string,
   payload: { status: 'INTAKE' | 'UNDER_REVIEW' | 'FILED' | 'NEGOTIATION' | 'SETTLED' | 'TRIAL' | 'CLOSED'; message?: string }
-) {
+): Promise<{ status: string; message: string | null; clientNotified?: boolean }> {
   const { data } = await api.patch(`/v1/attorney-dashboard/leads/${leadId}/plaintiff-status`, payload)
   return data
 }
@@ -1024,6 +1024,12 @@ export type CaseTaskRow = {
   reviewStatus?: string | null
   completedAt?: string | null
   subtasks?: TaskSubtask[]
+  assignedRole?: string | null
+  assignedTo?: string | null
+  createdByName?: string | null
+  workflowPhase?: string | null
+  workflowStage?: string | null
+  createdAt?: string | null
 }
 
 /**

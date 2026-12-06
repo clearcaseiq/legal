@@ -105,11 +105,11 @@ function RoseBadge() {
 
 /**
  * One task in the list. Tasks that carry a checklist — chiefly the grouped
- * "Questions for the plaintiff" task — can expand it inline, since this app has
- * no task-detail screen to open and the titles alone would hide the questions.
+ * "Questions for the plaintiff" task — can expand it inline, so the questions
+ * are visible without opening the task.
  *
  * The leading checkbox completes the task. It is deliberately a separate hit
- * target from the card body, which still opens the case: ticking something off
+ * target from the card body, which opens the task: ticking something off
  * between meetings is the reason to reach for this screen on a phone, and it
  * should not cost a navigation.
  */
@@ -149,7 +149,9 @@ function TaskCard({
 
         <TouchableOpacity
           style={styles.cardBody}
-          onPress={() => router.push(`/(app)/lead/${item.leadId}`)}
+          onPress={() =>
+            router.push({ pathname: '/(app)/task/[taskId]', params: { taskId: item.id, leadId: item.leadId } })
+          }
           activeOpacity={0.88}
         >
           <Text style={styles.taskTitle}>{item.title}</Text>

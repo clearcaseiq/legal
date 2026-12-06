@@ -421,11 +421,7 @@ export default function LeadDetailScreen() {
           ? 'More case information is needed before routing can proceed cleanly.'
           : lifecycleState === 'not_routable_yet'
             ? 'The case is not routable yet and may need stronger facts or documentation.'
-            : lifecycleState === 'attorney_matched'
-              ? 'This case is currently matched to an attorney and should be worked from the active pipeline.'
-              : lifecycleState === 'engaged'
-                ? 'The plaintiff has moved into an engaged matter stage.'
-                : null
+            : null
 
   function formatEvidenceCategory(category?: string | null) {
     if (!category) return 'Evidence'
@@ -531,14 +527,18 @@ export default function LeadDetailScreen() {
     setActionBusy('plaintiff-status')
     setDecisionError(null)
     try {
-      await updatePlaintiffCaseStatus(id, {
+      const result = await updatePlaintiffCaseStatus(id, {
         status: plaintiffStatus,
         message: plaintiffMessage.trim() || undefined,
       })
       setLead((current: any) => current ? { ...current, assessment: { ...current.assessment, status: plaintiffStatus } } : current)
       setPlaintiffStatusOpen(false)
       setPlaintiffMessage('')
-      showSuccess('Plaintiff-facing case status was updated.')
+      showSuccess(
+        result?.clientNotified
+          ? 'Case status updated. Your client was emailed and notified.'
+          : 'Case status updated. Your client was not notified — they may not have a portal account yet.'
+      )
     } catch (err: unknown) {
       setDecisionError(getApiErrorMessage(err))
     } finally {
@@ -806,6 +806,8 @@ export default function LeadDetailScreen() {
     id && router.push({ pathname: '/(app)/case-ai', params: rose ? { leadId: id, tab: 'rose' } : { leadId: id } })
   const openTaskQueue = () =>
     id && router.push({ pathname: '/(app)/tasks', params: { leadId: id, caseLabel: caseTasksLabel } })
+  const openTask = (taskId: string) =>
+    id && router.push({ pathname: '/(app)/task/[taskId]', params: { taskId, leadId: id, caseLabel: caseTasksLabel } })
   const openRoute = (pathname: '/(app)/request-docs' | '/(app)/files' | '/(app)/contacts' | '/(app)/notes' | '/(app)/schedule-consult' | '/(app)/billing') =>
     id && router.push({ pathname, params: { leadId: id } })
 
@@ -856,7 +858,7 @@ export default function LeadDetailScreen() {
                 />
               )}
             </TouchableOpacity>
-            <TouchableOpacity style={styles.taskRowBody} onPress={openTaskQueue} activeOpacity={0.85}>
+            <TouchableOpacity style={styles.taskRowBody} onPress={() => openTask(task.id)} activeOpacity={0.85}>
               <Text style={styles.taskRowTitle} numberOfLines={1}>{task.title}</Text>
               <Text style={[styles.taskRowMeta, overdue && styles.taskRowMetaOverdue]}>
                 {[
@@ -1519,7 +1521,7 @@ export default function LeadDetailScreen() {
         ) : null}
         {canWorkCase && tab === 'billing' && id ? <ReferralsCard leadId={id} /> : null}
 
-        {!canDecide && showTab('overview') && (
+        {!canDecide && showTab('overview') && (lifecycleHelp || !canWorkCase) && (
           <View style={styles.infoBanner}>
             <Ionicons name="information-circle-outline" size={20} color={colors.primary} />
             <Text style={styles.infoBannerText}>
@@ -1738,7 +1740,7 @@ export default function LeadDetailScreen() {
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.modalOverlay}>
           <View style={styles.modalSheet}>
             <Text style={styles.modalTitle}>Update plaintiff status</Text>
-            <Text style={styles.modalSub}>This changes the stage the plaintiff sees in their case tracker.</Text>
+            <Text style={styles.modalSub}>This changes the stage the plaintiff sees in their case tracker. They get an email and a notification, and your message is sent to their inbox.</Text>
             <View style={styles.chipRow}>
               {PLAINTIFF_STATUSES.map((item) => (
                 <TouchableOpacity
@@ -1752,7 +1754,7 @@ export default function LeadDetailScreen() {
             </View>
             <TextInput
               style={styles.otherInput}
-              placeholder="Optional plaintiff update message"
+              placeholder="Optional message to your client"
               placeholderTextColor={colors.muted}
               value={plaintiffMessage}
               onChangeText={setPlaintiffMessage}

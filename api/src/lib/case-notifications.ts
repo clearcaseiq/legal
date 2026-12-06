@@ -1059,6 +1059,111 @@ export async function sendPlaintiffStageUpdate(assessmentId: string, stage: stri
   }
 }
 
+/** What the client is told when their attorney sets the case-tracker status by hand. */
+const CLIENT_STATUS_UPDATES: Record<string, { label: string; line: string }> = {
+  INTAKE: { label: 'Intake', line: 'Your case is in intake while your attorney gathers the basics.' },
+  UNDER_REVIEW: { label: 'Under review', line: 'Your attorney is reviewing your case.' },
+  FILED: { label: 'Filed', line: 'Your attorney has filed your case.' },
+  NEGOTIATION: { label: 'Negotiation', line: 'Your attorney is negotiating with the insurance company on your behalf.' },
+  SETTLED: { label: 'Settled', line: 'Your case has settled. Your attorney will walk you through the next steps.' },
+  TRIAL: { label: 'Trial', line: 'Your case is headed to trial. Your attorney will keep you updated on dates.' },
+  CLOSED: { label: 'Closed', line: 'Your case has been closed.' },
+}
+
+/**
+ * Tell the client their attorney updated their case status, and pass along the
+ * attorney's note. Email and bell always go out; the note also lands in the
+ * plaintiff↔attorney message thread so it reads as a message from their attorney.
+ */
+export async function sendPlaintiffStatusUpdate(input: {
+  assessmentId: string
+  status: string
+  message?: string | null
+  attorneyId?: string | null
+}): Promise<boolean> {
+  const update = CLIENT_STATUS_UPDATES[input.status]
+  if (!update) return false
+  const note = input.message?.trim() || null
+
+  const assessment = await prisma.assessment.findUnique({
+    where: { id: input.assessmentId },
+    select: { userId: true, user: { select: { email: true, firstName: true } } },
+  })
+  if (!assessment?.userId || !assessment.user?.email) return false
+
+  const attorney = input.attorneyId
+    ? await prisma.attorney.findUnique({ where: { id: input.attorneyId }, select: { id: true, name: true } })
+    : null
+  const attorneyName = attorney?.name || 'Your attorney'
+  const greeting = assessment.user.firstName ? `Hello ${assessment.user.firstName},` : 'Hello,'
+  const subject = `Your case status: ${update.label}`
+  const body = [
+    greeting,
+    '',
+    update.line,
+    ...(note ? ['', `Message from ${attorneyName}:`, note] : []),
+    '',
+    'You can follow every step in your case dashboard.',
+  ].join('\n')
+  const payload = { assessmentId: input.assessmentId, status: input.status, attorneyId: attorney?.id || null, message: note }
+
+  let ok = false
+  try {
+    await createNotificationEvent({
+      userId: assessment.userId,
+      attorneyId: attorney?.id || undefined,
+      assessmentId: input.assessmentId,
+      role: 'plaintiff',
+      channel: 'email',
+      eventType: PLAINTIFF_EVENTS.case_stage_changed,
+      subject,
+      body,
+      cta: { label: 'View your case', url: webUrl(`/results/${input.assessmentId}`) },
+      recipient: assessment.user.email,
+      payload,
+    })
+    await createNotificationEvent({
+      userId: assessment.userId,
+      attorneyId: attorney?.id || undefined,
+      assessmentId: input.assessmentId,
+      role: 'plaintiff',
+      channel: 'in_app',
+      eventType: PLAINTIFF_EVENTS.case_stage_changed,
+      subject,
+      body: note ? `${update.line} ${attorneyName}: "${note}"` : update.line,
+      recipient: assessment.user.email,
+      payload: { ...payload, link: `/results/${input.assessmentId}` },
+    })
+    emitCaseUpdated(assessment.userId, { assessmentId: input.assessmentId, kind: PLAINTIFF_EVENTS.case_stage_changed })
+    ok = true
+  } catch (err: unknown) {
+    logger.warn('Status update notification failed', { assessmentId: input.assessmentId, error: (err as Error).message })
+  }
+
+  if (note && attorney?.id) {
+    try {
+      let room = await prisma.chatRoom.findUnique({
+        where: { userId_attorneyId: { userId: assessment.userId, attorneyId: attorney.id } },
+        select: { id: true },
+      })
+      if (!room) {
+        room = await prisma.chatRoom.create({
+          data: { userId: assessment.userId, attorneyId: attorney.id, assessmentId: input.assessmentId },
+          select: { id: true },
+        })
+      }
+      await prisma.message.create({
+        data: { chatRoomId: room.id, senderId: attorney.id, senderType: 'attorney', content: note, messageType: 'text' },
+      })
+      await prisma.chatRoom.update({ where: { id: room.id }, data: { lastMessageAt: new Date() } })
+    } catch (chatErr: unknown) {
+      logger.warn('Failed to post status update chat message', { assessmentId: input.assessmentId, error: (chatErr as Error).message })
+    }
+  }
+
+  return ok
+}
+
 export const CASE_CLOSE_REASONS = ['settled', 'verdict', 'dropped', 'client_withdrew', 'referred_out', 'other'] as const
 export type CaseCloseReason = (typeof CASE_CLOSE_REASONS)[number]
 

@@ -169,6 +169,7 @@ import {
   sendPlaintiffAttorneyAccepted,
   notifyPlaintiffInApp,
   sendPlaintiffCaseClosed,
+  sendPlaintiffStatusUpdate,
   isCaseCloseReason,
 } from '../lib/case-notifications'
 import {
@@ -21151,11 +21152,31 @@ router.patch('/leads/:leadId/plaintiff-status', authMiddleware, async (req: any,
     }
     const { lead, attorney } = auth
 
+    const previous = await prisma.assessment.findUnique({
+      where: { id: lead.assessmentId },
+      select: { status: true }
+    })
     const assessment = await prisma.assessment.update({
       where: { id: lead.assessmentId },
       data: { status },
       select: { id: true, status: true, userId: true }
     })
+
+    // Re-saving the same status with no note is a no-op for the client; anything
+    // else is news they should hear about.
+    const note = typeof message === 'string' ? message.trim() : ''
+    let clientNotified = false
+    if (assessment.userId && (previous?.status !== status || note)) {
+      clientNotified = await sendPlaintiffStatusUpdate({
+        assessmentId: assessment.id,
+        status,
+        message: note || null,
+        attorneyId: attorney.id,
+      }).catch((error: any) => {
+        logger.warn('Failed to notify plaintiff of status update', { error: error?.message, leadId })
+        return false
+      })
+    }
 
     if (message && assessment.userId) {
       await prisma.caseNote.create({
@@ -21170,7 +21191,7 @@ router.patch('/leads/:leadId/plaintiff-status', authMiddleware, async (req: any,
       }).catch((error: any) => logger.warn('Failed to record plaintiff status note', { error: error?.message, leadId }))
     }
 
-    res.json({ leadId, assessmentId: assessment.id, status: assessment.status, message: message || null, updatedAt: new Date().toISOString() })
+    res.json({ leadId, assessmentId: assessment.id, status: assessment.status, message: message || null, clientNotified, updatedAt: new Date().toISOString() })
   } catch (error: any) {
     logger.error('Failed to update plaintiff status', { error: error.message, leadId: req.params.leadId })
     res.status(500).json({ error: 'Failed to update plaintiff status' })
