@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   ScrollView,
   StyleSheet,
@@ -13,27 +14,24 @@ import {
 import { Ionicons } from '@expo/vector-icons'
 import { router } from 'expo-router'
 import * as Haptics from 'expo-haptics'
-import { createManualIntake, getApiErrorMessage, getAttorneyProfilePreferences } from '../../src/lib/api'
+import { cloneCaseTemplate, createManualIntake, getApiErrorMessage, getAttorneyProfilePreferences } from '../../src/lib/api'
+import { CalendarDatePicker, formatDateKeyLong, toDateKey } from '../../src/components/CalendarDatePicker'
 import { InlineErrorBanner } from '../../src/components/InlineErrorBanner'
+import { CLAIM_TYPE_OPTIONS, INTAKE_TEMPLATES } from '../../src/lib/intake'
+import { webLink } from '../../src/lib/legalLinks'
 import { colors, radii, shadows, space } from '../../src/theme/tokens'
-
-const CASE_TYPES = [
-  { id: 'auto', label: 'Auto accident' },
-  { id: 'slip_and_fall', label: 'Slip and fall' },
-  { id: 'workplace', label: 'Workplace injury' },
-  { id: 'medmal', label: 'Medical malpractice' },
-  { id: 'dog_bite', label: 'Dog bite' },
-  { id: 'product', label: 'Product liability' },
-  { id: 'other', label: 'Other' },
-]
 
 const FALLBACK_STATES = ['CA', 'TX', 'FL', 'NY', 'GA', 'IL', 'AZ', 'NV']
 
 export default function ManualCaseScreen() {
-  const [claimType, setClaimType] = useState('auto')
-  const [otherClaimType, setOtherClaimType] = useState('')
+  const [claimType, setClaimType] = useState<string>('auto')
   const [venueState, setVenueState] = useState('CA')
+  const [venueCounty, setVenueCounty] = useState('')
+  const [incidentDate, setIncidentDate] = useState('')
+  const [datePickerOpen, setDatePickerOpen] = useState(false)
+  const [template, setTemplate] = useState<string | null>(null)
   const [attorneyVenueStates, setAttorneyVenueStates] = useState<string[]>(['CA'])
+  const [narrative, setNarrative] = useState('')
   const [notes, setNotes] = useState('')
   const [plaintiffFirstName, setPlaintiffFirstName] = useState('')
   const [plaintiffLastName, setPlaintiffLastName] = useState('')
@@ -42,6 +40,7 @@ export default function ManualCaseScreen() {
   const [sendInvite, setSendInvite] = useState(true)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
+  const [createdAssessmentId, setCreatedAssessmentId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const venueStates = useMemo(
@@ -64,33 +63,51 @@ export default function ManualCaseScreen() {
 
   async function submit() {
     if (saving) return
+    if (!incidentDate) {
+      setError('Enter the incident date. The filing deadline runs from it.')
+      return
+    }
+    if (venueState.trim().length !== 2) {
+      setError('Choose a venue state.')
+      return
+    }
     setSaving(true)
     setError(null)
     setMessage(null)
+    setCreatedAssessmentId(null)
     try {
-      const finalClaimType = claimType === 'other'
-        ? (otherClaimType.trim() || 'other')
-        : claimType
-      const created = await createManualIntake({
-        claimType: finalClaimType,
-        venueState,
-        notes: notes.trim() || undefined,
-        plaintiffFirstName: plaintiffFirstName.trim() || undefined,
-        plaintiffLastName: plaintiffLastName.trim() || undefined,
-        plaintiffEmail: plaintiffEmail.trim() || undefined,
-        plaintiffPhone: plaintiffPhone.trim() || undefined,
-        sendInvite: sendInvite && !!plaintiffEmail.trim(),
-      })
+      if (template) {
+        const cloned = await cloneCaseTemplate({ template, venueState, venueCounty: venueCounty.trim() || undefined, incidentDate })
+        setCreatedAssessmentId(cloned.assessmentId)
+        setMessage(`${template} template case created. Finish the intake on the web.`)
+      } else {
+        const created = await createManualIntake({
+          claimType,
+          venueState,
+          venueCounty: venueCounty.trim() || undefined,
+          incidentDate,
+          narrative: narrative.trim() || undefined,
+          notes: notes.trim() || undefined,
+          plaintiffFirstName: plaintiffFirstName.trim() || undefined,
+          plaintiffLastName: plaintiffLastName.trim() || undefined,
+          plaintiffEmail: plaintiffEmail.trim() || undefined,
+          plaintiffPhone: plaintiffPhone.trim() || undefined,
+          sendInvite: sendInvite && !!plaintiffEmail.trim(),
+        })
+        const typeLabel = CLAIM_TYPE_OPTIONS.find((o) => o.value === created.claimType)?.label || created.claimType
+        setCreatedAssessmentId(created.assessmentId)
+        setMessage(
+          created.inviteSent
+            ? `Case created and invite sent to ${created.plaintiffEmail}.`
+            : `Case created: ${typeLabel} in ${created.venueState || venueState}.`,
+        )
+      }
       try {
         await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
       } catch {
         // Haptics are best-effort.
       }
-      setMessage(
-        created.inviteSent
-          ? `Manual case created and invite sent to ${created.plaintiffEmail}.`
-          : `Manual case created: ${created.claimType || finalClaimType} in ${created.venueState || venueState}.`
-      )
+      setNarrative('')
       setNotes('')
       setPlaintiffFirstName('')
       setPlaintiffLastName('')
@@ -113,37 +130,57 @@ export default function ManualCaseScreen() {
         {message ? (
           <View style={styles.successBanner}>
             <Ionicons name="checkmark-circle-outline" size={18} color={colors.success} />
-            <Text style={styles.successText}>{message}</Text>
+            <View style={styles.successBody}>
+              <Text style={styles.successText}>{message}</Text>
+              {createdAssessmentId ? (
+                <TouchableOpacity onPress={() => void Linking.openURL(webLink(`/edit-assessment/${createdAssessmentId}`))} accessibilityRole="link">
+                  <Text style={styles.linkText}>Continue the intake on the web</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
           </View>
         ) : null}
 
         <View style={styles.card}>
-          <Text style={styles.label}>Case type</Text>
+          <Text style={styles.label}>Start from</Text>
           <View style={styles.optionWrap}>
-            {CASE_TYPES.map((item) => (
+            {[null, ...INTAKE_TEMPLATES].map((t) => (
               <TouchableOpacity
-                key={item.id}
-                style={[styles.optionPill, claimType === item.id && styles.optionPillActive]}
-                onPress={() => setClaimType(item.id)}
+                key={t ?? 'blank'}
+                style={[styles.optionPill, template === t && styles.optionPillActive]}
+                onPress={() => setTemplate(t)}
                 activeOpacity={0.85}
               >
-                <Text style={[styles.optionText, claimType === item.id && styles.optionTextActive]}>{item.label}</Text>
+                <Text style={[styles.optionText, template === t && styles.optionTextActive]}>{t ? `${t} template` : 'Blank case'}</Text>
               </TouchableOpacity>
             ))}
           </View>
+          {template ? <Text style={styles.helperText}>The template sets the case type and pre-fills the intake. Finish it on the web.</Text> : null}
 
-          {claimType === 'other' ? (
+          {!template ? (
             <>
-              <Text style={[styles.label, styles.fieldGap]}>Other case type</Text>
-              <TextInput
-                style={styles.textInput}
-                value={otherClaimType}
-                onChangeText={setOtherClaimType}
-                placeholder="Example: Civil rights, elder abuse, premises liability"
-                placeholderTextColor={colors.muted}
-              />
+              <Text style={[styles.label, styles.fieldGap]}>Case type</Text>
+              <View style={styles.optionWrap}>
+                {CLAIM_TYPE_OPTIONS.map((item) => (
+                  <TouchableOpacity
+                    key={item.value}
+                    style={[styles.optionPill, claimType === item.value && styles.optionPillActive]}
+                    onPress={() => setClaimType(item.value)}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={[styles.optionText, claimType === item.value && styles.optionTextActive]}>{item.label}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
             </>
           ) : null}
+
+          <Text style={[styles.label, styles.fieldGap]}>Incident date</Text>
+          <Text style={styles.helperText}>Required. The statute-of-limitations deadline is measured from this date.</Text>
+          <TouchableOpacity style={[styles.textInput, styles.dateInput]} onPress={() => setDatePickerOpen(true)} accessibilityRole="button" accessibilityLabel="Incident date">
+            <Text style={incidentDate ? styles.dateText : styles.datePlaceholder}>{incidentDate ? formatDateKeyLong(incidentDate) : 'Pick the date of the incident'}</Text>
+            <Ionicons name="calendar-outline" size={18} color={colors.primary} />
+          </TouchableOpacity>
 
           <Text style={[styles.label, styles.fieldGap]}>Venue state</Text>
           <Text style={styles.helperText}>Defaulted from the attorney profile. Choose another state only if this case belongs in a different venue.</Text>
@@ -164,18 +201,40 @@ export default function ManualCaseScreen() {
             ))}
           </View>
 
-          <Text style={[styles.label, styles.fieldGap]}>Notes</Text>
+          <Text style={[styles.label, styles.fieldGap]}>County (optional)</Text>
           <TextInput
-            style={styles.notesInput}
-            value={notes}
-            onChangeText={setNotes}
-            placeholder="Client name, incident summary, referral source, or next steps"
+            style={styles.textInput}
+            value={venueCounty}
+            onChangeText={setVenueCounty}
+            placeholder="e.g. Los Angeles"
             placeholderTextColor={colors.muted}
-            multiline
           />
+
+          {!template ? (
+            <>
+              <Text style={[styles.label, styles.fieldGap]}>What happened (optional)</Text>
+              <TextInput
+                style={styles.notesInput}
+                value={narrative}
+                onChangeText={setNarrative}
+                placeholder="A short incident summary"
+                placeholderTextColor={colors.muted}
+                multiline
+              />
+              <Text style={[styles.label, styles.fieldGap]}>Notes</Text>
+              <TextInput
+                style={styles.notesInput}
+                value={notes}
+                onChangeText={setNotes}
+                placeholder="Referral source or next steps"
+                placeholderTextColor={colors.muted}
+                multiline
+              />
+            </>
+          ) : null}
         </View>
 
-        <View style={styles.card}>
+        {!template ? <View style={styles.card}>
           <Text style={styles.label}>Plaintiff invite</Text>
           <Text style={styles.helperText}>Add contact info and send a secure upload/intake link right after creating the draft case.</Text>
           <View style={styles.nameRow}>
@@ -225,15 +284,25 @@ export default function ManualCaseScreen() {
               Send invite email when case is created
             </Text>
           </TouchableOpacity>
-        </View>
+        </View> : null}
 
         <TouchableOpacity style={[styles.primaryButton, saving && styles.primaryButtonDisabled]} onPress={submit} disabled={saving}>
-          {saving ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryButtonText}>Create manual case</Text>}
+          {saving ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryButtonText}>{template ? `Create from ${template} template` : 'Create case'}</Text>}
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.secondaryButton} onPress={() => router.push('/(app)/import-cases')}>
+          <Text style={styles.secondaryButtonText}>Import cases from a file</Text>
         </TouchableOpacity>
         <TouchableOpacity style={styles.secondaryButton} onPress={() => router.push('/(app)/(tabs)/inbox')}>
           <Text style={styles.secondaryButtonText}>View cases</Text>
         </TouchableOpacity>
       </ScrollView>
+      <CalendarDatePicker
+        visible={datePickerOpen}
+        value={incidentDate || toDateKey(new Date())}
+        onSelect={setIncidentDate}
+        onClose={() => setDatePickerOpen(false)}
+        title="Incident date"
+      />
     </KeyboardAvoidingView>
   )
 }
@@ -350,5 +419,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.successMuted,
     marginBottom: space.md,
   },
-  successText: { flex: 1, fontSize: 14, lineHeight: 20, color: colors.text },
+  successBody: { flex: 1, gap: 4 },
+  successText: { fontSize: 14, lineHeight: 20, color: colors.text },
+  linkText: { fontSize: 14, fontWeight: '800', color: colors.primary },
+  dateInput: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  dateText: { fontSize: 15, color: colors.text },
+  datePlaceholder: { fontSize: 15, color: colors.muted },
 })

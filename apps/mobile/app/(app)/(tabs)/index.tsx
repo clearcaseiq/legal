@@ -266,6 +266,12 @@ function AttorneyHomeDashboardScreen() {
       description: 'Routing spend & return',
       onPress: () => router.push('/(app)/marketplace'),
     },
+    {
+      icon: 'cloud-upload-outline',
+      label: 'Intake',
+      description: 'Manual & imported leads',
+      onPress: () => router.push('/(app)/import-cases'),
+    },
   ]
 
   const caseworkNav: HubEntry[] = [
@@ -340,6 +346,18 @@ function AttorneyHomeDashboardScreen() {
       description: 'Automation & reminders',
       badge: alertsCount,
       onPress: () => router.push('/(app)/notifications'),
+    },
+    {
+      icon: 'git-network-outline',
+      label: 'Integrations & Exports',
+      description: 'Case management sync, data exports',
+      onPress: () => router.push('/(app)/integrations'),
+    },
+    {
+      icon: 'help-buoy-outline',
+      label: 'Help',
+      description: 'Guides & tours',
+      onPress: () => router.push('/(app)/help'),
     },
   ]
 

@@ -661,8 +661,11 @@ export type ConflictCheckResult = {
   details?: { conflictType?: string; riskLevel?: string; details?: any }
 }
 
-export async function runConflictCheck(leadId: string): Promise<ConflictCheckResult> {
-  const { data } = await api.post('/v1/lead-quality/conflict-check', { leadId })
+export async function runConflictCheck(
+  leadId: string,
+  phase?: 'pre_acquire' | 'post_acquire'
+): Promise<ConflictCheckResult> {
+  const { data } = await api.post('/v1/lead-quality/conflict-check', phase ? { leadId, phase } : { leadId })
   return data
 }
 
@@ -963,19 +966,120 @@ export async function getAttorneyProfilePreferences(): Promise<{
   }
 }
 
+export type ManualIntakeResult = {
+  assessmentId: string
+  referenceCode?: string | null
+  claimType: string
+  venueState: string
+  plaintiffEmail: string | null
+  inviteSent: boolean
+  inviteSkipped?: string | null
+}
+
 export async function createManualIntake(payload: {
   template?: string
-  claimType?: string
-  venueState?: string
+  /** One of CLAIM_TYPES in api/src/lib/validators.ts. */
+  claimType: string
+  venueState: string
+  venueCounty?: string
+  /** Required: the SOL clock runs from here and must not be guessed. */
+  incidentDate: string
+  narrative?: string
   notes?: string
   plaintiffFirstName?: string
   plaintiffLastName?: string
   plaintiffEmail?: string
   plaintiffPhone?: string
   sendInvite?: boolean
-}) {
+}): Promise<ManualIntakeResult> {
   const { data } = await api.post('/v1/attorney-dashboard/intake/manual', payload)
   return data
+}
+
+/** A case pre-filled from a template (PI, MVA, Premises, MedMal), which picks the claim type. */
+export async function cloneCaseTemplate(payload: { template: string; venueState: string; venueCounty?: string; incidentDate: string }): Promise<{ assessmentId: string }> {
+  const { data } = await api.post('/v1/attorney-dashboard/intake/clone-template', payload)
+  return data
+}
+
+export type ImportFileAsset = { uri: string; name: string; mimeType?: string | null }
+
+export type ImportFilePreview = { fileName: string; headers: string[]; rows: Record<string, string>[]; unsupported?: string; isMatterPackage: boolean }
+
+function appendImportFiles(form: FormData, files: ImportFileAsset[]) {
+  files.forEach((f) => form.append('files', { uri: f.uri, name: f.name, type: f.mimeType || 'application/octet-stream' } as any))
+}
+
+/** Server-side read of the first file, so the mapping matches what the import will see. */
+export async function parseImportPreview(files: ImportFileAsset[]): Promise<ImportFilePreview> {
+  const form = new FormData()
+  appendImportFiles(form, files)
+  const { data } = await api.post('/v1/attorney-dashboard/intake/parse-preview', form, { headers: { 'Content-Type': 'multipart/form-data' } })
+  const parsed = Array.isArray(data?.files) ? data.files[0] : null
+  return {
+    fileName: parsed?.fileName ?? files[0]?.name ?? '',
+    headers: parsed?.headers ?? [],
+    rows: parsed?.rows ?? [],
+    unsupported: parsed?.unsupportedReason ?? undefined,
+    isMatterPackage: Boolean(data?.matterPackage ?? parsed?.matterPackage),
+  }
+}
+
+export type ImportPreview = {
+  importId: string
+  dryRun: true
+  willCreateCount: number
+  duplicateCount: number
+  skippedCount: number
+  noEmailCount: number
+  secondMatterCount: number
+  ambiguousDateCount: number
+  ambiguousDateRows: Array<{ fileName: string; externalId: string | null; incidentDate: string }>
+  preview: Array<{ fileName: string; externalId: string | null; claimType: string; venueState: string; incidentDate: string; plaintiffName: string; mappedFields: string[] }>
+  duplicateRows: Array<{ fileName: string; externalId: string | null; assessmentId: string; reason: string }>
+  skippedRows: Array<{ fileName: string; externalId: string | null; reason: string }>
+  unsupportedFiles: Array<{ name: string; reason?: string }>
+}
+
+export type ImportOptions = {
+  source: string
+  includeHistory: boolean
+  includeTasks: boolean
+  includeMedical: boolean
+  notes?: string
+  mapping?: Record<string, string>
+  sendInvites?: boolean
+}
+
+function importForm(files: ImportFileAsset[], options: ImportOptions, dryRun: boolean) {
+  const form = new FormData()
+  form.append('source', options.source)
+  form.append('includeHistory', String(options.includeHistory))
+  form.append('includeTasks', String(options.includeTasks))
+  form.append('includeMedical', String(options.includeMedical))
+  if (options.notes) form.append('notes', options.notes)
+  if (options.mapping && Object.keys(options.mapping).length) form.append('mapping', JSON.stringify(options.mapping))
+  if (dryRun) form.append('dryRun', 'true')
+  if (options.sendInvites) form.append('sendInvites', 'true')
+  appendImportFiles(form, files)
+  return form
+}
+
+/** Step one: what the import would do, without writing anything. */
+export async function previewCaseImport(files: ImportFileAsset[], options: ImportOptions): Promise<ImportPreview> {
+  const { data } = await api.post('/v1/attorney-dashboard/intake/import', importForm(files, options, true), {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+  return data
+}
+
+/** Step two: commit the plan the attorney confirmed. */
+export async function commitCaseImport(files: ImportFileAsset[], options: ImportOptions) {
+  const { data } = await api.post('/v1/attorney-dashboard/intake/import', importForm(files, options, false), {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 120_000,
+  })
+  return data as import('./intake').ImportCommitResult
 }
 
 // Tasks (aggregate)
@@ -984,6 +1088,12 @@ export type TaskSubtask = {
   id: string
   title: string
   done: boolean
+  /** Present on plaintiff-questions tasks: the recorded client answer. */
+  answer?: string | null
+  answeredByName?: string | null
+  answeredAt?: string | null
+  section?: string | null
+  source?: string | null
 }
 
 export type TaskSummaryItem = {
@@ -1097,13 +1207,164 @@ export async function updateCaseTask(
   payload: {
     title?: string
     dueDate?: string | null
-    priority?: 'low' | 'medium' | 'high' | 'urgent'
+    priority?: string
     status?: string
     notes?: string | null
     subtasks?: TaskSubtask[]
+    assignedUserId?: string | null
+    assignedTo?: string | null
+    assignedRole?: string | null
+    estimateMinutes?: number | null
+    reminderAt?: string | null
   }
 ): Promise<UpdatedCaseTask> {
   const { data } = await api.patch(`/v1/attorney-dashboard/leads/${leadId}/tasks/${taskId}`, payload)
+  return data
+}
+
+// Task detail (mirrors the web TaskDetailModal)
+export type TaskAssigneeOption = { userId: string; name: string; role: string; roleLabel: string }
+
+export type TaskDetail = {
+  id: string
+  assessmentId: string
+  leadId: string
+  title: string
+  taskType?: string | null
+  deadlineType?: string | null
+  workflowPhase?: string | null
+  workflowStage?: string | null
+  dueDate?: string | null
+  reminderAt?: string | null
+  status?: string | null
+  reviewStatus?: string | null
+  reviewedByName?: string | null
+  reviewedAt?: string | null
+  priority?: string | null
+  notes?: string | null
+  subtasks: TaskSubtask[]
+  estimateMinutes?: number | null
+  loggedMinutes?: number
+  assignedUserId?: string | null
+  assignedTo?: string | null
+  assignedRole?: string | null
+  assigneeName?: string | null
+  assigneeRole?: string | null
+  assigneeRoleLabel?: string | null
+  createdByName?: string | null
+  completedAt?: string | null
+  createdAt?: string | null
+  members: TaskAssigneeOption[]
+}
+
+export type TaskComment = {
+  id: string
+  authorName?: string | null
+  authorEmail?: string | null
+  message: string
+  createdAt: string
+}
+
+export type TaskHistoryEntry = {
+  id: string
+  action: string
+  actor: string
+  metadata?: Record<string, any> | null
+  createdAt: string
+}
+
+export type QuestionTaskProposal = {
+  id: string
+  title: string
+  notes: string | null
+  priority: string
+  assignedRole: string | null
+  reason: string | null
+}
+
+export async function getTaskDetail(leadId: string, taskId: string): Promise<TaskDetail> {
+  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/tasks/${taskId}`)
+  return { ...data, subtasks: Array.isArray(data?.subtasks) ? data.subtasks : [], members: Array.isArray(data?.members) ? data.members : [] }
+}
+
+export async function deleteCaseTask(leadId: string, taskId: string) {
+  const { data } = await api.delete(`/v1/attorney-dashboard/leads/${leadId}/tasks/${taskId}`)
+  return data
+}
+
+export async function approveCaseTask(leadId: string, taskId: string) {
+  const { data } = await api.post(`/v1/attorney-dashboard/leads/${leadId}/tasks/${taskId}/approve`)
+  return data
+}
+
+/** Sends an approved AI task back to review; it is un-assigned until approved again. */
+export async function unapproveCaseTask(leadId: string, taskId: string) {
+  const { data } = await api.post(`/v1/attorney-dashboard/leads/${leadId}/tasks/${taskId}/unapprove`)
+  return data
+}
+
+export async function getTaskComments(leadId: string, taskId: string): Promise<TaskComment[]> {
+  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/tasks/${taskId}/comments`)
+  return Array.isArray(data) ? data : []
+}
+
+export async function addTaskComment(leadId: string, taskId: string, message: string): Promise<TaskComment> {
+  const { data } = await api.post(`/v1/attorney-dashboard/leads/${leadId}/tasks/${taskId}/comments`, { message })
+  return data
+}
+
+export async function getTaskHistory(leadId: string, taskId: string): Promise<TaskHistoryEntry[]> {
+  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/tasks/${taskId}/history`)
+  return Array.isArray(data) ? data : []
+}
+
+/** Save (or clear, when `answer` is empty) the plaintiff's answer to one question. */
+export async function saveQuestionAnswer(
+  leadId: string,
+  payload: { questionKey: string; questionText: string; answer: string; section?: string | null; source?: 'baseline' | 'ai' }
+): Promise<{ proposals?: QuestionTaskProposal[]; proposalsCreated?: number }> {
+  const { data } = await api.put(`/v1/attorney-dashboard/leads/${leadId}/intelligence/questions/answer`, payload)
+  return data ?? {}
+}
+
+export async function getQuestionProposals(leadId: string, refresh = false): Promise<QuestionTaskProposal[]> {
+  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/intelligence/question-proposals`, {
+    params: refresh ? { refresh: 1 } : undefined,
+  })
+  return Array.isArray(data?.proposals) ? data.proposals : []
+}
+
+export async function acceptQuestionProposal(leadId: string, proposalId: string): Promise<QuestionTaskProposal[]> {
+  const { data } = await api.post(`/v1/attorney-dashboard/leads/${leadId}/intelligence/question-proposals/${proposalId}/accept`)
+  return Array.isArray(data?.proposals) ? data.proposals : []
+}
+
+export async function declineQuestionProposal(leadId: string, proposalId: string): Promise<QuestionTaskProposal[]> {
+  const { data } = await api.post(`/v1/attorney-dashboard/leads/${leadId}/intelligence/question-proposals/${proposalId}/decline`)
+  return Array.isArray(data?.proposals) ? data.proposals : []
+}
+
+/** Completes "Confirm signed retainer" tasks when a signed envelope is on file. */
+export async function confirmRetainerSigned(leadId: string): Promise<{ signed: boolean; alreadyDone: boolean }> {
+  const { data } = await api.post(`/v1/documents/leads/${leadId}/confirm-retainer-signed`)
+  return data
+}
+
+export async function sendWelcomePacket(leadId: string): Promise<{ signerEmail?: string }> {
+  const { data } = await api.post(`/v1/documents/leads/${leadId}/welcome-packet`, {})
+  return data
+}
+
+export async function checkPoliceReportCollect(leadId: string): Promise<{ reportOnFile: boolean; completedTasks: number }> {
+  const { data } = await api.post(`/v1/documents/leads/${leadId}/check-police-report`)
+  return data
+}
+
+export async function checkEvidenceCollect(
+  leadId: string,
+  kind: 'medical_records' | 'bills'
+): Promise<{ onFile: boolean; completedTasks: number }> {
+  const { data } = await api.post(`/v1/documents/leads/${leadId}/check-evidence-collect`, { kind })
   return data
 }
 
@@ -1353,12 +1614,20 @@ const leadPath = (leadId: string, rest = '') => `/v1/attorney-dashboard/leads/${
 
 export type SettlementLien = { id: string; name: string; type: string | null; status: string; asserted: number; final: number; negotiated: boolean; savings: number }
 
+export type SettlementCost = { id: string; category: string; description: string; amount: number; incurredAt: string | null }
+
+export type SettlementStatus = 'draft' | 'finalized' | 'disbursed'
+
 export type CaseSettlement = {
   gross: number
   grossIsEstimate: boolean
+  predictedMedian?: number
   contingencyPct: number
+  feeBasis?: 'gross' | 'net_of_costs'
   attorneyFee: number
   costs: number
+  staffTime?: { hours: number; amount: number; included: boolean }
+  costItems?: SettlementCost[]
   liens: SettlementLien[]
   liensAsserted: number
   liensFinal: number
@@ -1366,14 +1635,51 @@ export type CaseSettlement = {
   netToClient: number
   netPct: number
   warnings: Array<{ level: 'danger' | 'warning' | 'info'; message: string }>
-  status: 'draft' | 'finalized' | 'disbursed'
+  status: SettlementStatus
   finalizedAt: string | null
+  finalizedByName?: string | null
   disbursedAt: string | null
+  disbursedByName?: string | null
 }
 
 export async function getCaseSettlement(leadId: string): Promise<CaseSettlement> {
   const { data } = await api.get(leadPath(leadId, '/settlement'))
   return data
+}
+
+/** Scenario inputs: grossAmount (null = use the estimate), contingencyPct, feeBasis, includeStaffTime. */
+export async function updateCaseSettlement(
+  leadId: string,
+  patch: Partial<{ grossAmount: number | null; contingencyPct: number; feeBasis: 'gross' | 'net_of_costs'; includeStaffTime: boolean }>,
+): Promise<CaseSettlement> {
+  const { data } = await api.patch(leadPath(leadId, '/settlement'), patch)
+  return data
+}
+
+/** Throws with code CLIENT_ACCEPTANCE_REQUIRED when finalizing needs a note on how the client approved. */
+export async function setCaseSettlementStatus(leadId: string, status: SettlementStatus, clientApprovalNote?: string): Promise<CaseSettlement> {
+  const { data } = await api.post(leadPath(leadId, '/settlement/status'), { status, ...(clientApprovalNote ? { clientApprovalNote } : {}) })
+  return data
+}
+
+export async function createCaseLien(leadId: string, payload: { name: string; type: string; amount: number | null; status: string }): Promise<void> {
+  await api.post(leadPath(leadId, '/liens'), payload)
+}
+
+export async function updateCaseLien(leadId: string, id: string, patch: Partial<{ finalAmount: number | null; status: string }>): Promise<void> {
+  await api.patch(leadPath(leadId, `/liens/${id}`), patch)
+}
+
+export async function deleteCaseLien(leadId: string, id: string): Promise<void> {
+  await api.delete(leadPath(leadId, `/liens/${id}`))
+}
+
+export async function createCaseExpense(leadId: string, payload: { category: string; description: string; amount: number }): Promise<void> {
+  await api.post(leadPath(leadId, '/expenses'), payload)
+}
+
+export async function deleteCaseExpense(leadId: string, id: string): Promise<void> {
+  await api.delete(leadPath(leadId, `/expenses/${id}`))
 }
 
 export type DemandLetterSummary = {
@@ -1389,13 +1695,140 @@ export type DemandLetterSummary = {
   updatedAt: string
 }
 
+export type DemandApprovalGate = {
+  items: Array<{ key: string; label: string; checked: boolean; checkedByName: string | null; checkedAt: string | null }>
+  complete: boolean
+  signedVersion: number | null
+  stale: boolean
+}
+
+export type DemandLetter = DemandLetterSummary & {
+  content: string
+  origin?: 'attorney' | 'ai' | 'pro_se' | 'imported'
+  contentSource?: 'ai' | 'deterministic' | 'external' | null
+  reviewedByName?: string | null
+  createdByName?: string | null
+  updatedByName?: string | null
+  currentVersion?: number
+  finalizedByName?: string | null
+  template?: 'super' | null
+  demandStyleId?: string | null
+  approvalGate?: DemandApprovalGate | null
+  approvedDemandAmount?: number | null
+  demandAmountApprovedByName?: string | null
+  demandAmountApprovedAt?: string | null
+  demandAmountRationale?: string | null
+}
+
+export type DemandAuditSeverity = 'critical' | 'high' | 'medium' | 'low'
+export type DemandAuditDisposition = 'attorney_judgment' | 'verified_authority' | 'manual_verification' | 'not_applicable' | 'acknowledged'
+
+export type DemandAuditFinding = {
+  id: string
+  ruleId: string
+  ruleTitle: string
+  resolve: 'fix' | 'attorney' | 'reviewer' | 'acknowledge'
+  severity: DemandAuditSeverity
+  title: string
+  detail: string
+  claim: string | null
+  recommendation: string | null
+  status: 'open' | 'resolved'
+  resolution: { disposition: DemandAuditDisposition; reason: string; actorName: string | null; createdAt: string } | null
+}
+
+export type DemandAuditView = {
+  audit: {
+    id: string
+    letterVersion: number
+    status: 'running' | 'complete' | 'failed'
+    completedAt: string | null
+    summary: { critical: number; high: number; medium: number; low: number; open: number; resolved: number } | null
+  } | null
+  findings: DemandAuditFinding[]
+  release: { ok: boolean; reasons: string[]; auditId: string | null; openBySeverity: Record<DemandAuditSeverity, number> }
+}
+
+const demandPath = (leadId: string, demandId?: string, suffix = '') =>
+  leadPath(leadId, `/demand-letters${demandId ? `/${demandId}` : ''}${suffix}`)
+
 export async function getDemandLetters(leadId: string): Promise<DemandLetterSummary[]> {
-  const { data } = await api.get(leadPath(leadId, '/demand-letters'))
+  const { data } = await api.get(demandPath(leadId))
   return Array.isArray(data?.letters) ? data.letters : []
 }
 
+export async function getDemandLetter(leadId: string, demandId: string): Promise<DemandLetter> {
+  const { data } = await api.get(demandPath(leadId, demandId))
+  return data
+}
+
+export async function getDemandStyles(leadId: string): Promise<Array<{ id: string; name: string; isDefault: boolean }>> {
+  const { data } = await api.get(leadPath(leadId, '/demand-styles'))
+  return Array.isArray(data?.styles) ? data.styles : []
+}
+
+/** demandStyleId: a firm template id, 'default' for the platform letter, or omitted for the firm default. */
+export async function draftDemandLetter(leadId: string, options: { guidance?: string | null; demandStyleId?: string } = {}): Promise<DemandLetter> {
+  const { data } = await api.post(demandPath(leadId), options)
+  return data
+}
+
+export async function regenerateDemandLetter(
+  leadId: string,
+  demandId: string,
+  options: { guidance?: string | null; template?: 'super'; demandStyleId?: string } = {},
+): Promise<DemandLetter> {
+  const { data } = await api.post(demandPath(leadId, demandId, '/regenerate'), options)
+  return data
+}
+
+export async function saveDemandLetter(leadId: string, demandId: string, payload: { content?: string; title?: string }): Promise<DemandLetter> {
+  const { data } = await api.patch(demandPath(leadId, demandId), payload)
+  return data
+}
+
+/** Throws with code medical_unconfirmed (and warnings[]) when unconfirmed medical facts need an override reason. */
+export async function approveDemandLetter(leadId: string, demandId: string, overrideReason?: string): Promise<DemandLetter> {
+  const { data } = await api.post(demandPath(leadId, demandId, '/approve'), overrideReason ? { overrideReason } : {})
+  return data
+}
+
+export async function updateDemandApprovalGate(leadId: string, demandId: string, items: Record<string, boolean>): Promise<DemandLetter> {
+  const { data } = await api.put(demandPath(leadId, demandId, '/approval-gate'), { items })
+  return data
+}
+
+export async function approveDemandAmount(leadId: string, demandId: string, body: { amount: number; rationale: string }): Promise<void> {
+  await api.post(demandPath(leadId, demandId, '/demand-amount-approval'), body)
+}
+
+export async function startDemandAudit(leadId: string, demandId: string): Promise<DemandAuditView> {
+  const { data } = await api.post(demandPath(leadId, demandId, '/audits'))
+  return data
+}
+
+export async function getLatestDemandAudit(leadId: string, demandId: string): Promise<DemandAuditView> {
+  const { data } = await api.get(demandPath(leadId, demandId, '/audits/latest'))
+  return data
+}
+
+export async function resolveDemandAuditFinding(
+  leadId: string,
+  auditId: string,
+  findingId: string,
+  body: { disposition: DemandAuditDisposition; reason: string },
+): Promise<DemandAuditView> {
+  const { data } = await api.post(leadPath(leadId, `/demand-audits/${auditId}/findings/${findingId}/resolutions`), body)
+  return data
+}
+
+export async function finalizeDemandLetter(leadId: string, demandId: string): Promise<DemandLetter> {
+  const { data } = await api.post(demandPath(leadId, demandId, '/finalize'))
+  return data
+}
+
 export async function markDemandLetterSent(leadId: string, demandId: string): Promise<void> {
-  await api.post(leadPath(leadId, `/demand-letters/${demandId}/send`), {})
+  await api.post(demandPath(leadId, demandId, '/send'), {})
 }
 
 // ---- Claim: liability, damages, medical timeline, insurance ---------------
@@ -1413,13 +1846,73 @@ export type LiabilityRecord = {
   hasVideo: boolean
   strength: number
   strengthBasis: string[]
+  strengthOverride?: number | null
   notes: string | null
+}
+
+export type LiabilityDefendant = {
+  id: string
+  name: string
+  role: string
+  faultPct: number | null
+  insurerName: string | null
+  insuranceDetailId?: string | null
+  linkedCarrierName?: string | null
+  address?: string | null
+  phone?: string | null
+  email?: string | null
+  counselName: string | null
+  counselFirm: string | null
+  counselPhone?: string | null
+  counselEmail?: string | null
+}
+
+export type LiabilityEvidenceItem = {
+  id: string
+  type: string
+  status: string
+  referenceNumber?: string | null
+  date: string | null
+  description: string | null
+  evidenceFileId?: string | null
+  evidenceFileName?: string | null
+  witnessName?: string | null
+  summary?: string | null
+  demandExcerpt?: string | null
+  uploadRequest?: { recipientName: string | null; recipientEmail: string | null; status: string; uploadCount: number; sentAt: string } | null
 }
 
 export type CaseLiability = {
   liability: LiabilityRecord | null
-  defendants: Array<{ id: string; name: string; role: string; faultPct: number | null; insurerName: string | null; counselName: string | null; counselFirm: string | null }>
-  evidence: Array<{ id: string; type: string; status: string; description: string | null; witnessName?: string | null; date: string | null }>
+  defendants: LiabilityDefendant[]
+  evidence: LiabilityEvidenceItem[]
+}
+
+export async function updateCaseLiability(leadId: string, payload: Record<string, unknown>): Promise<void> {
+  await api.patch(leadPath(leadId, '/liability'), payload)
+}
+
+export type LiabilityList = 'defendants' | 'evidence'
+
+export async function createLiabilityItem(leadId: string, list: LiabilityList, payload: Record<string, unknown>): Promise<void> {
+  await api.post(leadPath(leadId, `/liability/${list}`), payload)
+}
+
+export async function updateLiabilityItem(leadId: string, list: LiabilityList, id: string, payload: Record<string, unknown>): Promise<void> {
+  await api.patch(leadPath(leadId, `/liability/${list}/${id}`), payload)
+}
+
+export async function deleteLiabilityItem(leadId: string, list: LiabilityList, id: string): Promise<void> {
+  await api.delete(leadPath(leadId, `/liability/${list}/${id}`))
+}
+
+/** Text/email a witness a secure link to upload their statement for an evidence item. */
+export async function requestEvidenceUpload(
+  leadId: string,
+  evidenceId: string,
+  payload: { recipientName?: string; email?: string; phone?: string; message?: string },
+): Promise<void> {
+  await api.post(leadPath(leadId, `/liability/evidence/${evidenceId}/request-upload`), payload)
 }
 
 export async function getCaseLiability(leadId: string): Promise<CaseLiability> {
@@ -1444,9 +1937,39 @@ export type DamagesSummary = {
   itemCount: number
 }
 
-export async function getCaseDamages(leadId: string): Promise<{ summary: DamagesSummary | null; itemCount: number }> {
+export type DamageItem = {
+  id: string
+  category: string
+  description: string | null
+  amount: number
+  billingStatus: string | null
+  provider: string | null
+  paidAmount: number | null
+  adjustedAmount: number | null
+  payer: string | null
+}
+
+export async function getCaseDamages(leadId: string): Promise<{ summary: DamagesSummary | null; items: DamageItem[]; itemCount: number }> {
   const { data } = await api.get(leadPath(leadId, '/damages'))
-  return { summary: data?.summary ?? null, itemCount: Array.isArray(data?.items) ? data.items.length : 0 }
+  const items: DamageItem[] = Array.isArray(data?.items) ? data.items : []
+  return { summary: data?.summary ?? null, items, itemCount: items.length }
+}
+
+export async function createCaseDamage(leadId: string, payload: Record<string, unknown>): Promise<void> {
+  await api.post(leadPath(leadId, '/damages'), payload)
+}
+
+export async function updateCaseDamage(leadId: string, id: string, payload: Record<string, unknown>): Promise<void> {
+  await api.patch(leadPath(leadId, `/damages/${id}`), payload)
+}
+
+export async function deleteCaseDamage(leadId: string, id: string): Promise<void> {
+  await api.delete(leadPath(leadId, `/damages/${id}`))
+}
+
+/** Which medical figure counts toward specials: the full bills, or what was paid plus still owed. */
+export async function setDamagesMeasure(leadId: string, measure: DamagesSummary['measure']): Promise<void> {
+  await api.put(leadPath(leadId, '/damages/measure'), { measure })
 }
 
 export type MedicalTimeline = {
@@ -1465,6 +1988,25 @@ export async function getCaseMedicalTimeline(leadId: string): Promise<MedicalTim
   return data?.timeline ?? null
 }
 
+export async function createMedicalEntry(leadId: string, payload: Record<string, unknown>): Promise<void> {
+  await api.post(leadPath(leadId, '/medical-timeline/entries'), payload)
+}
+
+export async function updateMedicalEntry(leadId: string, id: string, payload: Record<string, unknown>): Promise<void> {
+  await api.patch(leadPath(leadId, `/medical-timeline/entries/${id}`), payload)
+}
+
+export async function deleteMedicalEntry(leadId: string, id: string): Promise<void> {
+  await api.delete(leadPath(leadId, `/medical-timeline/entries/${id}`))
+}
+
+export async function updateMedicalStatus(
+  leadId: string,
+  payload: Partial<{ treatmentStatus: string; mmi: boolean; mmiDate: string | null; stillTreating: boolean; futureTreatment: string | null; futureCostEstimate: number | null }>,
+): Promise<void> {
+  await api.patch(leadPath(leadId, '/medical-timeline/status'), payload)
+}
+
 export type InsurancePolicy = {
   id: string
   carrierName: string
@@ -1479,11 +2021,29 @@ export type InsurancePolicy = {
   claimStatus: string
   coverageConfirmed: boolean
   liabilityDecision: string | null
+  notes?: string | null
 }
 
 export async function getCaseInsurancePolicies(leadId: string): Promise<InsurancePolicy[]> {
   const { data } = await api.get(leadPath(leadId, '/insurance'))
   return Array.isArray(data) ? data : []
+}
+
+export async function createInsurancePolicy(leadId: string, payload: Record<string, unknown>): Promise<void> {
+  await api.post(leadPath(leadId, '/insurance'), payload)
+}
+
+export async function updateInsurancePolicy(leadId: string, id: string, payload: Record<string, unknown>): Promise<void> {
+  await api.patch(leadPath(leadId, `/insurance/${id}`), payload)
+}
+
+export async function deleteInsurancePolicy(leadId: string, id: string): Promise<void> {
+  await api.delete(leadPath(leadId, `/insurance/${id}`))
+}
+
+/** Email the adjuster a request for the policy's declarations page. */
+export async function requestDecPage(leadId: string, id: string): Promise<void> {
+  await api.post(leadPath(leadId, `/insurance/${id}/request-dec-page`), {})
 }
 
 // ---- Overview: client info, case name, lifecycle, portal invite, contact log
@@ -1656,8 +2216,12 @@ export type FirmColleague = {
   unreadCount: number
 }
 
-export async function getFirmColleagues(): Promise<{ colleagues: FirmColleague[]; unreadTotal: number }> {
-  const { data } = await api.get('/v1/firm-dashboard/colleagues')
+export async function getFirmColleagues(
+  opts: { includeSelf?: boolean } = {}
+): Promise<{ colleagues: FirmColleague[]; unreadTotal: number }> {
+  const { data } = await api.get('/v1/firm-dashboard/colleagues', {
+    params: opts.includeSelf ? { includeSelf: 1 } : undefined,
+  })
   return { colleagues: Array.isArray(data?.colleagues) ? data.colleagues : [], unreadTotal: Number(data?.unreadTotal) || 0 }
 }
 
@@ -1724,11 +2288,25 @@ export async function getCaseCollaboration(leadId: string): Promise<CaseCollabor
 
 // ---- Firm analytics ----------------------------------------------------------------
 
+type RoiBucket = { revenue: number; cost: number; roi: number }
+
 export type FirmIntelligence = {
-  caseLevel: Array<{ leadId: string; claimType: string | null; venueState: string | null; cost: number; outcome: number | null; durationDays: number | null }>
+  caseLevel: Array<{
+    leadId: string
+    claimType: string | null
+    venueState: string | null
+    cost: number
+    outcome: number | null
+    durationDays: number | null
+    settlementEfficiency?: number | null
+  }>
+  /** Keyed by claim type, attorney id, carrier, venue state and adjuster name respectively. */
   firmLevel: {
-    profitabilityByCaseType?: Array<Record<string, any>>
-    attorneyPerformance?: Array<Record<string, any>>
+    profitabilityByCaseType?: Record<string, { revenue: number; cost: number; profit: number; count: number }>
+    attorneyPerformance?: Record<string, { name: string; total: number; retained: number }>
+    roiByInsurer?: Record<string, RoiBucket>
+    roiByVenue?: Record<string, RoiBucket>
+    roiByAdjuster?: Record<string, RoiBucket>
     forecast?: { nextQuarterFees: number; nextQuarterSpend: number; projectedRoi: number }
   } | null
 }
@@ -1736,4 +2314,172 @@ export type FirmIntelligence = {
 export async function getFirmIntelligence(): Promise<FirmIntelligence> {
   const { data } = await api.get('/v1/attorney-dashboard/analytics/intelligence')
   return { caseLevel: Array.isArray(data?.caseLevel) ? data.caseLevel : [], firmLevel: data?.firmLevel ?? null }
+}
+
+export type DecisionSummary = {
+  attorney?: { totalDecisions?: number; overrideRate?: number; avgConfidence?: number; outcomeCounts?: Record<string, number>; topRationales?: string[] }
+}
+
+/** Accept/decline decisions the attorney logged, with how often they overrode the recommendation. */
+export async function getDecisionSummary(): Promise<DecisionSummary> {
+  const { data } = await api.get('/v1/attorney-dashboard/attorney/decision-summary')
+  return data ?? {}
+}
+
+// --- Integrations & exports (web /integrations) ----------------------------
+
+export type CmsProviderMeta = {
+  id: string
+  label: string
+  authType: 'oauth' | 'pat' | 'partner' | 'webhook'
+  configured: boolean
+  notes?: string
+  docsUrl?: string
+}
+
+export type CmsConnectionView = {
+  id: string
+  provider: string
+  authType: string
+  status: string
+  externalAccountEmail?: string | null
+  lastSyncedAt?: string | null
+  lastError?: string | null
+  createdAt: string
+}
+
+export type CmsSyncLogView = {
+  id: string
+  operation: string
+  status: string
+  message?: string | null
+  createdAt: string
+}
+
+export type IntegrationAccess = { lawFirmId: string | null; canManageIntegrations: boolean }
+
+export type DataExportView = {
+  id: string
+  kind: 'snapshot' | 'incremental'
+  status: 'queued' | 'building' | 'ready' | 'failed' | 'expired'
+  cutoff_cursor?: number | null
+  error?: string | null
+  file_size?: number | null
+  expires_at?: string | null
+  created_at: string
+}
+
+export type SyncApiScope = 'cases:read' | 'changes:read' | 'proposals:write' | 'export:read'
+
+export type SyncApiKeyView = {
+  id: string
+  name: string
+  prefix: string
+  scopes: SyncApiScope[]
+  expiresAt?: string | null
+  expired?: boolean
+  lastUsedAt?: string | null
+  revokedAt?: string | null
+  createdAt: string
+}
+
+export type ReconciliationProposal = {
+  id: string
+  assessmentId: string
+  field: string
+  currentValue?: string | null
+  proposedValue?: string | null
+  provider?: string | null
+  source: string
+  createdAt: string
+}
+
+export type CmsConnectPayload = { apiBaseUrl?: string; apiKey?: string; pat?: string; webhookUrl?: string }
+
+export async function getIntegrationAccess(): Promise<IntegrationAccess> {
+  const { data } = await api.get('/v1/integrations/access')
+  return data
+}
+
+export async function getCmsProviders(): Promise<CmsProviderMeta[]> {
+  const { data } = await api.get('/v1/integrations/providers')
+  return data?.providers ?? []
+}
+
+export async function getCmsConnections(): Promise<CmsConnectionView[]> {
+  const { data } = await api.get('/v1/integrations/connections')
+  return data?.connections ?? []
+}
+
+export async function connectCmsProvider(
+  provider: string,
+  payload: CmsConnectPayload = {}
+): Promise<{ mode: 'oauth' | 'connected'; authorizeUrl?: string; connectionId?: string }> {
+  const { data } = await api.post(`/v1/integrations/connect/${provider}`, payload)
+  return data
+}
+
+export async function disconnectCmsConnection(id: string): Promise<void> {
+  await api.delete(`/v1/integrations/connections/${id}`)
+}
+
+export async function getCmsConnectionLogs(id: string): Promise<CmsSyncLogView[]> {
+  const { data } = await api.get(`/v1/integrations/connections/${id}/logs`)
+  return data?.logs ?? []
+}
+
+export async function listDataExports(): Promise<DataExportView[]> {
+  const { data } = await api.get('/v1/integrations/data-exports')
+  return data?.exports ?? []
+}
+
+export async function createDataExport(type: 'snapshot' | 'incremental', sinceCursor?: number): Promise<DataExportView> {
+  const { data } = await api.post('/v1/integrations/data-exports', {
+    type,
+    ...(type === 'incremental' ? { sinceCursor } : {}),
+  })
+  return data?.export
+}
+
+export async function listSyncKeys(): Promise<SyncApiKeyView[]> {
+  const { data } = await api.get('/v1/integrations/sync-keys')
+  return data?.keys ?? []
+}
+
+export async function createSyncKey(
+  name: string,
+  scopes: SyncApiScope[],
+  expiresInDays: number
+): Promise<{ key: SyncApiKeyView; token: string }> {
+  const { data } = await api.post('/v1/integrations/sync-keys', { name, scopes, expiresInDays })
+  return data
+}
+
+export async function revokeSyncKey(id: string): Promise<void> {
+  await api.delete(`/v1/integrations/sync-keys/${id}`)
+}
+
+export async function listReconciliationProposals(): Promise<ReconciliationProposal[]> {
+  const { data } = await api.get('/v1/cases/proposals')
+  return data?.proposals ?? []
+}
+
+export async function approveReconciliationProposal(id: string): Promise<void> {
+  await api.post(`/v1/cases/proposals/${id}/approve`, {})
+}
+
+export async function rejectReconciliationProposal(id: string): Promise<void> {
+  await api.post(`/v1/cases/proposals/${id}/reject`, {})
+}
+
+export type TourStatus = 'started' | 'completed' | 'dismissed'
+export type TourProgressRow = { tourId: string; status: TourStatus; lastStep: number; updatedAt?: string }
+
+export async function getTourProgress(): Promise<TourProgressRow[]> {
+  const { data } = await api.get('/v1/tours')
+  return Array.isArray(data?.tours) ? data.tours : []
+}
+
+export async function saveTourProgress(tourId: string, status: TourStatus, lastStep: number): Promise<void> {
+  await api.put(`/v1/tours/${tourId}`, { status, lastStep })
 }

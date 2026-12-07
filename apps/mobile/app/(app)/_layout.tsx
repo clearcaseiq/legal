@@ -208,6 +208,11 @@ export default function AppLayout() {
             { name: 'signatures', title: 'Signatures' },
             { name: 'firm', title: 'Overview & analytics' },
             { name: 'task/[taskId]', title: 'Task' },
+            { name: 'import-cases', title: 'Import cases' },
+            { name: 'help', title: 'Help' },
+            { name: 'guide/[slug]', title: 'Guide' },
+            { name: 'tour/[id]', title: 'Tour' },
+            { name: 'integrations', title: 'Integrations & exports' },
           ].map((screen) => (
             <Stack.Screen
               key={screen.name}

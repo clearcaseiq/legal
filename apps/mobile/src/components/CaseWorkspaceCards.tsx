@@ -49,22 +49,100 @@ import {
   updateCaseName,
   updateClientContact,
   updateWorkflowStep,
+  createCaseDamage,
+  createInsurancePolicy,
+  createLiabilityItem,
+  createMedicalEntry,
+  deleteCaseDamage,
+  deleteInsurancePolicy,
+  deleteLiabilityItem,
+  deleteMedicalEntry,
+  requestDecPage,
+  requestEvidenceUpload,
+  setDamagesMeasure,
+  updateCaseDamage,
+  updateCaseLiability,
+  updateInsurancePolicy,
+  updateLiabilityItem,
+  updateMedicalEntry,
+  updateMedicalStatus,
+  createCaseExpense,
+  createCaseLien,
+  deleteCaseExpense,
+  deleteCaseLien,
+  setCaseSettlementStatus,
+  updateCaseLien,
+  updateCaseSettlement,
+  type SettlementStatus,
   type CaseCollaboration,
   type CaseLiability,
   type CaseSettlement,
   type CaseWorkflow,
   type ClientContact,
   type ClientInviteState,
+  type DamageItem,
   type DamagesSummary,
   type DemandLetterSummary,
   type DocumentEnvelope,
   type InsurancePolicy,
+  type LiabilityDefendant,
+  type LiabilityEvidenceItem,
   type MedicalTimeline,
   type NegotiationEvent,
   type LeadEvidenceFile,
   type WorkflowStep,
 } from '../lib/api'
+import {
+  BILLING_STATUSES,
+  CITATION_TARGETS,
+  CLAIM_STATUSES,
+  COVERAGE_TYPES,
+  DAMAGE_CATEGORIES,
+  DEFENDANT_ROLES,
+  ENTRY_STATUSES,
+  EVIDENCE_STATUSES,
+  EVIDENCE_TYPES,
+  EXPENSE_CATEGORIES,
+  FAULT_POSTURES,
+  FEE_BASES,
+  INSURED_PARTIES,
+  LIEN_STATUSES,
+  LIEN_TYPES,
+  MAX_DEMAND_EXCERPT,
+  PAYERS,
+  numOrNull,
+  settlementScenarioInitial,
+  settlementScenarioPayload,
+  validateSettlementScenario,
+  TREATMENT_STATUSES,
+  VISIT_TYPES,
+  damageInitial,
+  damagePayload,
+  defendantInitial,
+  defendantPayload,
+  evidenceInitial,
+  evidencePayload,
+  insuranceInitial,
+  insurancePayload,
+  isMedicalCategory,
+  labelFor,
+  liabilityInitial,
+  liabilityPayload,
+  medicalEntryInitial,
+  medicalEntryPayload,
+  medicalStatusInitial,
+  medicalStatusPayload,
+  validateDamage,
+  validateDefendant,
+  validateEvidence,
+  validateInsurance,
+  validateLiability,
+  validateMedicalEntry,
+  validateMedicalStatus,
+} from '../lib/claimForms'
 import { webLink } from '../lib/legalLinks'
+import { DemandLetterEditor } from './DemandLetterEditor'
+import { FormSheet, type FormField, type FormValues } from './FormSheet'
 import { colors, radii, shadows, space } from '../theme/tokens'
 
 // ---- shared bits ---------------------------------------------------------------
@@ -115,6 +193,7 @@ function CardShell({
   badge,
   leadId,
   webSection,
+  editable,
   loading,
   error,
   onRetry,
@@ -124,6 +203,8 @@ function CardShell({
   badge?: string | null
   leadId?: string
   webSection?: string
+  /** The card edits in place, so the web link is only a shortcut. */
+  editable?: boolean
   loading?: boolean
   error?: string | null
   onRetry?: () => void
@@ -152,7 +233,7 @@ function CardShell({
       {leadId && webSection ? (
         <TouchableOpacity style={styles.webLink} onPress={() => openCaseOnWeb(leadId, webSection)} activeOpacity={0.8}>
           <Ionicons name="open-outline" size={14} color={colors.primary} />
-          <Text style={styles.link}>Open on web to edit</Text>
+          <Text style={styles.link}>{editable ? 'Open on web' : 'Open on web to edit'}</Text>
         </TouchableOpacity>
       ) : null}
     </View>
@@ -182,15 +263,153 @@ function ActionButton({ label, onPress, busy, ghost }: { label: string; onPress:
 
 // ---- Resolution ------------------------------------------------------------------
 
+const SCENARIO_FIELDS: FormField[] = [
+  { key: 'grossAmount', label: 'Gross settlement', kind: 'money', placeholder: 'Leave blank to use the estimate' },
+  { key: 'contingencyPct', label: 'Contingency fee', kind: 'percent' },
+  { key: 'feeBasis', label: 'Fee calculated on', kind: 'select', options: FEE_BASES },
+  { key: 'includeStaffTime', label: 'Include staff time as a case cost', kind: 'toggle' },
+]
+
+const NEW_LIEN_FIELDS: FormField[] = [
+  { key: 'name', label: 'Lienholder', kind: 'text' },
+  { key: 'type', label: 'Type', kind: 'select', options: LIEN_TYPES },
+  { key: 'amount', label: 'Asserted amount', kind: 'money' },
+]
+
+const LIEN_FIELDS: FormField[] = [
+  { key: 'finalAmount', label: 'Negotiated amount', kind: 'money', placeholder: 'Leave blank if not reduced' },
+  { key: 'status', label: 'Status', kind: 'select', options: LIEN_STATUSES },
+]
+
+const EXPENSE_FIELDS: FormField[] = [
+  { key: 'category', label: 'Category', kind: 'select', options: EXPENSE_CATEGORIES },
+  { key: 'description', label: 'Description', kind: 'text' },
+  { key: 'amount', label: 'Amount', kind: 'money' },
+]
+
 export function SettlementCard({ leadId }: { leadId: string }) {
   const load = useCallback(() => getCaseSettlement(leadId), [leadId])
   const { data, error, loading, reload } = useCaseData<CaseSettlement>(load)
+  const { open, element } = useSheet(reload)
+  const [statusBusy, setStatusBusy] = useState(false)
+  const locked = data ? data.status !== 'draft' : false
+
+  const editScenario = () =>
+    data &&
+    open({
+      title: 'Settlement inputs',
+      fields: SCENARIO_FIELDS,
+      initial: settlementScenarioInitial(data),
+      validate: validateSettlementScenario,
+      onSubmit: async (v) => {
+        await updateCaseSettlement(leadId, settlementScenarioPayload(v))
+      },
+    })
+
+  const addLien = () =>
+    open({
+      title: 'Add lien',
+      fields: NEW_LIEN_FIELDS,
+      initial: { name: '', type: 'medical_provider', amount: '' },
+      submitLabel: 'Add lien',
+      validate: (v) => (String(v.name || '').trim() ? null : 'Enter the lienholder name.'),
+      onSubmit: (v) => createCaseLien(leadId, { name: String(v.name).trim(), type: String(v.type), amount: numOrNull(v.amount), status: 'open' }),
+    })
+
+  const editLien = (lien: CaseSettlement['liens'][number]) =>
+    open({
+      title: lien.name,
+      fields: LIEN_FIELDS,
+      initial: { finalAmount: lien.negotiated ? String(lien.final) : '', status: lien.status },
+      validate: (v) => {
+        const n = numOrNull(v.finalAmount)
+        return n != null && (n < 0 || n > lien.asserted) ? 'The negotiated amount must be between $0 and the asserted amount.' : null
+      },
+      onSubmit: (v) => updateCaseLien(leadId, lien.id, { finalAmount: numOrNull(v.finalAmount), status: String(v.status) }),
+      onDelete: () => deleteCaseLien(leadId, lien.id),
+      deleteLabel: 'Remove lien',
+    })
+
+  const addExpense = () =>
+    open({
+      title: 'Add case cost',
+      fields: EXPENSE_FIELDS,
+      initial: { category: 'filing', description: '', amount: '' },
+      submitLabel: 'Add cost',
+      validate: (v) =>
+        !String(v.description || '').trim() ? 'Enter a description.' : !(numOrNull(v.amount) && numOrNull(v.amount)! > 0) ? 'Enter an amount.' : null,
+      onSubmit: (v) => createCaseExpense(leadId, { category: String(v.category), description: String(v.description).trim(), amount: numOrNull(v.amount)! }),
+    })
+
+  const removeExpense = (id: string, label: string) =>
+    Alert.alert('Remove this cost?', label, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await deleteCaseExpense(leadId, id)
+            await reload()
+          } catch (err) {
+            Alert.alert('Could not remove the cost', getApiErrorMessage(err))
+          }
+        },
+      },
+    ])
+
+  async function changeStatus(status: SettlementStatus, note?: string) {
+    setStatusBusy(true)
+    try {
+      await setCaseSettlementStatus(leadId, status, note)
+      await reload()
+    } catch (err) {
+      if (getApiErrorCode(err) === 'CLIENT_ACCEPTANCE_REQUIRED') {
+        open({
+          title: 'Record client approval',
+          fields: [
+            {
+              key: 'note',
+              label: 'How the client approved',
+              kind: 'multiline',
+              placeholder: 'e.g. Client approved the net by phone on 3/4 at 2pm',
+              hint: getApiErrorMessage(err),
+            },
+          ],
+          initial: { note: '' },
+          submitLabel: 'Finalize',
+          validate: (v) => (String(v.note || '').trim() ? null : 'Describe how the client approved the settlement.'),
+          onSubmit: async (v) => {
+            await setCaseSettlementStatus(leadId, 'finalized', String(v.note).trim())
+          },
+        })
+      } else {
+        Alert.alert('Could not update the settlement', getApiErrorMessage(err))
+      }
+    } finally {
+      setStatusBusy(false)
+    }
+  }
+
+  const confirmStatus = (status: SettlementStatus) => {
+    const copy: Record<SettlementStatus, [string, string]> = {
+      finalized: ['Finalize the statement?', 'This locks the numbers for the client to sign. You can reopen it while funds are pending.'],
+      disbursed: ['Mark funds disbursed?', 'Record that the client, liens and costs have been paid from trust.'],
+      draft: ['Reopen the statement?', 'The numbers become editable again.'],
+    }
+    Alert.alert(copy[status][0], copy[status][1], [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Continue', onPress: () => void changeStatus(status) },
+    ])
+  }
+
   return (
     <CardShell
       title="Settlement statement"
       badge={data ? titleCase(data.status) : null}
       leadId={leadId}
       webSection="settlement"
+      editable
       loading={loading}
       error={error}
       onRetry={() => void reload()}
@@ -198,23 +417,19 @@ export function SettlementCard({ leadId }: { leadId: string }) {
       {data ? (
         <>
           <Row label={data.grossIsEstimate ? 'Gross (estimate)' : 'Gross recovery'} value={money(data.gross)} />
-          <Row label={`Attorney fee (${Math.round(data.contingencyPct * 100) / 100}%)`} value={`− ${money(data.attorneyFee)}`} />
-          <Row label="Case costs" value={`− ${money(data.costs)}`} />
+          <Row
+            label={`Attorney fee (${Math.round(data.contingencyPct * 100) / 100}%${data.feeBasis === 'net_of_costs' ? ', net of costs' : ''})`}
+            value={`− ${money(data.attorneyFee)}`}
+          />
+          <Row label={data.staffTime?.included ? 'Case costs (incl. staff time)' : 'Case costs'} value={`− ${money(data.costs)}`} />
           <Row
             label="Medical liens"
             value={`− ${money(data.liensFinal)}${data.lienSavings > 0 ? ` (saved ${money(data.lienSavings)})` : ''}`}
           />
           <Row label="Net to client" value={`${money(data.netToClient)} · ${Math.round(data.netPct * 100)}%`} strong />
-          {data.liens.length > 0 ? (
-            <View style={styles.subBlock}>
-              <Text style={styles.subLabel}>Liens</Text>
-              {data.liens.slice(0, 6).map((lien) => (
-                <Row
-                  key={lien.id}
-                  label={`${lien.name} · ${titleCase(lien.status)}`}
-                  value={lien.negotiated ? `${money(lien.final)} of ${money(lien.asserted)}` : money(lien.asserted)}
-                />
-              ))}
+          {!locked ? (
+            <View style={styles.actionRow}>
+              <ActionButton ghost label="Edit inputs" onPress={() => void editScenario()} />
             </View>
           ) : null}
           {data.warnings.map((w) => (
@@ -222,11 +437,74 @@ export function SettlementCard({ leadId }: { leadId: string }) {
               <Text style={styles.noticeText}>{w.message}</Text>
             </View>
           ))}
-          {data.grossIsEstimate ? (
-            <Text style={styles.hint}>Gross uses the modeled estimate until you enter the agreed amount on the web.</Text>
+          {data.grossIsEstimate ? <Text style={styles.hint}>Gross uses the modeled estimate until you enter the agreed amount.</Text> : null}
+
+          <View style={styles.subBlock}>
+            <Text style={styles.subLabel}>Liens</Text>
+            {data.liens.length === 0 ? <Empty text="No liens recorded." /> : null}
+            {data.liens.map((lien) =>
+              locked ? (
+                <Row
+                  key={lien.id}
+                  label={`${lien.name} · ${labelFor(LIEN_STATUSES, lien.status)}`}
+                  value={lien.negotiated ? `${money(lien.final)} of ${money(lien.asserted)}` : money(lien.asserted)}
+                />
+              ) : (
+                <EditRow
+                  key={lien.id}
+                  title={lien.name}
+                  meta={[
+                    labelFor(LIEN_TYPES, lien.type),
+                    labelFor(LIEN_STATUSES, lien.status),
+                    lien.negotiated ? `${money(lien.final)} of ${money(lien.asserted)}` : money(lien.asserted),
+                  ].join(' · ')}
+                  onPress={() => editLien(lien)}
+                />
+              ),
+            )}
+            {!locked ? <AddLink label="Add lien" onPress={addLien} /> : null}
+          </View>
+
+          <View style={styles.subBlock}>
+            <Text style={styles.subLabel}>Case costs</Text>
+            {(data.costItems || []).length === 0 ? <Empty text="No case costs recorded." /> : null}
+            {(data.costItems || []).map((c) => (
+              <View key={c.id} style={styles.listItem}>
+                <View style={styles.listItemBody}>
+                  <Text style={styles.listItemTitle}>{c.description}</Text>
+                  <Text style={styles.listItemMeta}>
+                    {[labelFor(EXPENSE_CATEGORIES, c.category), money(c.amount), c.incurredAt ? shortDate(c.incurredAt) : null].filter(Boolean).join(' · ')}
+                  </Text>
+                </View>
+                {!locked ? (
+                  <TouchableOpacity onPress={() => removeExpense(c.id, c.description)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} accessibilityLabel={`Remove ${c.description}`}>
+                    <Ionicons name="trash-outline" size={18} color={colors.danger} />
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            ))}
+            {!locked ? <AddLink label="Add case cost" onPress={addExpense} /> : null}
+          </View>
+
+          <View style={styles.actionRow}>
+            {data.status === 'draft' ? <ActionButton label="Finalize statement" busy={statusBusy} onPress={() => confirmStatus('finalized')} /> : null}
+            {data.status === 'finalized' ? (
+              <>
+                <ActionButton label="Mark disbursed" busy={statusBusy} onPress={() => confirmStatus('disbursed')} />
+                <ActionButton ghost label="Reopen" onPress={() => confirmStatus('draft')} />
+              </>
+            ) : null}
+          </View>
+          {data.status !== 'draft' ? (
+            <Text style={styles.hint}>
+              {data.status === 'disbursed'
+                ? `Disbursed ${shortDate(data.disbursedAt)}${data.disbursedByName ? ` by ${data.disbursedByName}` : ''}.`
+                : `Finalized ${shortDate(data.finalizedAt)}${data.finalizedByName ? ` by ${data.finalizedByName}` : ''}. Funds pending.`}
+            </Text>
           ) : null}
         </>
       ) : null}
+      {element}
     </CardShell>
   )
 }
@@ -235,6 +513,7 @@ export function DemandLettersCard({ leadId }: { leadId: string }) {
   const load = useCallback(() => getDemandLetters(leadId), [leadId])
   const { data, error, loading, reload } = useCaseData<DemandLetterSummary[]>(load)
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [editor, setEditor] = useState<{ demandId: string | null } | null>(null)
 
   function confirmSent(letter: DemandLetterSummary) {
     Alert.alert('Mark demand as sent?', 'Use this once the final letter has gone to the adjuster.', [
@@ -262,14 +541,21 @@ export function DemandLettersCard({ leadId }: { leadId: string }) {
       badge={data ? String(data.length) : null}
       leadId={leadId}
       webSection="demand"
+      editable
       loading={loading}
       error={error}
       onRetry={() => void reload()}
     >
-      {data && data.length === 0 ? <Empty text="No demand letter yet. Draft one on the web from the Resolution tab." /> : null}
+      {data && data.length === 0 ? <Empty text="No demand letter yet." /> : null}
       {data?.map((letter) => (
         <View key={letter.id} style={styles.listItem}>
-          <View style={styles.listItemBody}>
+          <TouchableOpacity
+            style={styles.listItemBody}
+            onPress={() => setEditor({ demandId: letter.id })}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityHint="Opens the letter"
+          >
             <Text style={styles.listItemTitle}>{letter.title || 'Demand letter'}</Text>
             <Text style={styles.listItemMeta}>
               {[
@@ -281,39 +567,226 @@ export function DemandLettersCard({ leadId }: { leadId: string }) {
                 .filter(Boolean)
                 .join(' · ')}
             </Text>
-          </View>
+            {letter.reviewStatus === 'pending' ? <Text style={styles.pendingTag}>AI draft · needs your review</Text> : null}
+          </TouchableOpacity>
           {letter.status === 'FINAL' ? (
             <ActionButton label="Mark sent" onPress={() => confirmSent(letter)} busy={busyId === letter.id} />
-          ) : null}
+          ) : (
+            <Ionicons name="chevron-forward" size={18} color={colors.muted} />
+          )}
         </View>
       ))}
+      {data ? <AddLink label={data.length ? 'Draft another demand' : 'Draft a demand'} onPress={() => setEditor({ demandId: null })} /> : null}
+      <DemandLetterEditor
+        leadId={leadId}
+        demandId={editor?.demandId ?? null}
+        visible={editor !== null}
+        onClose={() => setEditor(null)}
+        onChanged={() => void reload()}
+      />
     </CardShell>
   )
 }
 
 // ---- Claim -----------------------------------------------------------------------
 
+/** A tappable list row that opens an editor. */
+function EditRow({ title, meta, onPress }: { title: string; meta?: string; onPress: () => void }) {
+  return (
+    <TouchableOpacity style={styles.listItem} onPress={onPress} activeOpacity={0.8} accessibilityRole="button" accessibilityHint="Opens the editor">
+      <View style={styles.listItemBody}>
+        <Text style={styles.listItemTitle}>{title}</Text>
+        {meta ? <Text style={styles.listItemMeta}>{meta}</Text> : null}
+      </View>
+      <Ionicons name="create-outline" size={18} color={colors.primary} />
+    </TouchableOpacity>
+  )
+}
+
+function AddLink({ label, onPress }: { label: string; onPress: () => void }) {
+  return (
+    <TouchableOpacity style={styles.addLink} onPress={onPress} activeOpacity={0.8} accessibilityRole="button">
+      <Ionicons name="add-circle-outline" size={18} color={colors.primary} />
+      <Text style={styles.link}>{label}</Text>
+    </TouchableOpacity>
+  )
+}
+
+type SheetConfig = {
+  title: string
+  fields: FormField[]
+  initial: FormValues
+  submitLabel?: string
+  validate?: (v: FormValues) => string | null
+  onSubmit: (v: FormValues) => Promise<void>
+  onDelete?: () => Promise<void>
+  deleteLabel?: string
+}
+
+/** Holds the one editor sheet a card has open and reloads the card after a save or delete. */
+function useSheet(reload: () => Promise<void>) {
+  const [sheet, setSheet] = useState<SheetConfig | null>(null)
+  const element = sheet ? (
+    <FormSheet
+      visible
+      title={sheet.title}
+      fields={sheet.fields}
+      initial={sheet.initial}
+      submitLabel={sheet.submitLabel}
+      validate={sheet.validate}
+      deleteLabel={sheet.deleteLabel}
+      onSubmit={async (v) => {
+        await sheet.onSubmit(v)
+        await reload()
+      }}
+      onDelete={
+        sheet.onDelete
+          ? async () => {
+              await sheet.onDelete!()
+              await reload()
+            }
+          : undefined
+      }
+      onClose={() => setSheet(null)}
+    />
+  ) : null
+  return { open: setSheet, element }
+}
+
+const LIABILITY_FIELDS: FormField[] = [
+  { key: 'faultPosture', label: 'Fault posture', kind: 'select', options: FAULT_POSTURES },
+  { key: 'defendantFaultPct', label: 'Defendant fault', kind: 'percent', placeholder: '0–100' },
+  { key: 'comparativeNegPct', label: 'Comparative negligence (client)', kind: 'percent', placeholder: '0–100' },
+  { key: 'citationIssuedTo', label: 'Citation issued to', kind: 'select', options: CITATION_TARGETS },
+  { key: 'faultTheory', label: 'Theory of fault', kind: 'multiline', placeholder: 'How the defendant caused the crash or injury' },
+  {
+    key: 'strengthOverride',
+    label: 'Strength override',
+    kind: 'number',
+    placeholder: 'Leave blank to use the computed score',
+    hint: 'Replaces the computed liability strength (0–100).',
+  },
+  { key: 'notes', label: 'Notes', kind: 'multiline' },
+]
+
+/** A defendant linked to an insurance policy takes its insurer from that policy. */
+const DEFENDANT_FIELDS = (linked: boolean): FormField[] => [
+  { key: 'name', label: 'Name', kind: 'text' },
+  { key: 'role', label: 'Role', kind: 'select', options: DEFENDANT_ROLES },
+  { key: 'faultPct', label: 'Fault share', kind: 'percent', placeholder: '0–100' },
+  { key: 'insurerName', label: 'Insurer', kind: 'text', visible: () => !linked },
+  { key: 'address', label: 'Address', kind: 'text' },
+  { key: 'phone', label: 'Phone', kind: 'phone' },
+  { key: 'email', label: 'Email', kind: 'email' },
+  { key: 'counselName', label: 'Defense counsel', kind: 'text' },
+  { key: 'counselFirm', label: 'Counsel firm', kind: 'text' },
+  { key: 'counselPhone', label: 'Counsel phone', kind: 'phone' },
+  { key: 'counselEmail', label: 'Counsel email', kind: 'email' },
+]
+
+const isWitness = (v: FormValues) => v.type === 'witness_statement'
+
+const EVIDENCE_FIELDS: FormField[] = [
+  { key: 'type', label: 'Type', kind: 'select', options: EVIDENCE_TYPES },
+  { key: 'status', label: 'Status', kind: 'select', options: EVIDENCE_STATUSES },
+  { key: 'witnessName', label: 'Witness name', kind: 'text', visible: isWitness },
+  { key: 'referenceNumber', label: 'Reference number', kind: 'text', placeholder: 'Report #, claim #…' },
+  { key: 'date', label: 'Date', kind: 'date' },
+  { key: 'description', label: 'Description', kind: 'multiline' },
+  { key: 'summary', label: 'Statement summary', kind: 'multiline', visible: isWitness },
+  {
+    key: 'demandExcerpt',
+    label: 'Demand excerpt',
+    kind: 'multiline',
+    visible: isWitness,
+    hint: `Quoted in the demand letter once received (max ${MAX_DEMAND_EXCERPT} characters).`,
+  },
+]
+
+const WITNESS_REQUEST_FIELDS: FormField[] = [
+  { key: 'recipientName', label: 'Witness name', kind: 'text' },
+  { key: 'email', label: 'Email', kind: 'email' },
+  { key: 'phone', label: 'Mobile (for a text)', kind: 'phone' },
+  { key: 'message', label: 'Message (optional)', kind: 'multiline' },
+]
+
 export function LiabilityCard({ leadId }: { leadId: string }) {
   const load = useCallback(() => getCaseLiability(leadId), [leadId])
   const { data, error, loading, reload } = useCaseData<CaseLiability>(load)
+  const { open, element } = useSheet(reload)
   const l = data?.liability
+
+  const editLiability = () =>
+    open({
+      title: 'Edit liability',
+      fields: LIABILITY_FIELDS,
+      initial: liabilityInitial(l ?? null),
+      validate: validateLiability,
+      onSubmit: (v) => updateCaseLiability(leadId, liabilityPayload(v)),
+    })
+
+  const editDefendant = (d?: LiabilityDefendant) =>
+    open({
+      title: d ? 'Edit defendant' : 'Add defendant',
+      fields: DEFENDANT_FIELDS(Boolean(d?.insuranceDetailId)),
+      initial: defendantInitial(d),
+      submitLabel: d ? 'Save' : 'Add defendant',
+      validate: validateDefendant,
+      onSubmit: (v) =>
+        d
+          ? updateLiabilityItem(leadId, 'defendants', d.id, defendantPayload(v, d))
+          : createLiabilityItem(leadId, 'defendants', defendantPayload(v)),
+      onDelete: d ? () => deleteLiabilityItem(leadId, 'defendants', d.id) : undefined,
+      deleteLabel: 'Remove defendant',
+    })
+
+  const editEvidence = (e?: LiabilityEvidenceItem) =>
+    open({
+      title: e ? 'Edit evidence' : 'Add evidence',
+      fields: EVIDENCE_FIELDS,
+      initial: evidenceInitial(e),
+      submitLabel: e ? 'Save' : 'Add evidence',
+      validate: validateEvidence,
+      onSubmit: (v) =>
+        e ? updateLiabilityItem(leadId, 'evidence', e.id, evidencePayload(v)) : createLiabilityItem(leadId, 'evidence', evidencePayload(v)),
+      onDelete: e ? () => deleteLiabilityItem(leadId, 'evidence', e.id) : undefined,
+      deleteLabel: 'Remove evidence',
+    })
+
+  const requestStatement = (e: LiabilityEvidenceItem) =>
+    open({
+      title: 'Request witness statement',
+      fields: WITNESS_REQUEST_FIELDS,
+      initial: { recipientName: e.witnessName ?? '', email: '', phone: '', message: '' },
+      submitLabel: 'Send upload link',
+      validate: (v) => (String(v.email || '').trim() || String(v.phone || '').trim() ? null : 'Add an email or a mobile number.'),
+      onSubmit: (v) =>
+        requestEvidenceUpload(leadId, e.id, {
+          recipientName: String(v.recipientName || '').trim() || undefined,
+          email: String(v.email || '').trim() || undefined,
+          phone: String(v.phone || '').trim() || undefined,
+          message: String(v.message || '').trim() || undefined,
+        }),
+    })
+
   return (
     <CardShell
       title="Liability"
       badge={l ? `${l.strength}/100` : null}
       leadId={leadId}
       webSection="liability"
+      editable
       loading={loading}
       error={error}
       onRetry={() => void reload()}
     >
       {l ? (
         <>
-          <Row label="Fault posture" value={titleCase(l.faultPosture)} />
+          <Row label="Fault posture" value={labelFor(FAULT_POSTURES, l.faultPosture)} />
           <Row label="Defendant fault" value={`${l.defendantFaultPct}%`} />
           <Row label="Comparative negligence" value={`${l.comparativeNegPct}%`} />
           <Row label="Police report" value={[titleCase(l.policeReportStatus), l.policeReportNumber].filter(Boolean).join(' · ')} />
-          {l.citationIssuedTo ? <Row label="Citation issued to" value={titleCase(l.citationIssuedTo)} /> : null}
+          {l.citationIssuedTo ? <Row label="Citation issued to" value={labelFor(CITATION_TARGETS, l.citationIssuedTo)} /> : null}
           <Row label="Witnesses" value={String(l.witnessCount)} />
           <Row label="Photos / video" value={[l.hasPhotos ? 'Photos' : null, l.hasVideo ? 'Video' : null].filter(Boolean).join(', ') || 'None'} />
           {l.faultTheory ? <Text style={styles.paragraph}>{l.faultTheory}</Text> : null}
@@ -321,43 +794,137 @@ export function LiabilityCard({ leadId }: { leadId: string }) {
       ) : !loading && !error ? (
         <Empty text="No liability record yet." />
       ) : null}
-      {data && data.defendants.length > 0 ? (
-        <View style={styles.subBlock}>
-          <Text style={styles.subLabel}>Defendants</Text>
-          {data.defendants.map((d) => (
-            <Row
-              key={d.id}
-              label={`${d.name} · ${titleCase(d.role)}`}
-              value={[d.faultPct != null ? `${d.faultPct}%` : null, d.insurerName].filter(Boolean).join(' · ') || '—'}
-            />
-          ))}
-        </View>
+      {data ? (
+        <>
+          <View style={styles.actionRow}>
+            <ActionButton label={l ? 'Edit liability' : 'Start liability'} onPress={editLiability} />
+          </View>
+          <View style={styles.subBlock}>
+            <Text style={styles.subLabel}>Defendants</Text>
+            {data.defendants.length === 0 ? <Empty text="No defendants recorded yet." /> : null}
+            {data.defendants.map((d) => (
+              <EditRow
+                key={d.id}
+                title={`${d.name} · ${labelFor(DEFENDANT_ROLES, d.role)}`}
+                meta={[d.faultPct != null ? `${d.faultPct}% fault` : null, d.linkedCarrierName || d.insurerName, d.counselName].filter(Boolean).join(' · ')}
+                onPress={() => editDefendant(d)}
+              />
+            ))}
+            <AddLink label="Add defendant" onPress={() => editDefendant()} />
+          </View>
+          <View style={styles.subBlock}>
+            <Text style={styles.subLabel}>Evidence</Text>
+            {data.evidence.length === 0 ? <Empty text="No liability evidence logged yet." /> : null}
+            {data.evidence.map((e) => (
+              <View key={e.id}>
+                <EditRow
+                  title={e.type === 'witness_statement' && e.witnessName ? `Witness: ${e.witnessName}` : labelFor(EVIDENCE_TYPES, e.type)}
+                  meta={[
+                    labelFor(EVIDENCE_STATUSES, e.status),
+                    e.date ? shortDate(e.date) : null,
+                    e.referenceNumber ? `#${e.referenceNumber}` : null,
+                    e.uploadRequest ? `Link sent ${shortDate(e.uploadRequest.sentAt)}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  onPress={() => editEvidence(e)}
+                />
+                {e.type === 'witness_statement' && e.status !== 'received' ? (
+                  <View style={styles.actionRow}>
+                    <ActionButton ghost label={e.uploadRequest ? 'Resend upload link' : 'Request statement'} onPress={() => requestStatement(e)} />
+                  </View>
+                ) : null}
+              </View>
+            ))}
+            <AddLink label="Add evidence" onPress={() => editEvidence()} />
+          </View>
+        </>
       ) : null}
-      {data && data.evidence.length > 0 ? (
-        <Text style={styles.hint}>
-          {data.evidence.length} liability evidence item{data.evidence.length === 1 ? '' : 's'} logged.
-        </Text>
-      ) : null}
+      {element}
     </CardShell>
   )
 }
 
+const DAMAGE_FIELDS: FormField[] = [
+  { key: 'category', label: 'Category', kind: 'select', options: DAMAGE_CATEGORIES },
+  { key: 'description', label: 'Description', kind: 'text', placeholder: 'e.g. ER visit, rental car' },
+  { key: 'provider', label: 'Provider / payee', kind: 'text' },
+  { key: 'amount', label: 'Amount (billed)', kind: 'money' },
+  { key: 'billingStatus', label: 'Billing status', kind: 'select', options: BILLING_STATUSES, visible: (v) => isMedicalCategory(v.category) },
+  { key: 'paidAmount', label: 'Paid', kind: 'money', visible: (v) => isMedicalCategory(v.category) },
+  { key: 'adjustedAmount', label: 'Adjusted / written off', kind: 'money', visible: (v) => isMedicalCategory(v.category) },
+  { key: 'payer', label: 'Payer', kind: 'select', options: PAYERS, visible: (v) => isMedicalCategory(v.category) },
+]
+
+const DAMAGE_REASON: FormField = { key: 'reason', label: 'Reason for change (optional)', kind: 'text', hint: 'Shown in the item’s change history.' }
+
+type DamagesData = { summary: DamagesSummary | null; items: DamageItem[]; itemCount: number }
+
 export function DamagesCard({ leadId }: { leadId: string }) {
   const load = useCallback(() => getCaseDamages(leadId), [leadId])
-  const { data, error, loading, reload } = useCaseData<{ summary: DamagesSummary | null; itemCount: number }>(load)
+  const { data, error, loading, reload } = useCaseData<DamagesData>(load)
+  const { open, element } = useSheet(reload)
+  const [measureBusy, setMeasureBusy] = useState(false)
   const s = data?.summary
+
+  const editItem = (item?: DamageItem) =>
+    open({
+      title: item ? 'Edit damage' : 'Add damage',
+      fields: item ? [...DAMAGE_FIELDS, DAMAGE_REASON] : DAMAGE_FIELDS,
+      initial: damageInitial(item),
+      submitLabel: item ? 'Save' : 'Add to ledger',
+      validate: validateDamage,
+      onSubmit: (v) => (item ? updateCaseDamage(leadId, item.id, damagePayload(v, true)) : createCaseDamage(leadId, damagePayload(v, false))),
+      onDelete: item ? () => deleteCaseDamage(leadId, item.id) : undefined,
+      deleteLabel: 'Remove from ledger',
+    })
+
+  async function switchMeasure(measure: DamagesSummary['measure']) {
+    if (!s || s.measure === measure) return
+    setMeasureBusy(true)
+    try {
+      await setDamagesMeasure(leadId, measure)
+      await reload()
+    } catch (err) {
+      Alert.alert('Could not change the measure', getApiErrorMessage(err))
+    } finally {
+      setMeasureBusy(false)
+    }
+  }
+
   return (
     <CardShell
       title="Damages"
       badge={s ? money(s.totals.grand) : null}
       leadId={leadId}
       webSection="damages"
+      editable
       loading={loading}
       error={error}
       onRetry={() => void reload()}
     >
       {s && data?.itemCount ? (
         <>
+          <Text style={styles.subLabel}>Past medical counts</Text>
+          <View style={styles.segment}>
+            {(
+              [
+                ['billed', 'Full billed'],
+                ['paid_or_owed', 'Paid or owed'],
+              ] as const
+            ).map(([value, label]) => (
+              <TouchableOpacity
+                key={value}
+                style={[styles.segmentItem, s.measure === value && styles.segmentItemOn]}
+                onPress={() => void switchMeasure(value)}
+                disabled={measureBusy}
+                accessibilityRole="button"
+                accessibilityState={{ selected: s.measure === value }}
+              >
+                <Text style={[styles.segmentText, s.measure === value && styles.segmentTextOn]}>{label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
           <Row label={s.measure === 'paid_or_owed' ? 'Past medical (paid or owed)' : 'Past medical (billed)'} value={money(s.medical.claimed)} />
           <Row label="Future medical" value={money(s.futureMedical)} />
           <Row label="Lost wages" value={money(s.lostWages)} />
@@ -369,32 +936,121 @@ export function DamagesCard({ leadId }: { leadId: string }) {
           <Row label="Total damages" value={money(s.totals.grand)} strong />
         </>
       ) : !loading && !error ? (
-        <Empty text="No damages logged yet. Add bills and losses to the ledger on the web." />
+        <Empty text="No damages logged yet. Add bills and losses to build the ledger." />
       ) : null}
+      {data ? (
+        <View style={styles.subBlock}>
+          {data.items.length > 0 ? <Text style={styles.subLabel}>Ledger</Text> : null}
+          {data.items.map((item) => (
+            <EditRow
+              key={item.id}
+              title={`${labelFor(DAMAGE_CATEGORIES, item.category)}${item.description ? ` · ${item.description}` : ''}`}
+              meta={[
+                money(item.amount),
+                item.provider,
+                item.billingStatus ? labelFor(BILLING_STATUSES, item.billingStatus) : null,
+                item.paidAmount ? `paid ${money(item.paidAmount)}` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+              onPress={() => editItem(item)}
+            />
+          ))}
+          <AddLink label="Add damage" onPress={() => editItem()} />
+        </View>
+      ) : null}
+      {element}
     </CardShell>
   )
 }
 
+const MEDICAL_ENTRY_FIELDS: FormField[] = [
+  { key: 'provider', label: 'Provider', kind: 'text', placeholder: 'Clinic or doctor' },
+  { key: 'specialty', label: 'Specialty', kind: 'text', placeholder: 'e.g. Orthopedics' },
+  { key: 'visitType', label: 'Visit type', kind: 'select', options: VISIT_TYPES },
+  { key: 'startDate', label: 'Start date', kind: 'date' },
+  { key: 'endDate', label: 'End date', kind: 'date', hint: 'For a course of care such as PT. Leave blank for a single visit.' },
+  { key: 'status', label: 'Status', kind: 'select', options: ENTRY_STATUSES },
+  { key: 'diagnosis', label: 'Diagnosis', kind: 'multiline' },
+  { key: 'billedAmount', label: 'Billed', kind: 'money' },
+  { key: 'isFuture', label: 'Recommended future care', kind: 'toggle', hint: 'Not yet received. Kept out of the treatment window and gaps.' },
+]
+
+const MEDICAL_STATUS_FIELDS: FormField[] = [
+  { key: 'treatmentStatus', label: 'Treatment status', kind: 'select', options: TREATMENT_STATUSES },
+  { key: 'mmi', label: 'At MMI', kind: 'toggle', visible: (v) => v.treatmentStatus !== 'mmi' },
+  { key: 'mmiDate', label: 'MMI / discharge date', kind: 'date', hint: 'Demand-readiness needs MMI or treatment complete.' },
+  { key: 'futureTreatment', label: 'Future treatment plan', kind: 'multiline' },
+  { key: 'futureCostEstimate', label: 'Future cost estimate', kind: 'money' },
+]
+
 export function MedicalTimelineCard({ leadId }: { leadId: string }) {
   const load = useCallback(() => getCaseMedicalTimeline(leadId), [leadId])
   const { data, error, loading, reload } = useCaseData<MedicalTimeline | null>(load)
+  const { open, element } = useSheet(reload)
+  const [showAll, setShowAll] = useState(false)
   const past = useMemo(() => (data?.entries || []).filter((e) => !e.isFuture), [data])
+  const future = useMemo(() => (data?.entries || []).filter((e) => e.isFuture), [data])
+  const shown = showAll ? past : past.slice(0, 8)
+
+  const editEntry = (e?: MedicalTimeline['entries'][number]) =>
+    open({
+      title: e ? 'Edit visit' : 'Add visit',
+      fields: MEDICAL_ENTRY_FIELDS,
+      initial: medicalEntryInitial(e),
+      submitLabel: e ? 'Save' : 'Add visit',
+      validate: validateMedicalEntry,
+      onSubmit: (v) => (e ? updateMedicalEntry(leadId, e.id, medicalEntryPayload(v)) : createMedicalEntry(leadId, medicalEntryPayload(v))),
+      onDelete: e ? () => deleteMedicalEntry(leadId, e.id) : undefined,
+      deleteLabel: 'Remove visit',
+    })
+
+  const editStatus = () =>
+    open({
+      title: 'Treatment status',
+      fields: MEDICAL_STATUS_FIELDS,
+      initial: medicalStatusInitial(data?.status),
+      validate: validateMedicalStatus,
+      onSubmit: (v) => updateMedicalStatus(leadId, medicalStatusPayload(v)),
+    })
+
+  const entryMeta = (e: MedicalTimeline['entries'][number]) =>
+    [
+      e.endDate && e.endDate !== e.startDate ? `${shortDate(e.startDate)} – ${shortDate(e.endDate)}` : shortDate(e.startDate),
+      labelFor(VISIT_TYPES, e.visitType),
+      e.diagnosis,
+      e.billedAmount ? money(e.billedAmount) : null,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+
   return (
     <CardShell
       title="Medical timeline"
       badge={data ? `${data.visitCount} visits` : null}
       leadId={leadId}
       webSection="medical"
+      editable
       loading={loading}
       error={error}
       onRetry={() => void reload()}
     >
-      {data && data.entries.length > 0 ? (
+      {data ? (
         <>
-          <Row label="Treatment status" value={data.status.mmi ? `MMI${data.status.mmiDate ? ` · ${shortDate(data.status.mmiDate)}` : ''}` : titleCase(data.status.treatmentStatus)} />
-          <Row label="Providers" value={String(data.providerCount)} />
-          <Row label="Treatment window" value={`${shortDate(data.firstTreatmentDate)} – ${shortDate(data.lastTreatmentDate)}`} />
-          <Row label="Billed" value={money(data.billedTotal)} />
+          <Row
+            label="Treatment status"
+            value={data.status.mmi ? `MMI${data.status.mmiDate ? ` · ${shortDate(data.status.mmiDate)}` : ''}` : labelFor(TREATMENT_STATUSES, data.status.treatmentStatus)}
+          />
+          {data.entries.length > 0 ? (
+            <>
+              <Row label="Providers" value={String(data.providerCount)} />
+              <Row label="Treatment window" value={`${shortDate(data.firstTreatmentDate)} – ${shortDate(data.lastTreatmentDate)}`} />
+              <Row label="Billed" value={money(data.billedTotal)} />
+            </>
+          ) : null}
+          <View style={styles.actionRow}>
+            <ActionButton ghost label="Update status" onPress={editStatus} />
+          </View>
           {data.gaps.length > 0 ? (
             <View style={[styles.notice, styles.noticeWarning]}>
               <Text style={styles.noticeText}>
@@ -403,40 +1059,87 @@ export function MedicalTimelineCard({ leadId }: { leadId: string }) {
               </Text>
             </View>
           ) : null}
-          <View style={styles.timeline}>
-            {past.slice(0, 8).map((e) => (
-              <View key={e.id} style={styles.timelineItem}>
-                <View style={styles.timelineDot} />
-                <View style={styles.listItemBody}>
-                  <Text style={styles.listItemTitle}>{e.provider}</Text>
-                  <Text style={styles.listItemMeta}>
-                    {[shortDate(e.startDate), titleCase(e.visitType), e.diagnosis, e.billedAmount ? money(e.billedAmount) : null]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </Text>
-                </View>
-              </View>
+          {data.entries.length === 0 ? <Empty text="No treatment entries yet. Add visits, or they fill in as medical records are reviewed." /> : null}
+          <View style={styles.subBlock}>
+            {shown.map((e) => (
+              <EditRow key={e.id} title={e.provider} meta={entryMeta(e)} onPress={() => editEntry(e)} />
             ))}
+            {past.length > 8 ? (
+              <TouchableOpacity onPress={() => setShowAll((x) => !x)} accessibilityRole="button">
+                <Text style={styles.link}>{showAll ? 'Show fewer' : `Show all ${past.length} visits`}</Text>
+              </TouchableOpacity>
+            ) : null}
+            <AddLink label="Add visit" onPress={() => editEntry()} />
           </View>
-          {past.length > 8 ? <Text style={styles.hint}>{past.length - 8} more visits on the web.</Text> : null}
+          {future.length > 0 ? (
+            <View style={styles.subBlock}>
+              <Text style={styles.subLabel}>Recommended future care</Text>
+              {future.map((e) => (
+                <EditRow key={e.id} title={e.provider} meta={entryMeta(e)} onPress={() => editEntry(e)} />
+              ))}
+            </View>
+          ) : null}
           {data.status.futureTreatment ? <Text style={styles.paragraph}>Future care: {data.status.futureTreatment}</Text> : null}
         </>
-      ) : !loading && !error ? (
-        <Empty text="No treatment entries yet. They fill in as medical records are reviewed." />
       ) : null}
+      {element}
     </CardShell>
   )
 }
 
+const INSURANCE_FIELDS: FormField[] = [
+  { key: 'carrierName', label: 'Carrier', kind: 'text', placeholder: 'e.g. State Farm' },
+  { key: 'insuredParty', label: 'Whose policy', kind: 'select', options: INSURED_PARTIES },
+  { key: 'coverageType', label: 'Coverage', kind: 'select', options: COVERAGE_TYPES },
+  { key: 'policyNumber', label: 'Policy number', kind: 'text' },
+  { key: 'policyLimit', label: 'Per-person limit', kind: 'money' },
+  { key: 'coverageConfirmed', label: 'Limit confirmed (dec page or adjuster)', kind: 'toggle' },
+  { key: 'claimNumber', label: 'Claim number', kind: 'text' },
+  { key: 'claimStatus', label: 'Claim status', kind: 'select', options: CLAIM_STATUSES },
+  { key: 'adjusterName', label: 'Adjuster', kind: 'text' },
+  { key: 'adjusterEmail', label: 'Adjuster email', kind: 'email' },
+  { key: 'adjusterPhone', label: 'Adjuster phone', kind: 'phone' },
+  { key: 'notes', label: 'Notes', kind: 'multiline' },
+]
+
 export function InsurancePoliciesCard({ leadId }: { leadId: string }) {
   const load = useCallback(() => getCaseInsurancePolicies(leadId), [leadId])
   const { data, error, loading, reload } = useCaseData<InsurancePolicy[]>(load)
+  const { open, element } = useSheet(reload)
+  const [decBusy, setDecBusy] = useState<string | null>(null)
+
+  const editPolicy = (p?: InsurancePolicy) =>
+    open({
+      title: p ? 'Edit policy' : 'Add policy',
+      fields: INSURANCE_FIELDS,
+      initial: insuranceInitial(p),
+      submitLabel: p ? 'Save' : 'Add policy',
+      validate: validateInsurance,
+      onSubmit: (v) => (p ? updateInsurancePolicy(leadId, p.id, insurancePayload(v)) : createInsurancePolicy(leadId, insurancePayload(v))),
+      onDelete: p ? () => deleteInsurancePolicy(leadId, p.id) : undefined,
+      deleteLabel: 'Remove policy',
+    })
+
+  async function askForDecPage(p: InsurancePolicy) {
+    setDecBusy(p.id)
+    try {
+      await requestDecPage(leadId, p.id)
+      Alert.alert('Request sent', `We emailed ${p.adjusterName || 'the adjuster'} for the declarations page.`)
+      await reload()
+    } catch (err) {
+      Alert.alert('Could not send the request', getApiErrorMessage(err))
+    } finally {
+      setDecBusy(null)
+    }
+  }
+
   return (
     <CardShell
       title="Insurance policies"
       badge={data ? String(data.length) : null}
       leadId={leadId}
       webSection="insurance"
+      editable
       loading={loading}
       error={error}
       onRetry={() => void reload()}
@@ -444,24 +1147,30 @@ export function InsurancePoliciesCard({ leadId }: { leadId: string }) {
       {data && data.length === 0 ? <Empty text="No policies recorded yet." /> : null}
       {data?.map((p) => (
         <View key={p.id} style={styles.subBlock}>
-          <Text style={styles.listItemTitle}>{p.carrierName}</Text>
-          <Text style={styles.listItemMeta}>
-            {[p.coverageType ? p.coverageType.toUpperCase() : null, p.insuredParty ? `${titleCase(p.insuredParty)}'s policy` : null]
-              .filter(Boolean)
-              .join(' · ') || 'Policy'}
-          </Text>
+          <EditRow
+            title={p.carrierName}
+            meta={
+              [p.coverageType ? labelFor(COVERAGE_TYPES, p.coverageType) : null, p.insuredParty ? labelFor(INSURED_PARTIES, p.insuredParty) : null]
+                .filter(Boolean)
+                .join(' · ') || 'Policy'
+            }
+            onPress={() => editPolicy(p)}
+          />
           <Row label="Limit" value={p.policyLimit ? `${money(p.policyLimit)}${p.coverageConfirmed ? ' · confirmed' : ''}` : 'Unknown'} />
-          <Row label="Claim" value={[p.claimNumber, titleCase(p.claimStatus)].filter(Boolean).join(' · ')} />
+          <Row label="Claim" value={[p.claimNumber, labelFor(CLAIM_STATUSES, p.claimStatus)].filter(Boolean).join(' · ')} />
           {p.liabilityDecision ? <Row label="Liability decision" value={titleCase(p.liabilityDecision)} /> : null}
           {p.adjusterName ? <Row label="Adjuster" value={p.adjusterName} /> : null}
-          {p.adjusterPhone || p.adjusterEmail ? (
-            <View style={styles.actionRow}>
-              {p.adjusterPhone ? <ActionButton ghost label="Call adjuster" onPress={() => void Linking.openURL(`tel:${p.adjusterPhone}`)} /> : null}
-              {p.adjusterEmail ? <ActionButton ghost label="Email adjuster" onPress={() => void Linking.openURL(`mailto:${p.adjusterEmail}`)} /> : null}
-            </View>
-          ) : null}
+          <View style={styles.actionRow}>
+            {p.adjusterPhone ? <ActionButton ghost label="Call adjuster" onPress={() => void Linking.openURL(`tel:${p.adjusterPhone}`)} /> : null}
+            {p.adjusterEmail ? <ActionButton ghost label="Email adjuster" onPress={() => void Linking.openURL(`mailto:${p.adjusterEmail}`)} /> : null}
+            {p.adjusterEmail && !p.coverageConfirmed ? (
+              <ActionButton ghost label="Request dec page" busy={decBusy === p.id} onPress={() => void askForDecPage(p)} />
+            ) : null}
+          </View>
         </View>
       ))}
+      {data ? <AddLink label="Add policy" onPress={() => editPolicy()} /> : null}
+      {element}
     </CardShell>
   )
 }
@@ -1107,6 +1816,13 @@ const styles = StyleSheet.create({
   listItemTitle: { fontSize: 14, fontWeight: '700', color: colors.text },
   listItemMeta: { marginTop: 2, fontSize: 12, lineHeight: 17, color: colors.textSecondary },
   actionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, marginTop: space.sm },
+  addLink: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44 },
+  pendingTag: { marginTop: 2, fontSize: 12, fontWeight: '800', color: '#a16207' },
+  segment: { flexDirection: 'row', borderRadius: radii.md, borderWidth: 1, borderColor: colors.border, overflow: 'hidden', marginBottom: space.sm },
+  segmentItem: { flex: 1, minHeight: 40, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.card },
+  segmentItemOn: { backgroundColor: colors.primary },
+  segmentText: { fontSize: 13, fontWeight: '700', color: colors.text },
+  segmentTextOn: { color: '#fff' },
   action: {
     borderRadius: radii.md,
     borderWidth: 1,
@@ -1121,7 +1837,6 @@ const styles = StyleSheet.create({
   actionText: { fontSize: 13, fontWeight: '800', color: colors.primaryDark },
   timeline: { marginTop: space.sm, gap: space.md },
   timelineItem: { flexDirection: 'row', gap: space.sm, alignItems: 'flex-start' },
-  timelineDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.primary, marginTop: 4 },
   timelineIcon: { marginTop: 2 },
   progressTrack: { height: 8, borderRadius: 4, backgroundColor: colors.border, overflow: 'hidden', marginVertical: space.sm },
   progressFill: { height: '100%', backgroundColor: colors.primary },

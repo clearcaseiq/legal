@@ -1,13 +1,21 @@
 /**
  * Firm overview and analytics, mirroring the web Workspace > Overview and
- * Analytics pages. Both read the dashboard payload the home screen already
- * loads, plus the analytics intelligence endpoint for profitability and forecast.
+ * Analytics pages. Reads the dashboard payload the home screen already loads,
+ * the analytics intelligence endpoint (profitability, returns, forecast) and
+ * the decision summary, and derives the web Analytics tab's figures.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View, Linking } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import { useAttorneyDashboardData } from '../../src/contexts/AttorneyDashboardContext'
-import { getApiErrorMessage, getFirmIntelligence, type FirmIntelligence } from '../../src/lib/api'
+import {
+  getApiErrorMessage,
+  getDecisionSummary,
+  getFirmIntelligence,
+  type DecisionSummary,
+  type FirmIntelligence,
+} from '../../src/lib/api'
+import { computeFirmAnalytics, type RoiRow } from '../../src/lib/firmAnalytics'
 import { formatClaimType } from '../../src/lib/formatLead'
 import { webLink } from '../../src/lib/legalLinks'
 import { DomainBreadcrumb } from '../../src/components/DomainBreadcrumb'
@@ -16,7 +24,7 @@ import { colors, radii, shadows, space } from '../../src/theme/tokens'
 
 function money(value: unknown) {
   const n = Number(value)
-  return Number.isFinite(n) ? `$${Math.round(n).toLocaleString('en-US')}` : '—'
+  return Number.isFinite(n) ? `${n < 0 ? '-' : ''}$${Math.abs(Math.round(n)).toLocaleString('en-US')}` : '—'
 }
 
 function pct(value: unknown) {
@@ -40,12 +48,33 @@ function Metric({ label, value, helper }: { label: string; value: string; helper
   )
 }
 
-function Row({ label, value }: { label: string; value: string }) {
+function Row({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
   return (
     <View style={styles.row}>
       <Text style={styles.rowLabel}>{label}</Text>
-      <Text style={styles.rowValue}>{value}</Text>
+      <Text style={[styles.rowValue, strong && styles.rowValueStrong]}>{value}</Text>
     </View>
+  )
+}
+
+function Card({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardTitle}>{title}</Text>
+      {children}
+      {note ? <Text style={styles.note}>{note}</Text> : null}
+    </View>
+  )
+}
+
+function RoiCard({ title, rows }: { title: string; rows: RoiRow[] }) {
+  return (
+    <Card title={title}>
+      {rows.length === 0 ? <Text style={styles.empty}>No data.</Text> : null}
+      {rows.slice(0, 10).map((r) => (
+        <Row key={r.key} label={r.key} value={`${Math.round(r.value * 100)}%`} />
+      ))}
+    </Card>
   )
 }
 
@@ -61,16 +90,20 @@ const FUNNEL = [
 export default function FirmScreen() {
   const { data, refresh } = useAttorneyDashboardData()
   const [intel, setIntel] = useState<FirmIntelligence | null>(null)
+  const [decisions, setDecisions] = useState<DecisionSummary | null>(null)
   const [intelError, setIntelError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
+  const [showDecisions, setShowDecisions] = useState(false)
 
   const loadIntel = useCallback(async () => {
-    try {
+    const [intelResult, decisionResult] = await Promise.allSettled([getFirmIntelligence(), getDecisionSummary()])
+    if (intelResult.status === 'fulfilled') {
+      setIntel(intelResult.value)
       setIntelError(null)
-      setIntel(await getFirmIntelligence())
-    } catch (err) {
-      setIntelError(getApiErrorMessage(err))
+    } else {
+      setIntelError(getApiErrorMessage(intelResult.reason))
     }
+    if (decisionResult.status === 'fulfilled') setDecisions(decisionResult.value)
   }, [])
 
   useEffect(() => {
@@ -84,7 +117,7 @@ export default function FirmScreen() {
   const active = d.activeCases || d.funnel || {}
   const quality = d.qualityMetrics || {}
   const forecast = intel?.firmLevel?.forecast
-  const byType = (intel?.firmLevel?.profitabilityByCaseType || []).slice(0, 6)
+  const a = useMemo(() => computeFirmAnalytics(data as Record<string, any> | null, intel, decisions), [data, intel, decisions])
 
   return (
     <ScrollView
@@ -113,12 +146,11 @@ export default function FirmScreen() {
         <Metric label="Avg viability" value={pct(quality.averageViability)} />
       </View>
 
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Caseload by stage</Text>
+      <Card title="Caseload by stage">
         {FUNNEL.map((f) => (
           <Row key={f.key} label={f.label} value={num(active[f.key] ?? 0)} />
         ))}
-      </View>
+      </Card>
 
       <Text style={styles.section}>Analytics</Text>
       <View style={styles.grid}>
@@ -132,28 +164,98 @@ export default function FirmScreen() {
 
       {intelError ? <InlineErrorBanner message={intelError} onAction={() => void loadIntel()} /> : null}
 
+      <Card
+        title="Consult conversion"
+        note="Your profile score combines client rating, response speed, acceptance rate and conversion. It is a guide to your own performance, not your position against other attorneys or in case routing."
+      >
+        <View style={styles.grid}>
+          <Metric label="Acceptance rate" value={`${a.acceptanceRate}%`} />
+          <Metric label="Accepted → consult" value={`${a.consultRate}%`} />
+          <Metric label="Consult → retained" value={`${a.retainRate}%`} />
+          <Metric label="Profile score" value={`${a.profileScore} / 100`} />
+        </View>
+        <Row label="Response speed" value={a.labels.responseSpeed} />
+        <Row label="Acceptance rate" value={a.labels.acceptance} />
+        <Row label="Client satisfaction" value={a.labels.satisfaction} />
+        <Row label="Overall" value={a.labels.overall} strong />
+      </Card>
+
+      <Card title="Operations pulse" note="Readiness and blocker signals from the daily queue: portfolio pressure, not just financial output.">
+        <Row label="Avg readiness" value={`${a.pulse.avgReadiness}%`} />
+        <Row label="Demand-ready files" value={num(a.pulse.demandReady)} />
+        <Row label="Doc-blocked files" value={num(a.pulse.docBlocked)} />
+        <Row label="Overdue tasks" value={num(a.pulse.overdueTasks)} />
+        <Row label="Stale contact files" value={num(a.pulse.staleContact)} />
+      </Card>
+
+      <View style={styles.card}>
+        <TouchableOpacity style={styles.disclosure} onPress={() => setShowDecisions((x) => !x)} accessibilityRole="button" accessibilityState={{ expanded: showDecisions }}>
+          <Text style={[styles.cardTitle, styles.flex]}>Decision intelligence & memory</Text>
+          <Ionicons name={showDecisions ? 'chevron-down' : 'chevron-forward'} size={18} color={colors.muted} />
+        </TouchableOpacity>
+        {showDecisions ? (
+          <>
+            <Text style={styles.note}>Portfolio evaluation across all cases</Text>
+            <Row label="Decisions captured" value={num(a.decisions?.total ?? 0)} />
+            <Row label="Override rate" value={`${a.decisions?.overrideRate ?? 0}%`} />
+            <Row label="Avg confidence" value={`${a.decisions?.avgConfidence ?? 0}%`} />
+            <Row label="Outcomes logged" value={num(a.decisions?.outcomes ?? 0)} />
+            {a.decisions?.topRationales.length ? <Text style={styles.note}>Recent rationales: {a.decisions.topRationales.join(' • ')}</Text> : null}
+          </>
+        ) : null}
+      </View>
+
+      <Card title="Case-level intelligence" note="Derived from invoices, payments and negotiation outcomes.">
+        <Row label="Net outcome (settlements minus costs)" value={money(a.caseLevel.netOutcome)} />
+        <Row label="Avg case duration" value={a.caseLevel.avgDurationDays != null ? `${a.caseLevel.avgDurationDays} days` : 'N/A'} />
+        <Row label="Settlement efficiency" value={a.caseLevel.settlementEfficiency != null ? `${a.caseLevel.settlementEfficiency}%` : 'N/A'} />
+      </Card>
+
+      <Card title="Conversion funnel" note="Received → Accepted → Consulted → Retained">
+        <Row label="Leads received" value={num(a.funnel.received)} />
+        <Row label="Accepted" value={num(a.funnel.accepted)} />
+        <Row label="Consulted" value={num(a.funnel.consulted)} />
+        <Row label="Retained" value={num(a.funnel.retained)} />
+      </Card>
+
+      <Card title="Revenue pipeline">
+        <Row label="Potential fees (open cases)" value={money(a.pipeline.openCaseFees)} />
+        <Row label="Cases in negotiation" value={num(a.pipeline.inNegotiation)} />
+        <Row label="Demand-ready files" value={num(a.pipeline.demandReady)} />
+        <Row label="Projected retained (current rate)" value={num(a.pipeline.projectedRetained)} strong />
+      </Card>
+
+      <Card title="Firm-level profitability">
+        {a.profitByCaseType.length === 0 ? <Text style={styles.empty}>No firm data available.</Text> : null}
+        {a.profitByCaseType.map((r) => (
+          <Row key={r.key} label={formatClaimType(r.key)} value={money(r.value)} />
+        ))}
+      </Card>
+
+      <Card title="Attorney performance">
+        {a.attorneyPerformance.length === 0 ? <Text style={styles.empty}>No firm data available.</Text> : null}
+        {a.attorneyPerformance.map((r) => (
+          <Row key={r.key} label={r.name} value={r.retainedPct != null ? `${r.retainedPct}% retained` : 'N/A'} />
+        ))}
+      </Card>
+
+      <RoiCard title="Return by insurer" rows={a.roiByInsurer} />
+      <RoiCard title="Return by venue" rows={a.roiByVenue} />
+      <RoiCard title="Return by adjuster" rows={a.roiByAdjuster} />
+
+      <Card title="30-day projection" note="Assumes the next 30 days match the last 30, at your current conversion rate and average fee.">
+        <Row label="New matches (last 30 days' pace)" value={num(a.projection.newMatches)} />
+        <Row label="Expected retained cases" value={num(a.projection.retainedCases)} />
+        <Row label="Expected fee pipeline" value={money(a.projection.feePipeline)} />
+        <Row label="Confidence" value={a.projection.confidence} />
+      </Card>
+
       {forecast ? (
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Next quarter forecast</Text>
+        <Card title="Next quarter forecast">
           <Row label="Projected fees" value={money(forecast.nextQuarterFees)} />
           <Row label="Projected spend" value={money(forecast.nextQuarterSpend)} />
           <Row label="Projected ROI" value={`${Math.round(Number(forecast.projectedRoi) * 10) / 10}x`} />
-        </View>
-      ) : null}
-
-      {byType.length > 0 ? (
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Profitability by case type</Text>
-          {byType.map((row, i) => (
-            <Row
-              key={String(row.claimType ?? row.caseType ?? i)}
-              label={formatClaimType(String(row.claimType ?? row.caseType ?? 'Other'))}
-              value={[row.cases != null ? `${row.cases} cases` : null, row.netProfit != null ? money(row.netProfit) : row.fees != null ? money(row.fees) : null]
-                .filter(Boolean)
-                .join(' · ') || '—'}
-            />
-          ))}
-        </View>
+        </Card>
       ) : null}
 
       <TouchableOpacity
@@ -162,7 +264,7 @@ export default function FirmScreen() {
         activeOpacity={0.8}
       >
         <Ionicons name="open-outline" size={14} color={colors.primary} />
-        <Text style={styles.webLinkText}>Full analytics on the web</Text>
+        <Text style={styles.webLinkText}>Open analytics on the web</Text>
       </TouchableOpacity>
     </ScrollView>
   )
@@ -195,9 +297,14 @@ const styles = StyleSheet.create({
     ...shadows.soft,
   },
   cardTitle: { fontSize: 14, fontWeight: '700', color: colors.textSecondary, marginBottom: space.sm },
+  disclosure: { flexDirection: 'row', alignItems: 'center', minHeight: 32 },
+  flex: { flex: 1, marginBottom: 0 },
+  note: { marginTop: space.sm, fontSize: 12, lineHeight: 17, color: colors.textSecondary },
+  empty: { fontSize: 13, color: colors.textSecondary },
   row: { flexDirection: 'row', justifyContent: 'space-between', gap: space.md, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border },
   rowLabel: { flexShrink: 1, fontSize: 13, fontWeight: '600', color: colors.textSecondary },
   rowValue: { fontSize: 14, fontWeight: '700', color: colors.text },
+  rowValueStrong: { color: colors.primary },
   webLink: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: space.sm },
   webLinkText: { fontSize: 13, fontWeight: '700', color: colors.primary },
 })
