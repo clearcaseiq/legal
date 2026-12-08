@@ -82,6 +82,42 @@ export function getCaseClaimToken(assessmentId: string | null | undefined): stri
   return readCaseClaimTokens()[assessmentId.trim()] || null
 }
 
+const INTAKE_DRAFT_KEY = 'intake_quick_draft_v2'
+
+function hasResumableIntakeDraft(raw: string | null | undefined): boolean {
+  if (!raw) return false
+  try {
+    const parsed = JSON.parse(raw)
+    const step = String(parsed?.currentStep || '')
+    const injury = String(parsed?.formData?.injuryType || parsed?.data?.claimType || '').trim()
+    // A saved step past the first screen, or any chosen incident type, means they
+    // already started. An empty first-step draft is the same as starting over.
+    return Boolean(injury) || (Boolean(step) && step !== 'injury_type' && step !== 'basic')
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Where "Continue as Guest" should land. A known case opens its report; an
+ * in-progress intake resumes where they left off. Only a visitor with neither
+ * starts a new assessment — `?fresh=1` clears the draft and resets to page 1.
+ */
+export function guestContinuePath(opts: { assessmentId?: string | null; draftJson?: string | null } = {}): string {
+  const id = String(opts.assessmentId || getLatestClaimedCaseId() || '').trim()
+  if (id) return `/results/${encodeURIComponent(id)}`
+  let draft = opts.draftJson
+  if (draft === undefined) {
+    try {
+      draft = localStorage.getItem(INTAKE_DRAFT_KEY)
+    } catch {
+      draft = null
+    }
+  }
+  if (hasResumableIntakeDraft(draft)) return '/assess'
+  return '/assess?fresh=1'
+}
+
 /** The case this browser most recently sent for review as a guest. */
 export function getLatestClaimedCaseId(): string | null {
   const ids = Object.keys(readCaseClaimTokens())
