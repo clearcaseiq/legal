@@ -90,8 +90,8 @@ export default function PaymentSuccess() {
       <div
         className={
           acceptanceFailed
-            ? 'rounded-2xl border border-amber-200 bg-amber-50 p-8 text-amber-950 shadow-sm'
-            : 'rounded-2xl border border-emerald-200 bg-emerald-50 p-8 text-emerald-950 shadow-sm'
+            ? 'overflow-hidden rounded-2xl border border-amber-200 bg-amber-50 p-8 text-amber-950 shadow-sm'
+            : 'overflow-hidden rounded-2xl border border-emerald-200 bg-emerald-50 p-8 text-emerald-950 shadow-sm'
         }
       >
         {fromApp && type === 'routing_fee' ? (
@@ -153,7 +153,9 @@ export default function PaymentSuccess() {
           </p>
         )}
         {sessionId && (
-          <p className={`mt-4 text-xs ${acceptanceFailed ? 'text-amber-700' : 'text-emerald-700'}`}>
+          <p
+            className={`mt-4 max-w-full break-all text-xs ${acceptanceFailed ? 'text-amber-700' : 'text-emerald-700'}`}
+          >
             Stripe session: {sessionId}
           </p>
         )}
