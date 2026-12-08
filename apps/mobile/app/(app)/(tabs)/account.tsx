@@ -370,6 +370,11 @@ export default function AccountScreen() {
               <Text style={styles.rowSub}>
                 Connect Google or Microsoft Calendar so consult scheduling can respect your current availability.
               </Text>
+              <View style={styles.rowActions}>
+                <TouchableOpacity style={styles.inlineButton} onPress={() => router.push('/(app)/scheduling')}>
+                  <Text style={styles.inlineButtonText}>Booking link & Zoom</Text>
+                </TouchableOpacity>
+              </View>
               {calendarMessage ? (
                 <Text style={[styles.rowSub, styles.calendarMessage]}>{calendarMessage}</Text>
               ) : null}
@@ -441,6 +446,35 @@ export default function AccountScreen() {
           </View>
         ) : null}
       </View>
+
+      {isAttorney ? (
+        <View style={styles.list}>
+          <Text style={styles.section}>Practice & firm</Text>
+          {(
+            [
+              { key: 'profile', label: 'My Profile', sub: 'Profile, practice areas, case preferences, performance', icon: 'person-circle-outline', to: '/(app)/attorney-profile' },
+              { key: 'firm-dashboard', label: 'Firm Dashboard', sub: 'Team & roles, templates, workflow, time', icon: 'business-outline', to: '/(app)/firm-dashboard' },
+              { key: 'firm-settings', label: 'Firm Settings', sub: 'Logo, intake automation, welcome packet, details', icon: 'settings-outline', to: '/(app)/firm-settings' },
+              { key: 'billing', label: 'Plan & payments', sub: 'Card, subscription, lead credits, payment history', icon: 'card-outline', to: '/(app)/attorney-billing' },
+            ] as const
+          ).map((item, i) => (
+            <TouchableOpacity
+              key={item.key}
+              style={[styles.row, i > 0 && styles.rowSpacing, styles.rowCenter]}
+              onPress={() => router.push(item.to)}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+            >
+              <Ionicons name={item.icon} size={22} color={colors.textSecondary} />
+              <View style={styles.rowText}>
+                <Text style={styles.rowTitle}>{item.label}</Text>
+                <Text style={styles.rowSub}>{item.sub}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={colors.muted} />
+            </TouchableOpacity>
+          ))}
+        </View>
+      ) : null}
 
       {/* Legal. The store builds previously shipped with no Terms, no Privacy,
           and no statement of what ClearCaseIQ is — this is the app's equivalent

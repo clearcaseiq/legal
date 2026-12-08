@@ -440,7 +440,19 @@ export default function TasksScreen() {
                 <Text style={styles.scopeBannerText}>This case only</Text>
                 <Text style={styles.scopeBannerAction}>View all cases</Text>
               </TouchableOpacity>
-            ) : null}
+            ) : (
+              <TouchableOpacity
+                style={styles.scopeBanner}
+                onPress={() => router.push('/(app)/deadlines')}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel="Open deadlines"
+              >
+                <Ionicons name="alarm-outline" size={16} color={colors.primaryDark} />
+                <Text style={styles.scopeBannerText}>Statute clocks and deadline tasks</Text>
+                <Text style={styles.scopeBannerAction}>Deadlines</Text>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity
               style={styles.createButton}
               onPress={() => { void openCreateTask() }}

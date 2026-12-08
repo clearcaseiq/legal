@@ -49,8 +49,11 @@ import {
   caseTabForTaskAction,
   resolveTaskHelpTooltip,
   resolveTaskPrimaryAction,
+  sectionForTaskAction,
   type TaskPrimaryActionKind,
 } from '../../../src/lib/taskPrimaryActions'
+import { mobileTargetForWebPath } from '../../../src/lib/webRoutes'
+import { openMobileTarget } from '../../../src/lib/attorneyQueueNav'
 import {
   activeMentionQuery,
   describeHistory,
@@ -283,6 +286,9 @@ export default function TaskDetailScreen() {
 
   function runPrimaryAction(kind: TaskPrimaryActionKind) {
     const openSection = () => {
+      const section = sectionForTaskAction(kind, { done })
+      const target = section ? mobileTargetForWebPath(`/attorney-dashboard/lead/${leadIdValue}/${section}`) : null
+      if (target) return openMobileTarget(target)
       const tab = caseTabForTaskAction(kind, { done })
       if (tab) openCaseTab(tab)
     }

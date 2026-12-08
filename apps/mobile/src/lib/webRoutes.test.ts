@@ -6,11 +6,26 @@ const lead = (id: string, tab: string) => ({ pathname: '/(app)/lead/[id]', param
 describe('mobileTargetForWebPath', () => {
   it('opens case sections on the matching case tab', () => {
     expect(mobileTargetForWebPath('/attorney-dashboard/cases/L1/documents?view=signatures')).toEqual(lead('L1', 'documents'))
-    expect(mobileTargetForWebPath('/attorney-dashboard/lead/L1/insurance?letter=1')).toEqual(lead('L1', 'claim'))
+    expect(mobileTargetForWebPath('/attorney-dashboard/lead/L1/insurance')).toEqual(lead('L1', 'claim'))
+    expect(mobileTargetForWebPath('/attorney-dashboard/lead/L1/insurance?letter=1')).toEqual({
+      pathname: '/(app)/letter',
+      params: { leadId: 'L1', kind: 'carrier' },
+    })
+    expect(mobileTargetForWebPath('/attorney-dashboard/lead/L1/medical?letter=1')).toEqual({
+      pathname: '/(app)/letter',
+      params: { leadId: 'L1', kind: 'provider' },
+    })
     expect(mobileTargetForWebPath('/attorney-dashboard/lead/L1/negotiation')).toEqual(lead('L1', 'resolution'))
     expect(mobileTargetForWebPath('/attorney-dashboard/lead/L1/workflow')).toEqual(lead('L1', 'tasks'))
     expect(mobileTargetForWebPath('/attorney-dashboard/cases/L1/referrals')).toEqual(lead('L1', 'billing'))
     expect(mobileTargetForWebPath('/attorney-dashboard/leadgen/matches/L1/overview')).toEqual(lead('L1', 'overview'))
+  })
+
+  it('opens the send-for-signature form for ?doc= deep links', () => {
+    expect(mobileTargetForWebPath('/attorney-dashboard/lead/L1/documents?view=signatures&doc=retainer')).toEqual({
+      pathname: '/(app)/send-signature',
+      params: { leadId: 'L1', doc: 'retainer' },
+    })
   })
 
   it('accepts absolute URLs and unknown sections fall back to Overview', () => {
@@ -32,12 +47,47 @@ describe('mobileTargetForWebPath', () => {
       params: { userId: 'U9' },
     })
     expect(mobileTargetForWebPath('/attorney-dashboard/cases/tasks')).toEqual({ pathname: '/(app)/tasks' })
-    expect(mobileTargetForWebPath('/attorney-dashboard/cases/calendar?tab=booking')).toEqual({ pathname: '/(app)/(tabs)/calendar' })
+    expect(mobileTargetForWebPath('/attorney-dashboard/cases/tasks?tab=deadlines')).toEqual({ pathname: '/(app)/deadlines' })
+    expect(mobileTargetForWebPath('/attorney-dashboard/cases/deadlines')).toEqual({ pathname: '/(app)/deadlines' })
+    expect(mobileTargetForWebPath('/attorney-dashboard/leadgen/matches?caseType=auto_accident')).toEqual({
+      pathname: '/(app)/new-matches',
+      params: { caseType: 'auto_accident' },
+    })
+    expect(mobileTargetForWebPath('/attorney-dashboard/cases/active?stage=retained&caseType=slip_and_fall')).toEqual({
+      pathname: '/(app)/(tabs)/inbox',
+      params: { filter: 'all', stage: 'retained', caseType: 'slip_and_fall' },
+    })
+    expect(mobileTargetForWebPath('/attorney-dashboard/cases/calendar')).toEqual({ pathname: '/(app)/(tabs)/calendar' })
+    expect(mobileTargetForWebPath('/attorney-dashboard/cases/calendar?tab=booking')).toEqual({ pathname: '/(app)/scheduling' })
+  })
+
+  it('opens the attorney profile on the same tab', () => {
+    expect(mobileTargetForWebPath('/attorney-profile?tab=practice')).toEqual({ pathname: '/(app)/attorney-profile', params: { tab: 'practice' } })
+    expect(mobileTargetForWebPath('/attorney-profile')).toEqual({ pathname: '/(app)/attorney-profile' })
+    expect(mobileTargetForWebPath('/attorney-preferences')).toEqual({ pathname: '/(app)/attorney-profile', params: { tab: 'preferences' } })
+    expect(mobileTargetForWebPath('/attorney-dashboard/settings/profile')).toEqual({ pathname: '/(app)/attorney-profile' })
+  })
+
+  it('opens firm settings', () => {
+    expect(mobileTargetForWebPath('/firm-settings')).toEqual({ pathname: '/(app)/firm-settings' })
+  })
+
+  it('opens the firm dashboard on the requested tab', () => {
+    expect(mobileTargetForWebPath('/firm-dashboard')).toEqual({ pathname: '/(app)/firm-dashboard' })
+    expect(mobileTargetForWebPath('/firm-dashboard?tab=team')).toEqual({ pathname: '/(app)/firm-dashboard', params: { tab: 'team' } })
+    expect(mobileTargetForWebPath('/attorney-dashboard/cases/firm')).toEqual({ pathname: '/(app)/firm-dashboard' })
+    expect(mobileTargetForWebPath('/attorney-dashboard/overview')).toEqual({ pathname: '/(app)/firm' })
+  })
+
+  it('opens plan & payments, keeping a Stripe return status', () => {
+    expect(mobileTargetForWebPath('/attorney-billing')).toEqual({ pathname: '/(app)/attorney-billing' })
+    expect(mobileTargetForWebPath('/attorney-billing?status=payment_method_saved')).toEqual({
+      pathname: '/(app)/attorney-billing',
+      params: { status: 'payment_method_saved' },
+    })
   })
 
   it('returns null for pages the app does not have', () => {
-    expect(mobileTargetForWebPath('/firm-settings')).toBeNull()
-    expect(mobileTargetForWebPath('/attorney-profile?tab=practice')).toBeNull()
     expect(mobileTargetForWebPath('mailto:a@b.c')).toBeNull()
   })
 })

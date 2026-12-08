@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   View,
   Text,
@@ -7,14 +7,14 @@ import {
   StyleSheet,
   RefreshControl,
 } from 'react-native'
-import { router, useFocusEffect } from 'expo-router'
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router'
 import { Ionicons } from '@expo/vector-icons'
 import { useAttorneyDashboardData } from '../../src/contexts/AttorneyDashboardContext'
 import { InlineErrorBanner } from '../../src/components/InlineErrorBanner'
 import { ScreenState } from '../../src/components/ScreenState'
 import { DomainBreadcrumb } from '../../src/components/DomainBreadcrumb'
 import { colors, radii, space, shadows, domains } from '../../src/theme/tokens'
-import { formatClaimType, isOpenMatch } from '../../src/lib/formatLead'
+import { formatClaimType, isOpenMatch, sameClaimType } from '../../src/lib/formatLead'
 
 const ACCENT = domains.leadgen.accent
 
@@ -62,6 +62,9 @@ function matchedAgo(iso?: string): string | null {
 }
 
 export default function NewMatchesScreen() {
+  const params = useLocalSearchParams<{ caseType?: string }>()
+  const [caseType, setCaseType] = useState('')
+  useEffect(() => setCaseType(params.caseType || ''), [params.caseType])
   const [refreshing, setRefreshing] = useState(false)
   const { data, loading, error: loadError, refresh } = useAttorneyDashboardData()
 
@@ -77,8 +80,8 @@ export default function NewMatchesScreen() {
   // dashboard + home-tab count), even before the offer-expiry sweep re-routes it.
   const matches = useMemo(() => {
     const nowMs = Date.now()
-    return leads.filter((l) => isOpenMatch(l, nowMs))
-  }, [leads])
+    return leads.filter((l) => isOpenMatch(l, nowMs) && (!caseType || sameClaimType(l.assessment?.claimType, caseType)))
+  }, [leads, caseType])
 
   if (loading && !data) {
     return <ScreenState title="Loading new matches" message="Checking for cases routed to you." loading />
@@ -109,6 +112,17 @@ export default function NewMatchesScreen() {
             />
             {loadError ? (
               <InlineErrorBanner message={loadError} onAction={() => { void refresh({ force: true }) }} />
+            ) : null}
+            {caseType ? (
+              <TouchableOpacity
+                style={styles.countPill}
+                onPress={() => setCaseType('')}
+                accessibilityRole="button"
+                accessibilityLabel={`Clear ${formatClaimType(caseType)} filter`}
+              >
+                <Ionicons name="filter" size={15} color={ACCENT} />
+                <Text style={styles.countText}>{formatClaimType(caseType)} only · Show all</Text>
+              </TouchableOpacity>
             ) : null}
             {matches.length > 0 ? (
               <View style={styles.countPill}>

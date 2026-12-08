@@ -44,8 +44,8 @@ const HUB_ROUTES: Record<string, string> = {
   '/attorney-dashboard': '/(app)/(tabs)',
   '/attorney-dashboard/overview': '/(app)/firm',
   '/attorney-dashboard/leadgen/analytics': '/(app)/firm',
-  '/attorney-dashboard/cases/firm': '/(app)/firm',
-  '/firm-dashboard': '/(app)/firm',
+  '/attorney-dashboard/cases/firm': '/(app)/firm-dashboard',
+  '/firm-dashboard': '/(app)/firm-dashboard',
   '/attorney-dashboard/leadgen/matches': '/(app)/new-matches',
   '/attorney-dashboard/leadgen/quality': '/(app)/match-quality',
   '/attorney-dashboard/leadgen/marketplace': '/(app)/marketplace',
@@ -57,12 +57,13 @@ const HUB_ROUTES: Record<string, string> = {
   '/attorney-dashboard/cases/contacts': '/(app)/contacts',
   '/attorney-dashboard/cases/calendar': '/(app)/(tabs)/calendar',
   '/attorney-dashboard/calendar': '/(app)/(tabs)/calendar',
+  '/attorney-dashboard/cases/scheduling': '/(app)/scheduling',
   '/attorney-dashboard/cases/messages': '/(app)/(tabs)/messages',
   '/attorney-dashboard/cases/team': '/(app)/(tabs)/messages',
   '/attorney-dashboard/cases/activity': '/(app)/(tabs)/messages',
   '/attorney-dashboard/cases/documents': '/(app)/document-requests',
   '/attorney-dashboard/cases/tasks': '/(app)/tasks',
-  '/attorney-dashboard/cases/deadlines': '/(app)/tasks',
+  '/attorney-dashboard/cases/deadlines': '/(app)/deadlines',
   '/attorney-dashboard/cases/billing': '/(app)/billing',
   '/attorney-dashboard/notifications': '/(app)/notifications',
   '/attorney-dashboard/guides': '/(app)/help',
@@ -104,7 +105,16 @@ export function mobileTargetForWebPath(link: string | null | undefined): MobileT
 
   if (seg[0] === 'attorney-dashboard') {
     // Case file: /attorney-dashboard/(lead|cases)/:leadId/:section
-    if ((seg[1] === 'lead' || seg[1] === 'cases') && seg.length >= 4) return caseTarget(seg[2], seg[3])
+    if ((seg[1] === 'lead' || seg[1] === 'cases') && seg.length >= 4) {
+      const doc = query.get('doc')
+      if (doc && caseTabForSection(seg[3]) === 'documents') {
+        return { pathname: '/(app)/send-signature', params: { leadId: seg[2], doc } }
+      }
+      if (query.get('letter') === '1' && (seg[3] === 'insurance' || seg[3] === 'medical')) {
+        return { pathname: '/(app)/letter', params: { leadId: seg[2], kind: seg[3] === 'insurance' ? 'carrier' : 'provider' } }
+      }
+      return caseTarget(seg[2], seg[3])
+    }
     if (seg[1] === 'lead' && seg.length === 3) return caseTarget(seg[2])
     // Pre-acceptance review of a match
     if (seg[1] === 'leadgen' && seg[2] === 'matches' && seg[3]) return caseTarget(seg[3])
@@ -119,12 +129,44 @@ export function mobileTargetForWebPath(link: string | null | undefined): MobileT
       const dm = query.get('dm')
       if (dm) return { pathname: '/(app)/team/[userId]', params: { userId: dm } }
     }
+    const caseType = query.get('caseType')
+    const stage = query.get('stage')
+    if (path === '/attorney-dashboard/leadgen/matches' && caseType) {
+      return { pathname: '/(app)/new-matches', params: { caseType } }
+    }
+    if (path === '/attorney-dashboard/cases/active' && (caseType || stage)) {
+      return {
+        pathname: '/(app)/(tabs)/inbox',
+        params: { filter: 'all', ...(stage ? { stage } : {}), ...(caseType ? { caseType } : {}) },
+      }
+    }
+    if ((path === '/attorney-dashboard/cases/calendar' || path === '/attorney-dashboard/calendar') && query.get('tab') === 'booking') {
+      return { pathname: '/(app)/scheduling' }
+    }
+    if (path === '/attorney-dashboard/cases/tasks' && query.get('tab') === 'deadlines') {
+      return { pathname: '/(app)/deadlines' }
+    }
     if (path === '/attorney-dashboard/cases/active' && query.get('tab') === 'contacts') {
       return { pathname: '/(app)/contacts' }
     }
     if (path === '/attorney-dashboard/cases/documents' && query.get('view') === 'signatures') {
       return { pathname: '/(app)/signatures' }
     }
+    if (path === '/attorney-dashboard/settings/profile') return { pathname: '/(app)/attorney-profile' }
+  }
+
+  if (path === '/attorney-profile') {
+    const tab = query.get('tab')
+    return { pathname: '/(app)/attorney-profile', ...(tab ? { params: { tab } } : {}) }
+  }
+  if (path === '/attorney-preferences') return { pathname: '/(app)/attorney-profile', params: { tab: 'preferences' } }
+  if (path === '/firm-settings') return { pathname: '/(app)/firm-settings' }
+  if (path === '/firm-dashboard' && query.get('tab')) {
+    return { pathname: '/(app)/firm-dashboard', params: { tab: query.get('tab') as string } }
+  }
+  if (path === '/attorney-billing') {
+    const status = query.get('status')
+    return { pathname: '/(app)/attorney-billing', ...(status ? { params: { status } } : {}) }
   }
 
   const hub = HUB_ROUTES[path]

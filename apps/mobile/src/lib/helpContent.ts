@@ -17,7 +17,7 @@ const GUIDE_LINK_ROUTES: Record<string, string> = {
   '/attorney-dashboard/cases/billing': '/(app)/billing',
   '/attorney-dashboard/cases/documents': '/(app)/document-requests',
   '/attorney-dashboard/notifications': '/(app)/notifications',
-  '/firm-dashboard': '/(app)/firm',
+  '/firm-dashboard': '/(app)/firm-dashboard',
 }
 
 export function mobileRouteForGuideLink(to: string): string | null {
@@ -141,7 +141,7 @@ export const MOBILE_TOURS: MobileTour[] = [
         title: 'Firm settings: what clients receive',
         body:
           'As firm admin you choose the welcome packet (retainer, HIPAA and your own documents), whether it goes out automatically, and whether imported cases get it too.',
-        webPath: '/firm-settings',
+        route: '/(app)/firm-settings',
       },
       {
         id: 'help',

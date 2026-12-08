@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
-import { View, Text, ScrollView, StyleSheet, RefreshControl } from 'react-native'
-import { useFocusEffect } from 'expo-router'
+import { View, Text, ScrollView, StyleSheet, RefreshControl, TouchableOpacity } from 'react-native'
+import { router, useFocusEffect } from 'expo-router'
 import { useAttorneyDashboardData } from '../../src/contexts/AttorneyDashboardContext'
 import { ScreenState } from '../../src/components/ScreenState'
 import { InlineErrorBanner } from '../../src/components/InlineErrorBanner'
@@ -83,6 +83,22 @@ export default function MarketplaceScreen() {
         <Kpi label="Return on spend" value={roiText(mp.returnOnSpend)} accent={returnGood ? colors.success : colors.warning} />
         <Kpi label="Cost / retained" value={money(mp.costPerRetained)} accent={colors.text} />
       </View>
+      <View style={styles.kpiRow}>
+        <Kpi
+          label="Cases retained · view"
+          value={String(mp.casesRetained ?? 0)}
+          accent={colors.text}
+          onPress={() => router.push({ pathname: '/(app)/(tabs)/inbox', params: { filter: 'all', stage: 'retained' } })}
+        />
+        {pipeline ? (
+          <Kpi
+            label="Accepted, not retained · view"
+            value={String(pipeline.valueAtRiskCases ?? 0)}
+            accent={colors.text}
+            onPress={() => router.push({ pathname: '/(app)/(tabs)/inbox', params: { filter: 'all' } })}
+          />
+        ) : null}
+      </View>
 
       {pipeline ? (
         <View style={styles.card}>
@@ -132,12 +148,12 @@ export default function MarketplaceScreen() {
   )
 }
 
-function Kpi({ label, value, accent }: { label: string; value: string; accent: string }) {
+function Kpi({ label, value, accent, onPress }: { label: string; value: string; accent: string; onPress?: () => void }) {
   return (
-    <View style={styles.kpiTile}>
+    <TouchableOpacity style={styles.kpiTile} onPress={onPress} disabled={!onPress} activeOpacity={0.85} accessibilityRole={onPress ? 'button' : undefined}>
       <Text style={[styles.kpiValue, { color: accent }]}>{value}</Text>
       <Text style={styles.kpiLabel}>{label}</Text>
-    </View>
+    </TouchableOpacity>
   )
 }
 

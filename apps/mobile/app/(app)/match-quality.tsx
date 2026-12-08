@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
-import { View, Text, ScrollView, StyleSheet, RefreshControl } from 'react-native'
-import { useFocusEffect } from 'expo-router'
+import { View, Text, ScrollView, StyleSheet, RefreshControl, TouchableOpacity } from 'react-native'
+import { router, useFocusEffect } from 'expo-router'
 import { useAttorneyDashboardData } from '../../src/contexts/AttorneyDashboardContext'
 import { ScreenState } from '../../src/components/ScreenState'
 import { InlineErrorBanner } from '../../src/components/InlineErrorBanner'
@@ -130,19 +130,33 @@ export default function MatchQualityScreen() {
       {byArea.length > 0 ? (
         <View style={styles.card}>
           <Text style={styles.cardTitle}>By practice area</Text>
-          {byArea.map((row: any) => (
-            <View key={row.type} style={styles.areaRow}>
-              <View style={styles.areaLeft}>
-                <Text style={styles.areaName} numberOfLines={1}>{formatClaimType(row.type)}</Text>
-                <Text style={styles.areaMeta}>
-                  {row.matches} match{row.matches === 1 ? '' : 'es'} · avg {pct(row.avgMatch)}
-                </Text>
+          {byArea.map((row: any) => {
+            const typeParams = row.type && row.type !== 'other' ? { caseType: String(row.type) } : {}
+            return (
+              <View key={row.type} style={styles.areaRow}>
+                <TouchableOpacity
+                  style={styles.areaLeft}
+                  onPress={() => router.push({ pathname: '/(app)/new-matches', params: typeParams })}
+                  accessibilityRole="button"
+                  accessibilityLabel={`View ${formatClaimType(row.type)} matches`}
+                >
+                  <Text style={styles.areaName} numberOfLines={1}>{formatClaimType(row.type)}</Text>
+                  <Text style={styles.areaMeta}>
+                    {row.matches} match{row.matches === 1 ? '' : 'es'} · avg {pct(row.avgMatch)}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.ratePill, { backgroundColor: toneForRate(Number(row.acceptRate) || 0) + '1c' }]}
+                  onPress={() => router.push({ pathname: '/(app)/(tabs)/inbox', params: { filter: 'all', ...typeParams } })}
+                  accessibilityRole="button"
+                  accessibilityLabel={`View accepted ${formatClaimType(row.type)} cases`}
+                >
+                  <Text style={[styles.rateText, { color: toneForRate(Number(row.acceptRate) || 0) }]}>{pct(row.acceptRate)}</Text>
+                </TouchableOpacity>
               </View>
-              <View style={[styles.ratePill, { backgroundColor: toneForRate(Number(row.acceptRate) || 0) + '1c' }]}>
-                <Text style={[styles.rateText, { color: toneForRate(Number(row.acceptRate) || 0) }]}>{pct(row.acceptRate)}</Text>
-              </View>
-            </View>
-          ))}
+            )
+          })}
+          <Text style={styles.footnote}>Tap a practice area for its matches, or the rate for its accepted cases.</Text>
         </View>
       ) : null}
 

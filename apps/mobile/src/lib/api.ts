@@ -2046,6 +2046,140 @@ export async function requestDecPage(leadId: string, id: string): Promise<void> 
   await api.post(leadPath(leadId, `/insurance/${id}/request-dec-page`), {})
 }
 
+// ---- Letters of representation (carrier) and records requests (provider) ----
+
+export type CaseLetter = {
+  id: string
+  kind: 'carrier_lor' | 'provider_lor' | 'provider_lop' | 'limits_demand'
+  insuranceDetailId: string | null
+  providerName: string | null
+  recipientName: string
+  recipientEmail: string | null
+  deliveredVia: 'email' | 'download'
+  createdAt: string
+}
+
+export type LetterCheck = { key: string; label: string; status: 'ok' | 'warn' | 'block'; detail: string }
+
+export type RepresentationStatus = {
+  verified: boolean
+  basis: 'signed_retainer' | 'attested' | null
+  signedAt: string | null
+  attestation: { id: string; attorneyName: string; engagementDate: string; createdAt: string } | null
+}
+
+export type LetterPreview = {
+  body: string
+  blanks: number
+  recipientEmail?: string | null
+  checks?: LetterCheck[]
+  representation?: RepresentationStatus
+  isTest?: boolean
+}
+
+export type LetterDelivery = { body: string; delivery: 'email' | 'download'; recipientEmail?: string; acknowledgeWarnings?: boolean }
+export type LetterSendResult = { letter: CaseLetter; emailed: boolean; tasksCompleted: number }
+export type LetterTemplateOption = { id: string; name: string; isDefault: boolean }
+export type HipaaCoverageStatus = 'ok' | 'missing' | 'expired' | 'other_provider'
+export type RecordsRequestType = 'records_and_billing' | 'records' | 'billing'
+export type RecordsRequestScope = { requestType: RecordsRequestType; recordTypes: string[]; from: string | null; to: string | null }
+
+export type CaseProviderRow = {
+  key: string
+  name: string
+  specialty: string | null
+  email: string | null
+  hipaaStatus: HipaaCoverageStatus
+  letters: CaseLetter[]
+}
+
+export type RecordsRequestPreview = {
+  body: string
+  subject: string
+  scope: RecordsRequestScope
+  recordTypeOptions: Record<string, string>
+  checks: LetterCheck[]
+  representation: RepresentationStatus
+  hipaa: { status: HipaaCoverageStatus; signedAt: string | null; expiresAt: string | null }
+  patient: { name: string; dob: string | null; dateOfInjury: string }
+  provider: { name: string; email: string | null; fax: string | null; specialty: string | null }
+  isTest: boolean
+  recipientEmail: string | null
+}
+
+export async function getLeadLetters(leadId: string): Promise<CaseLetter[]> {
+  const { data } = await api.get(leadPath(leadId, '/letters'))
+  return Array.isArray(data?.letters) ? data.letters : []
+}
+
+export async function getLetterTemplates(leadId: string, use: 'provider_lor' | 'carrier_lor'): Promise<LetterTemplateOption[]> {
+  const { data } = await api.get(leadPath(leadId, '/letter-templates'), { params: { use } })
+  return Array.isArray(data?.templates) ? data.templates : []
+}
+
+export async function getCarrierLetterPreview(leadId: string, insuranceId: string, templateId?: string | null): Promise<LetterPreview> {
+  const { data } = await api.get(leadPath(leadId, `/insurance/${insuranceId}/lor-preview`), {
+    params: templateId ? { templateId } : undefined,
+  })
+  return data
+}
+
+export async function sendCarrierLetter(leadId: string, insuranceId: string, payload: LetterDelivery): Promise<LetterSendResult> {
+  const { data } = await api.post(leadPath(leadId, `/insurance/${insuranceId}/lor`), payload)
+  return data
+}
+
+export async function getLeadProviders(leadId: string): Promise<{ providers: CaseProviderRow[]; canSignLop: boolean; representation: RepresentationStatus | null }> {
+  const { data } = await api.get(leadPath(leadId, '/providers'))
+  return {
+    providers: Array.isArray(data?.providers) ? data.providers : [],
+    canSignLop: Boolean(data?.canSignLop),
+    representation: data?.representation ?? null,
+  }
+}
+
+type ScopeInput = { name: string; templateId?: string | null } & Partial<RecordsRequestScope>
+
+function scopePayload(s: ScopeInput) {
+  return {
+    name: s.name,
+    ...(s.requestType ? { requestType: s.requestType } : {}),
+    ...(s.recordTypes ? { recordTypes: s.recordTypes } : {}),
+    ...(s.from !== undefined ? { from: s.from } : {}),
+    ...(s.to !== undefined ? { to: s.to } : {}),
+    ...(s.templateId ? { templateId: s.templateId } : {}),
+  }
+}
+
+export async function getRecordsRequestPreview(leadId: string, scope: ScopeInput): Promise<RecordsRequestPreview> {
+  const { data } = await api.post(leadPath(leadId, '/providers/request-preview'), scopePayload(scope))
+  return data
+}
+
+export async function checkRecordsRequest(
+  leadId: string,
+  scope: ScopeInput & { body: string; delivery: 'email' | 'download'; recipientEmail?: string }
+): Promise<LetterCheck[]> {
+  const { data } = await api.post(leadPath(leadId, '/providers/request-checks'), {
+    ...scopePayload(scope),
+    body: scope.body,
+    delivery: scope.delivery,
+    recipientEmail: scope.recipientEmail || '',
+  })
+  return Array.isArray(data?.checks) ? data.checks : []
+}
+
+export async function sendRecordsRequest(leadId: string, payload: LetterDelivery & ScopeInput): Promise<LetterSendResult> {
+  const { templateId: _t, ...rest } = payload
+  const { data } = await api.post(leadPath(leadId, '/providers/lor'), { ...rest, ...scopePayload(payload) })
+  return data
+}
+
+export async function attestRepresentation(leadId: string, payload: { engagementDate: string; note?: string }): Promise<RepresentationStatus> {
+  const { data } = await api.post(leadPath(leadId, '/representation/attest'), { ...payload, confirm: true })
+  return data
+}
+
 // ---- Overview: client info, case name, lifecycle, portal invite, contact log
 
 export type ClientContact = {
@@ -2141,6 +2275,73 @@ export async function connectZoom(): Promise<string | null> {
   return data?.authorizeUrl ?? null
 }
 
+export async function getZoomAccount(): Promise<{ configured: boolean; connected: boolean; email?: string | null; displayName?: string | null }> {
+  const { data } = await api.get('/v1/attorney-zoom/status')
+  return { ...data, configured: Boolean(data?.configured), connected: Boolean(data?.connected) }
+}
+
+export async function disconnectZoom(): Promise<void> {
+  await api.delete('/v1/attorney-zoom')
+}
+
+// ---- Scheduling (public booking link) -------------------------------------------
+
+export type SchedulingTimeSlot = { startTime: string; endTime: string }
+export type SchedulingAvailabilityDay = { dayOfWeek: number; label: string; isAvailable: boolean; slots: SchedulingTimeSlot[] }
+export type BookingLocationType = 'video' | 'phone' | 'in_person'
+
+export type SchedulingEventType = {
+  id: string
+  name: string
+  description?: string | null
+  durationMinutes: number
+  locationType: BookingLocationType
+  location?: string | null
+  bufferBeforeMinutes: number
+  bufferAfterMinutes: number
+  minNoticeMinutes: number
+  isActive: boolean
+}
+
+export type SchedulingSettings = {
+  attorney: { id: string; name: string; bookingSlug: string; timezone: string; publicUrl: string }
+  availability: SchedulingAvailabilityDay[]
+  eventTypes: SchedulingEventType[]
+  manageableAttorneys?: Array<{ id: string; name: string }>
+}
+
+/** Staff schedulers manage a firm attorney's link; the server defaults to the signed-in attorney. */
+const schedulingParams = (attorneyId?: string | null) => (attorneyId ? { attorneyId } : undefined)
+
+export async function getSchedulingSettings(attorneyId?: string | null): Promise<SchedulingSettings> {
+  const { data } = await api.get('/v1/scheduling/settings', { params: schedulingParams(attorneyId) })
+  return data
+}
+
+export async function updateSchedulingSettings(payload: { timezone?: string; bookingSlug?: string }, attorneyId?: string | null) {
+  const { data } = await api.patch('/v1/scheduling/settings', payload, { params: schedulingParams(attorneyId) })
+  return data as { bookingSlug: string; timezone: string; publicUrl: string }
+}
+
+export async function updateSchedulingAvailability(
+  days: Array<{ dayOfWeek: number; isAvailable: boolean; slots: SchedulingTimeSlot[] }>,
+  attorneyId?: string | null
+): Promise<void> {
+  await api.put('/v1/scheduling/availability', { days }, { params: schedulingParams(attorneyId) })
+}
+
+export async function createEventType(payload: Partial<SchedulingEventType>, attorneyId?: string | null): Promise<void> {
+  await api.post('/v1/scheduling/event-types', payload, { params: schedulingParams(attorneyId) })
+}
+
+export async function updateEventType(id: string, payload: Partial<SchedulingEventType>, attorneyId?: string | null): Promise<void> {
+  await api.patch(`/v1/scheduling/event-types/${id}`, payload, { params: schedulingParams(attorneyId) })
+}
+
+export async function deleteEventType(id: string, attorneyId?: string | null): Promise<void> {
+  await api.delete(`/v1/scheduling/event-types/${id}`, { params: schedulingParams(attorneyId) })
+}
+
 export async function startCaseVideoCall(leadId: string): Promise<{ startUrl: string | null; joinUrl: string | null; clientNotified: boolean }> {
   const { data } = await api.post(leadPath(leadId, '/video-call'), {})
   return { startUrl: data?.startUrl ?? null, joinUrl: data?.joinUrl ?? null, clientNotified: Boolean(data?.clientNotified) }
@@ -2157,6 +2358,7 @@ export type DocumentEnvelope = {
   signerName: string
   signerEmail: string
   status: EnvelopeStatus
+  provider?: string
   sentAt?: string | null
   viewedAt?: string | null
   signedAt?: string | null
@@ -2193,6 +2395,140 @@ export async function getCountersignQueue(): Promise<CountersignItem[]> {
 
 export async function resendCountersignEmail(envelopeId: string): Promise<void> {
   await api.post(`/v1/documents/envelopes/${envelopeId}/resend-countersign`)
+}
+
+export type AttorneyDeadlineItem = {
+  id: string
+  kind: 'sol' | 'task' | 'litigation'
+  leadId: string
+  clientName: string
+  claimType: string | null
+  title: string
+  dueDate: string
+  daysRemaining: number
+  severity: 'expired' | 'critical' | 'warning' | 'safe'
+  note?: string | null
+}
+
+/** Cross-case deadlines: live statute clocks per case plus dated deadline tasks. */
+export async function getAttorneyDeadlines(): Promise<{ items: AttorneyDeadlineItem[]; caseCount: number }> {
+  const { data } = await api.get('/v1/attorney-dashboard/deadlines')
+  return { items: Array.isArray(data?.items) ? data.items : [], caseCount: Number(data?.caseCount) || 0 }
+}
+
+export type EsignProviderMeta = { id: string; label: string; configured: boolean; hipaaCapable: boolean }
+
+export async function getEsignProviders(): Promise<EsignProviderMeta[]> {
+  const { data } = await api.get('/v1/documents/providers')
+  return Array.isArray(data?.providers) ? data.providers : []
+}
+
+export type SigningDefaults = { firmName?: string; attorneyName?: string; attorneyEmail?: string; contingencyPercent?: number }
+
+export async function getSigningDefaults(leadId: string): Promise<SigningDefaults | null> {
+  const { data } = await api.get(`/v1/documents/leads/${leadId}/defaults`)
+  return data?.defaults ?? null
+}
+
+export type EsignDocType = 'retainer' | 'hipaa_authorization' | 'police_report_authorization' | 'fee_agreement' | 'other'
+
+export type CaseFirmTemplate = {
+  id: string
+  name: string
+  category: string
+  description: string | null
+  isPdf: boolean
+  signatureFieldCount?: number
+  suggestedDocumentType: EsignDocType
+}
+
+export async function listCaseFirmTemplates(leadId: string): Promise<CaseFirmTemplate[]> {
+  const { data } = await api.get(`/v1/documents/leads/${leadId}/firm-templates`)
+  return Array.isArray(data?.templates) ? data.templates : []
+}
+
+export type Countersigner = { name: string; email: string }
+
+type SignerPayload = { signerName: string; signerEmail: string; provider?: string }
+
+export async function createHipaaAuthorization(
+  leadId: string,
+  payload: SignerPayload & { clientDob?: string; recordsCustodian?: string; recordsDateRange?: string }
+): Promise<DocumentEnvelope> {
+  const { data } = await api.post(`/v1/documents/leads/${leadId}/hipaa-authorization`, payload)
+  return data.envelope
+}
+
+export async function createRetainerAgreement(
+  leadId: string,
+  payload: SignerPayload & {
+    firmName?: string
+    attorneyName?: string
+    contingencyPercent?: number
+    costsResponsibility?: string
+    scope?: string
+    countersigner?: Countersigner
+  }
+): Promise<DocumentEnvelope> {
+  const { data } = await api.post(`/v1/documents/leads/${leadId}/retainer`, payload)
+  return data.envelope
+}
+
+export async function createPoliceReportAuthorization(
+  leadId: string,
+  payload: SignerPayload & {
+    clientDob?: string
+    firmName?: string
+    attorneyName?: string
+    agencyName?: string
+    reportNumber?: string
+    incidentDate?: string
+    incidentVenue?: string
+  }
+): Promise<DocumentEnvelope> {
+  const { data } = await api.post(`/v1/documents/leads/${leadId}/police-report-authorization`, payload)
+  return data.envelope
+}
+
+export async function sendCaseFirmTemplate(
+  leadId: string,
+  templateId: string,
+  payload: SignerPayload & { title?: string; documentType?: EsignDocType; countersigner?: Countersigner }
+): Promise<DocumentEnvelope> {
+  const { data } = await api.post(`/v1/documents/leads/${leadId}/firm-templates/${templateId}/send`, payload)
+  return data.envelope
+}
+
+export async function uploadFeeAgreement(
+  leadId: string,
+  file: { uri: string; name: string; mimeType?: string | null },
+  opts: SignerPayload & { title?: string; countersigner?: Countersigner }
+): Promise<DocumentEnvelope> {
+  const form = new FormData()
+  form.append('file', { uri: file.uri, name: file.name, type: file.mimeType || 'application/pdf' } as any)
+  form.append('signerName', opts.signerName)
+  form.append('signerEmail', opts.signerEmail)
+  form.append('documentType', 'fee_agreement')
+  if (opts.title) form.append('title', opts.title)
+  if (opts.provider) form.append('provider', opts.provider)
+  if (opts.countersigner) {
+    form.append('countersignerName', opts.countersigner.name)
+    form.append('countersignerEmail', opts.countersigner.email)
+  }
+  const { data } = await api.post(`/v1/documents/leads/${leadId}/fee-agreement`, form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+  return data.envelope
+}
+
+/** Text the client a no-login signing link (a first send or, with `reminder`, a nudge). */
+export async function textEnvelope(leadId: string, envelopeId: string, opts: { reminder?: boolean } = {}): Promise<{ deliveredTo: string }> {
+  const { data } = await api.post(`/v1/documents/leads/${leadId}/envelopes/${envelopeId}/text`, opts)
+  return data
+}
+
+export async function voidEnvelope(leadId: string, envelopeId: string): Promise<void> {
+  await api.post(`/v1/documents/leads/${leadId}/envelopes/${envelopeId}/void`)
 }
 
 export type FirmEnvelope = DocumentEnvelope & { leadId: string; clientName: string | null; claimType: string | null }
@@ -2538,4 +2874,150 @@ export async function getTourProgress(): Promise<TourProgressRow[]> {
 
 export async function saveTourProgress(tourId: string, status: TourStatus, lastStep: number): Promise<void> {
   await api.put(`/v1/tours/${tourId}`, { status, lastStep })
+}
+
+// ---- Attorney profile (/attorney-profile) ----------------------------------------
+
+const NO_STORE = { headers: { 'Cache-Control': 'no-store' } }
+
+/** Raw profile record; normalize with `normalizeAttorneyProfile` before use. */
+export async function getMyAttorneyProfile(): Promise<any> {
+  const { data } = await api.get('/v1/attorney-profile/profile', { ...NO_STORE, params: { t: Date.now() } })
+  return data
+}
+
+/** Send the whole payload from `toProfileUpdatePayload`; omitted fields are left as the other screen wrote them. */
+export async function updateAttorneyProfile(payload: Record<string, unknown>): Promise<any> {
+  const { data } = await api.put('/v1/attorney-profile/profile', payload)
+  return data
+}
+
+export async function uploadAttorneyProfilePhoto(file: { uri: string; name: string; mimeType?: string | null }): Promise<{ photoUrl?: string | null }> {
+  const form = new FormData()
+  form.append('photo', { uri: file.uri, name: file.name, type: file.mimeType || 'image/jpeg' } as any)
+  const { data } = await api.post('/v1/attorney-profile/photo', form, { headers: { 'Content-Type': 'multipart/form-data' } })
+  return data
+}
+
+export type AttorneyPerformance = {
+  leadMetrics?: { totalLeads?: number; acceptanceRate?: number; conversionRate?: number }
+  financialMetrics?: { feesCollectedFromPayments?: number; averageFee?: number }
+  reviews?: { totalReviews?: number; averageRating?: number }
+}
+
+export async function getAttorneyProfilePerformance(period = 'monthly'): Promise<AttorneyPerformance | null> {
+  const { data } = await api.get('/v1/attorney-profile/performance', { ...NO_STORE, params: { period, t: Date.now() } })
+  return data ?? null
+}
+
+export type AttorneyLicenseStatus = {
+  hasLicense?: boolean
+  licenseVerified?: boolean
+  networkVerified?: boolean
+  licenseNumber?: string | null
+  licenseState?: string | null
+  licenseStatus?: string | null
+  licenseRecordName?: string | null
+  licenseNameMatch?: 'match' | 'mismatch' | 'unknown' | null
+  licenseVerificationMethod?: string | null
+  licenseVerifiedAt?: string | null
+  licenseFileUrl?: string | null
+  licenseFileName?: string | null
+}
+
+/** `null` from the upload means no bar number could be read off the document. */
+export type LicenseDocumentCheck = {
+  licenseNumber: string
+  state: string
+  verified: boolean
+  status: string | null
+  recordName: string | null
+  nameMatch: 'match' | 'mismatch' | 'unknown'
+}
+
+export async function getAttorneyLicenseStatus(): Promise<AttorneyLicenseStatus | null> {
+  const { data } = await api.get('/v1/attorney-profile/license/status', { ...NO_STORE, params: { t: Date.now() } })
+  return data ?? null
+}
+
+export async function lookupStateBarLicense(licenseNumber: string, state: string): Promise<{ profile?: AttorneyLicenseStatus }> {
+  const { data } = await api.post('/v1/attorney-profile/license/state-bar-lookup', { licenseNumber, state })
+  return data
+}
+
+export async function uploadAttorneyLicense(
+  file: { uri: string; name: string; mimeType?: string | null },
+  opts: { licenseNumber?: string; licenseState?: string }
+): Promise<{ profile?: AttorneyLicenseStatus; documentCheck?: LicenseDocumentCheck | null }> {
+  const form = new FormData()
+  form.append('licenseFile', { uri: file.uri, name: file.name, type: file.mimeType || 'application/pdf' } as any)
+  if (opts.licenseNumber) form.append('licenseNumber', opts.licenseNumber)
+  if (opts.licenseState) form.append('licenseState', opts.licenseState)
+  form.append('verificationMethod', 'manual_upload')
+  const { data } = await api.post('/v1/attorney-profile/license/upload', form, { headers: { 'Content-Type': 'multipart/form-data' } })
+  return data
+}
+
+export type DecisionProfile = { negotiationStyle?: string | null; riskTolerance?: string | null }
+
+export async function getAttorneyDecisionProfile(): Promise<DecisionProfile | null> {
+  const { data } = await api.get('/v1/attorney-dashboard/attorney/decision-profile')
+  return data ?? null
+}
+
+export async function saveAttorneyDecisionProfile(payload: { negotiationStyle?: string; riskTolerance?: string }): Promise<void> {
+  await api.post('/v1/attorney-dashboard/attorney/decision-profile', payload)
+}
+
+// ---- ClearCaseIQ plan & payments (/attorney-billing) --------------------------------
+
+export type PlatformPaymentRecord = {
+  id: string
+  type: string
+  typeLabel: string
+  description: string | null
+  leadId: string | null
+  assessmentId: string | null
+  amount: number
+  currency: string
+  status: string
+  paid: boolean
+  createdAt: string
+}
+
+export type PlatformPaymentHistory = {
+  payments: PlatformPaymentRecord[]
+  summary: { currency: string; totalPaid: number; paidThisMonth: number; paidCount: number; byType: Record<string, { label: string; amount: number }> }
+}
+
+export async function getPlatformPaymentHistory(): Promise<PlatformPaymentHistory> {
+  const { data } = await api.get('/v1/payments/platform/history')
+  return data
+}
+
+type CheckoutUrls = { successUrl?: string; cancelUrl?: string }
+
+export async function createAttorneyPaymentMethodSetupSession(payload: CheckoutUrls): Promise<{ checkoutUrl?: string }> {
+  const { data } = await api.post('/v1/payments/payment-methods/setup-session', payload)
+  return data
+}
+
+export async function createPlatformSubscriptionCheckoutSession(payload: CheckoutUrls & { tierId?: string }): Promise<{ checkoutUrl?: string }> {
+  const { data } = await api.post('/v1/payments/platform/subscription-checkout-session', payload)
+  return data
+}
+
+export async function createLeadCreditCheckoutSession(payload: CheckoutUrls & { amount?: number }): Promise<{ checkoutUrl?: string }> {
+  const { data } = await api.post('/v1/payments/platform/lead-credit-checkout-session', payload)
+  return data
+}
+
+export async function createStripePortalSession(payload: { returnUrl?: string }): Promise<{ url?: string }> {
+  const { data } = await api.post('/v1/payments/portal-session', payload)
+  return data
+}
+
+export async function requestEmailVerification(): Promise<string | null> {
+  const { data } = await api.post('/v1/auth/request-email-verification')
+  return data?.message ?? null
 }

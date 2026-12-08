@@ -589,6 +589,13 @@ function AttorneyCalendarScreen() {
         <Text style={styles.monthTitle}>{monthLabel}</Text>
         <View style={styles.monthActions}>
           <TouchableOpacity
+            onPress={() => router.push('/(app)/scheduling')}
+            accessibilityLabel="Booking link settings"
+            hitSlop={10}
+          >
+            <Ionicons name="link-outline" size={22} color={colors.primary} />
+          </TouchableOpacity>
+          <TouchableOpacity
             style={styles.addEventButton}
             onPress={() => router.push('/(app)/schedule-consult')}
             accessibilityLabel="Create calendar event"

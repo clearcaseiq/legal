@@ -20,6 +20,7 @@ import {
   View,
 } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
+import { router } from 'expo-router'
 import {
   CLOSE_REASONS,
   closeCase,
@@ -46,6 +47,8 @@ import {
   resendCountersignEmail,
   sendClientInvite,
   startCaseVideoCall,
+  textEnvelope,
+  voidEnvelope,
   updateCaseName,
   updateClientContact,
   updateWorkflowStep,
@@ -1050,6 +1053,13 @@ export function MedicalTimelineCard({ leadId }: { leadId: string }) {
           ) : null}
           <View style={styles.actionRow}>
             <ActionButton ghost label="Update status" onPress={editStatus} />
+            {data.entries.length > 0 ? (
+              <ActionButton
+                ghost
+                label="Request records"
+                onPress={() => router.push({ pathname: '/(app)/letter', params: { leadId, kind: 'provider' } })}
+              />
+            ) : null}
           </View>
           {data.gaps.length > 0 ? (
             <View style={[styles.notice, styles.noticeWarning]}>
@@ -1166,6 +1176,11 @@ export function InsurancePoliciesCard({ leadId }: { leadId: string }) {
             {p.adjusterEmail && !p.coverageConfirmed ? (
               <ActionButton ghost label="Request dec page" busy={decBusy === p.id} onPress={() => void askForDecPage(p)} />
             ) : null}
+            <ActionButton
+              ghost
+              label="Letter of rep"
+              onPress={() => router.push({ pathname: '/(app)/letter', params: { leadId, kind: 'carrier', insuranceId: p.id } })}
+            />
           </View>
         </View>
       ))}
@@ -1244,10 +1259,49 @@ export function ESignCard({ leadId, userEmail }: { leadId: string; userEmail?: s
                   onPress={() => void run(`rm:${env.id}`, () => remindEnvelope(leadId, env.id), 'Reminder sent')}
                 />
               ) : null}
+              {open && !env.clientSignedAt ? (
+                <ActionButton
+                  ghost
+                  label="Text link"
+                  busy={busy === `tx:${env.id}`}
+                  onPress={() =>
+                    void run(
+                      `tx:${env.id}`,
+                      async () => {
+                        await textEnvelope(leadId, env.id, { reminder: Boolean(env.sentAt) })
+                      },
+                      'Signing link texted'
+                    )
+                  }
+                />
+              ) : null}
+              {open ? (
+                <ActionButton
+                  ghost
+                  label="Void"
+                  busy={busy === `vd:${env.id}`}
+                  onPress={() =>
+                    Alert.alert('Void this request?', `${env.title} can no longer be signed.`, [
+                      { text: 'Keep', style: 'cancel' },
+                      {
+                        text: 'Void',
+                        style: 'destructive',
+                        onPress: () => void run(`vd:${env.id}`, () => voidEnvelope(leadId, env.id), 'Request voided'),
+                      },
+                    ])
+                  }
+                />
+              ) : null}
             </View>
           </View>
         )
       })}
+      {data ? (
+        <AddLink
+          label="Send for signature"
+          onPress={() => router.push({ pathname: '/(app)/send-signature', params: { leadId } })}
+        />
+      ) : null}
     </CardShell>
   )
 }

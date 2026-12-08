@@ -15,7 +15,7 @@ import { InlineErrorBanner } from '../../../src/components/InlineErrorBanner'
 import { ScreenState } from '../../../src/components/ScreenState'
 import { DomainBreadcrumb } from '../../../src/components/DomainBreadcrumb'
 import { colors, radii, space, shadows, domains } from '../../../src/theme/tokens'
-import { formatClaimType, formatStatus } from '../../../src/lib/formatLead'
+import { formatClaimType, formatStatus, sameClaimType } from '../../../src/lib/formatLead'
 import { buildPlaintiffCaseStageSummary } from '../../../src/lib/plaintiffCaseStage'
 import {
   getApiErrorMessage,
@@ -47,9 +47,15 @@ export default function InboxScreen() {
 }
 
 function AttorneyInboxScreen() {
-  const params = useLocalSearchParams<{ filter?: string }>()
+  const params = useLocalSearchParams<{ filter?: string; stage?: string; caseType?: string }>()
   const [refreshing, setRefreshing] = useState(false)
   const [filter, setFilter] = useState<FilterKey>(params.filter === 'action' ? 'action' : 'all')
+  const [drill, setDrill] = useState<{ stage: string; caseType: string }>({ stage: '', caseType: '' })
+
+  // Drill-downs from Match Quality / Marketplace: same stage and case-type filters as the web Active Cases page.
+  useEffect(() => {
+    setDrill({ stage: params.stage === 'retained' ? 'retained' : '', caseType: params.caseType || '' })
+  }, [params.stage, params.caseType])
   const { data, loading, error: loadError, refresh } = useAttorneyDashboardData()
   const leads: Lead[] = data?.recentLeads || []
 
@@ -67,9 +73,12 @@ function AttorneyInboxScreen() {
   )
 
   const filtered = useMemo(() => {
-    if (filter === 'all') return leads
-    return leads.filter((l) => (l.status || '').toLowerCase() === 'submitted')
-  }, [leads, filter])
+    let rows = filter === 'all' ? leads : leads.filter((l) => (l.status || '').toLowerCase() === 'submitted')
+    if (drill.stage) rows = rows.filter((l) => (l.status || '').toLowerCase() === drill.stage)
+    if (drill.caseType) rows = rows.filter((l) => sameClaimType(l.assessment?.claimType, drill.caseType))
+    return rows
+  }, [leads, filter, drill])
+  const drillLabel = [drill.stage ? 'Retained' : null, drill.caseType ? formatClaimType(drill.caseType) : null].filter(Boolean).join(' · ')
 
   function renderLead({ item }: { item: Lead }) {
     const claimType = formatClaimType(item.assessment?.claimType)
@@ -143,6 +152,16 @@ function AttorneyInboxScreen() {
         <TouchableOpacity style={[styles.chip, filter === 'all' && styles.chipOn]} onPress={() => setFilter('all')}>
           <Text style={[styles.chipText, filter === 'all' && styles.chipTextOn]}>All</Text>
         </TouchableOpacity>
+        {drillLabel ? (
+          <TouchableOpacity
+            style={[styles.chip, styles.chipOn]}
+            onPress={() => setDrill({ stage: '', caseType: '' })}
+            accessibilityRole="button"
+            accessibilityLabel={`Clear filter ${drillLabel}`}
+          >
+            <Text style={[styles.chipText, styles.chipTextOn]}>{drillLabel} ✕</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
 
       <FlatList

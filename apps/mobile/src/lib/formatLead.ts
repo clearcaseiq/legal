@@ -101,6 +101,11 @@ export function formatClaimType(raw: string | undefined | null): string {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1)
 }
 
+/** Whether two claim-type values (raw keys or synonyms) name the same claim type. */
+export function sameClaimType(a: string | undefined | null, b: string | undefined | null): boolean {
+  return formatClaimType(a) === formatClaimType(b)
+}
+
 /** Exported for the parity test against `shared/claim-types.ts`. */
 export const CLAIM_TYPE_LABELS_FOR_TEST = CLAIM_LABELS
 
