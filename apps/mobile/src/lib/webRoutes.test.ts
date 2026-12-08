@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { caseTabForSection, groupNotificationsByCase, mobileTargetForNotification, mobileTargetForWebPath } from './webRoutes'
 
-const lead = (id: string, tab: string) => ({ pathname: '/(app)/lead/[id]', params: { id, tab } })
+const lead = (id: string, tab: string, sub?: string) => ({
+  pathname: '/(app)/lead/[id]',
+  params: { id, tab, ...(sub ? { sub } : {}) },
+})
 
 describe('mobileTargetForWebPath', () => {
   it('opens case sections on the matching case tab', () => {
@@ -16,7 +19,9 @@ describe('mobileTargetForWebPath', () => {
       params: { leadId: 'L1', kind: 'provider' },
     })
     expect(mobileTargetForWebPath('/attorney-dashboard/lead/L1/negotiation')).toEqual(lead('L1', 'resolution'))
-    expect(mobileTargetForWebPath('/attorney-dashboard/lead/L1/workflow')).toEqual(lead('L1', 'tasks'))
+    expect(mobileTargetForWebPath('/attorney-dashboard/lead/L1/workflow')).toEqual(lead('L1', 'tasks', 'workflow'))
+    expect(mobileTargetForWebPath('/attorney-dashboard/lead/L1/copilot')).toEqual(lead('L1', 'tasks', 'copilot'))
+    expect(mobileTargetForWebPath('/attorney-dashboard/lead/L1/rose')).toEqual(lead('L1', 'tasks', 'rose'))
     expect(mobileTargetForWebPath('/attorney-dashboard/cases/L1/referrals')).toEqual(lead('L1', 'billing'))
     expect(mobileTargetForWebPath('/attorney-dashboard/leadgen/matches/L1/overview')).toEqual(lead('L1', 'overview'))
   })
@@ -29,7 +34,7 @@ describe('mobileTargetForWebPath', () => {
   })
 
   it('accepts absolute URLs and unknown sections fall back to Overview', () => {
-    expect(mobileTargetForWebPath('https://www.clearcaseiq.com/attorney-dashboard/cases/L1/tasks')).toEqual(lead('L1', 'tasks'))
+    expect(mobileTargetForWebPath('https://www.clearcaseiq.com/attorney-dashboard/cases/L1/tasks')).toEqual(lead('L1', 'tasks', 'queue'))
     expect(mobileTargetForWebPath('/attorney-dashboard/cases/L1/whatever')).toEqual(lead('L1', 'overview'))
   })
 

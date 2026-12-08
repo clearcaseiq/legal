@@ -1179,6 +1179,12 @@ export async function createSolTask(leadId: string) {
   return data
 }
 
+/** Auto-create tasks from the case's readiness blockers (web "Auto-generate"). */
+export async function createCaseTasksFromReadiness(leadId: string): Promise<{ createdCount: number; summary?: string }> {
+  const { data } = await api.post(`/v1/attorney-dashboard/leads/${leadId}/tasks/from-readiness`)
+  return data
+}
+
 /**
  * Completing the last task in a workflow stage can open the next stage, which
  * writes a fresh batch of tasks. The server reports that on the update response

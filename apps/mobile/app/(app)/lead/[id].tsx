@@ -78,8 +78,8 @@ import {
   MedicalTimelineCard,
   ReferralsCard,
   SettlementCard,
-  WorkflowCard,
 } from '../../../src/components/CaseWorkspaceCards'
+import { CaseTasksPanel, toTaskSub, type TaskSub } from '../../../src/components/casework/CaseTasksPanel'
 import { useAuth } from '../../../src/contexts/AuthContext'
 
 /** Mirrors the web case workspace tabs (app/src/features/casework/caseSections.ts). */
@@ -127,14 +127,16 @@ const NEGOTIATION_TYPES = [
 
 export default function LeadDetailScreen() {
   const insets = useSafeAreaInsets()
-  const { id, action, paid, tab: tabParam } = useLocalSearchParams<{
+  const { id, action, paid, tab: tabParam, sub: subParam } = useLocalSearchParams<{
     id: string
     action?: string
     paid?: string
     tab?: string
+    sub?: string
   }>()
   const { user } = useAuth()
   const [tab, setTab] = useState<CaseTab>(() => toCaseTab(tabParam))
+  const [tasksSub, setTasksSub] = useState<TaskSub>(() => toTaskSub(subParam))
   const [billingTime, setBillingTime] = useState<CaseTimeResponse | null>(null)
   const [billingCosts, setBillingCosts] = useState<number | null>(null)
   const [billingError, setBillingError] = useState<string | null>(null)
@@ -392,6 +394,10 @@ export default function LeadDetailScreen() {
   useEffect(() => {
     if (tabParam) setTab(toCaseTab(tabParam))
   }, [tabParam])
+
+  useEffect(() => {
+    if (subParam) setTasksSub(toTaskSub(subParam))
+  }, [subParam])
 
   // Pre-acceptance review has no tabs, so every section renders in one scroll.
   const showTab = (t: CaseTab) => !canWorkCase || tab === t
@@ -812,14 +818,11 @@ export default function LeadDetailScreen() {
     }
   }
 
-  const openCaseAi = (rose?: boolean) =>
-    id && router.push({ pathname: '/(app)/case-ai', params: rose ? { leadId: id, tab: 'rose' } : { leadId: id } })
-  const openTaskQueue = () =>
-    id && router.push({ pathname: '/(app)/tasks', params: { leadId: id, caseLabel: caseTasksLabel } })
   const openTask = (taskId: string) =>
     id && router.push({ pathname: '/(app)/task/[taskId]', params: { taskId, leadId: id, caseLabel: caseTasksLabel } })
   const openRoute = (pathname: '/(app)/request-docs' | '/(app)/files' | '/(app)/contacts' | '/(app)/notes' | '/(app)/schedule-consult' | '/(app)/billing') =>
     id && router.push({ pathname, params: { leadId: id } })
+  const openTaskCount = caseTasks.filter((t) => String(t.status || '').toLowerCase() !== 'done').length
 
   const tabActions: Record<CaseTab, Array<{ icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void }>> = {
     overview: [
@@ -828,11 +831,8 @@ export default function LeadDetailScreen() {
       { icon: 'people-outline', label: 'Contacts', onPress: () => openRoute('/(app)/contacts') },
       { icon: 'create-outline', label: 'Notes', onPress: () => openRoute('/(app)/notes') },
     ],
-    tasks: [
-      { icon: 'checkbox-outline', label: 'Task queue', onPress: openTaskQueue },
-      { icon: 'sparkles-outline', label: 'AI Copilot', onPress: () => openCaseAi() },
-      { icon: 'hardware-chip-outline', label: 'Rose', onPress: () => openCaseAi(true) },
-    ],
+    // Queue / Workflow / Ask Copilot / Rose live as subtabs on the Tasks body.
+    tasks: [],
     documents: [
       { icon: 'document-attach-outline', label: 'Doc requests', onPress: () => openRoute('/(app)/request-docs') },
       { icon: 'folder-outline', label: 'Files', onPress: () => openRoute('/(app)/files') },
@@ -927,6 +927,7 @@ export default function LeadDetailScreen() {
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabBar}>
               {CASE_TABS.map((t) => {
                 const on = tab === t.id
+                const badge = t.id === 'tasks' && openTaskCount > 0 ? (openTaskCount > 99 ? '99+' : String(openTaskCount)) : null
                 return (
                   <TouchableOpacity
                     key={t.id}
@@ -935,8 +936,14 @@ export default function LeadDetailScreen() {
                     activeOpacity={0.85}
                     accessibilityRole="tab"
                     accessibilityState={{ selected: on }}
+                    accessibilityLabel={badge ? `Tasks, ${openTaskCount} open` : t.label}
                   >
                     <Text style={[styles.tabItemText, on && styles.tabItemTextOn]}>{t.label}</Text>
+                    {badge ? (
+                      <View style={[styles.tabBadge, on && styles.tabBadgeOn]}>
+                        <Text style={[styles.tabBadgeText, on && styles.tabBadgeTextOn]}>{badge}</Text>
+                      </View>
+                    ) : null}
                   </TouchableOpacity>
                 )
               })}
@@ -1159,34 +1166,31 @@ export default function LeadDetailScreen() {
           </>
         ) : null}
 
-        {canWorkCase && tab === 'tasks' ? (
-          <>
-            {id ? <WorkflowCard leadId={id} /> : null}
-            <View style={styles.card}>
-              <View style={styles.sectionHeader}>
-                <Text style={styles.cardTitle}>Tasks (next 30 days)</Text>
-                <Text style={styles.sectionCount}>{caseTasksNext30.length}</Text>
-              </View>
-              {renderTaskRows(20)}
-              <TouchableOpacity style={[styles.inlineAction, styles.inlineActionSpaced]} onPress={openTaskQueue} activeOpacity={0.85}>
-                <Text style={styles.inlineActionText}>Open the full task queue</Text>
-              </TouchableOpacity>
-            </View>
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>AI help on this case</Text>
-              <Text style={styles.qualitySummary}>
-                Ask Copilot about the file, or let Rose review the case and suggest tasks for you to approve.
-              </Text>
-              <View style={styles.inlineActionRow}>
-                <TouchableOpacity style={styles.inlineAction} onPress={() => openCaseAi()} activeOpacity={0.85}>
-                  <Text style={styles.inlineActionText}>Ask Copilot</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.inlineAction} onPress={() => openCaseAi(true)} activeOpacity={0.85}>
-                  <Text style={styles.inlineActionText}>Open Rose</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          </>
+        {canWorkCase && tab === 'tasks' && id ? (
+          <View style={styles.card}>
+            <CaseTasksPanel
+              leadId={id}
+              caseLabel={caseTasksLabel}
+              sub={tasksSub}
+              onSubChange={setTasksSub}
+              onTasksChanged={(rows) =>
+                setCaseTasks(
+                  rows.map((t) => ({
+                    id: t.id,
+                    leadId: id,
+                    assessmentId: t.assessmentId,
+                    title: t.title,
+                    dueDate: t.dueDate,
+                    status: t.status,
+                    priority: t.priority,
+                    taskType: t.taskType,
+                    claimType: null,
+                    subtasks: t.subtasks,
+                  })),
+                )
+              }
+            />
+          </View>
         ) : null}
 
         {showTab('claim') ? (
@@ -2016,6 +2020,8 @@ const styles = StyleSheet.create({
   },
   tabBar: { gap: space.xs },
   tabItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
     paddingVertical: space.sm,
     paddingHorizontal: space.md,
     borderRadius: 999,
@@ -2026,6 +2032,18 @@ const styles = StyleSheet.create({
   tabItemOn: { backgroundColor: colors.primary, borderColor: colors.primary },
   tabItemText: { fontSize: 14, fontWeight: '700', color: colors.textSecondary },
   tabItemTextOn: { color: '#fff' },
+  tabBadge: {
+    marginLeft: 6,
+    minWidth: 18,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 999,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+  },
+  tabBadgeOn: { backgroundColor: 'rgba(255,255,255,0.25)' },
+  tabBadgeText: { fontSize: 10, fontWeight: '800', color: '#fff' },
+  tabBadgeTextOn: { color: '#fff' },
   lockedToolsCard: {
     flexDirection: 'row',
     alignItems: 'flex-start',

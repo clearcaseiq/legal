@@ -106,6 +106,18 @@ export function sameClaimType(a: string | undefined | null, b: string | undefine
   return formatClaimType(a) === formatClaimType(b)
 }
 
+/** One option per distinct label, as `shared/claim-types.ts` CLAIM_TYPE_OPTIONS builds it. */
+export const CLAIM_TYPE_FILTER_OPTIONS: ReadonlyArray<{ value: string; label: string }> = (() => {
+  const seen = new Set<string>()
+  const options: Array<{ value: string; label: string }> = []
+  for (const [value, label] of Object.entries(CLAIM_LABELS)) {
+    if (seen.has(label)) continue
+    seen.add(label)
+    options.push({ value, label })
+  }
+  return options
+})()
+
 /** Exported for the parity test against `shared/claim-types.ts`. */
 export const CLAIM_TYPE_LABELS_FOR_TEST = CLAIM_LABELS
 

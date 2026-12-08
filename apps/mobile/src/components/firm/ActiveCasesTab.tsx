@@ -267,7 +267,7 @@ function CaseDetailSheet({ assessmentId, onClose, onAssign }: { assessmentId: st
   )
 }
 
-function CaseTeamSheet({
+export function CaseTeamSheet({
   data,
   assessmentId,
   refresh,

@@ -35,8 +35,24 @@ export function caseTabForSection(section: string | null | undefined): MobileCas
   return CASE_TAB_BY_SECTION[String(section || '').split('?')[0].toLowerCase()] ?? 'overview'
 }
 
+/** Tasks subtab for a web section that lives under the Tasks group. */
+const TASK_SUB_BY_SECTION: Record<string, string> = {
+  tasks: 'queue',
+  workflow: 'workflow',
+  copilot: 'copilot',
+  'ai-copilot': 'copilot',
+  companion: 'copilot',
+  ai: 'copilot',
+  rose: 'rose',
+  'ai-manager': 'rose',
+  'ai-case-manager': 'rose',
+}
+
 export function caseTarget(leadId: string, section = 'overview'): MobileTarget {
-  return { pathname: '/(app)/lead/[id]', params: { id: leadId, tab: caseTabForSection(section) } }
+  const key = String(section || '').split('?')[0].toLowerCase()
+  const tab = caseTabForSection(section)
+  const sub = TASK_SUB_BY_SECTION[key]
+  return { pathname: '/(app)/lead/[id]', params: { id: leadId, tab, ...(sub ? { sub } : {}) } }
 }
 
 /** Web hub pages (exact path) and the app screen for each. */
