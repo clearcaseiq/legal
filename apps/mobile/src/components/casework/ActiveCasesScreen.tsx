@@ -418,7 +418,9 @@ const styles = StyleSheet.create({
   badges: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   value: { fontSize: 14, fontWeight: '800', color: colors.text },
   action: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', paddingVertical: 2 },
-  actionText: { fontSize: 14, fontWeight: '700', color: colors.primary, textDecorationLine: 'underline', textDecorationStyle: 'dashed' },
+  // Solid underline — dashed textDecoration on iOS stretches the glyphs and looks
+  // like a double space between words ("Schedule  consult", "Clear  tasks").
+  actionText: { fontSize: 14, fontWeight: '700', color: colors.primary, textDecorationLine: 'underline' },
   cardFoot: { flexDirection: 'row', alignItems: 'center', gap: space.sm, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: space.sm },
   team: { flex: 1, fontSize: 13, color: colors.textSecondary },
   unassigned: { color: colors.muted },
