@@ -13,8 +13,10 @@ import {
   updateCaseTask,
   type CaseTaskRow,
 } from '../../lib/api'
-import { isAiTask, isOpenCaseTask, isTaskDone } from '../../lib/caseTasks'
+import { groupTasksByWorkflow, isAiTask, isOpenCaseTask, isTaskDone, taskDueChip } from '../../lib/caseTasks'
+import { caseTabForTaskAction, resolveTaskPrimaryAction } from '../../lib/taskPrimaryActions'
 import { WorkflowCard } from '../CaseWorkspaceCards'
+import { Pill } from '../SettingsUi'
 import { CopilotPane, RosePane } from './CaseAiPanes'
 import { colors, radii, space } from '../../theme/tokens'
 
@@ -49,6 +51,13 @@ const TITLE: Record<TaskSub, string> = {
   rose: 'Tasks · Rose',
 }
 
+const PRIORITY_LABEL: Record<string, string> = {
+  urgent: 'Urgent',
+  high: 'High',
+  medium: 'Medium',
+  low: 'Low',
+}
+
 type GroupBy = 'workflow' | 'due'
 
 type Props = {
@@ -67,6 +76,7 @@ export function CaseTasksPanel({ leadId, caseLabel, sub, onSubChange, onTasksCha
   const [busyId, setBusyId] = useState<string | null>(null)
   const [generating, setGenerating] = useState(false)
   const [groupBy, setGroupBy] = useState<GroupBy>('workflow')
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null)
   const onTasksChangedRef = useRef(onTasksChanged)
   onTasksChangedRef.current = onTasksChanged
@@ -97,8 +107,9 @@ export function CaseTasksPanel({ leadId, caseLabel, sub, onSubChange, onTasksCha
     void load()
   }, [load])
 
-  const open = useMemo(() => tasks.filter(isOpenCaseTask), [tasks])
-  const done = useMemo(() => tasks.filter((t) => String(t.taskType || '') !== 'time_entry' && isTaskDone(t.status)), [tasks])
+  const workTasks = useMemo(() => tasks.filter((t) => String(t.taskType || '') !== 'time_entry'), [tasks])
+  const open = useMemo(() => workTasks.filter(isOpenCaseTask), [workTasks])
+  const done = useMemo(() => workTasks.filter((t) => isTaskDone(t.status)), [workTasks])
   const today = useMemo(() => new Date(new Date().setHours(0, 0, 0, 0)).getTime(), [])
   const overdue = open.filter((t) => t.dueDate && new Date(t.dueDate).getTime() < today).length
   const dueSoon = open.filter((t) => {
@@ -107,8 +118,49 @@ export function CaseTasksPanel({ leadId, caseLabel, sub, onSubChange, onTasksCha
     return ts >= today && ts <= today + 7 * 86400000
   }).length
 
+  const byWorkflow = useMemo(() => groupTasksByWorkflow(workTasks), [workTasks])
+
+  const byDue = useMemo(() => {
+    const rank: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 }
+    const sort = (a: CaseTaskRow, b: CaseTaskRow) => {
+      const ad = a.dueDate ? new Date(a.dueDate).getTime() : Number.POSITIVE_INFINITY
+      const bd = b.dueDate ? new Date(b.dueDate).getTime() : Number.POSITIVE_INFINITY
+      return (
+        Number(isTaskDone(a.status)) - Number(isTaskDone(b.status)) ||
+        ad - bd ||
+        (rank[String(a.priority || '').toLowerCase()] ?? 9) - (rank[String(b.priority || '').toLowerCase()] ?? 9)
+      )
+    }
+    const buckets: Array<{ key: string; label: string; items: CaseTaskRow[] }> = [
+      { key: 'overdue', label: 'Overdue', items: [] },
+      { key: 'today', label: 'Due today', items: [] },
+      { key: 'week', label: 'Due within 7 days', items: [] },
+      { key: 'later', label: 'Later', items: [] },
+      { key: 'none', label: 'No due date', items: [] },
+      { key: 'done', label: 'Done', items: [] },
+    ]
+    for (const t of workTasks) {
+      if (isTaskDone(t.status)) {
+        buckets[5].items.push(t)
+        continue
+      }
+      if (!t.dueDate) {
+        buckets[4].items.push(t)
+        continue
+      }
+      const ts = new Date(t.dueDate).getTime()
+      if (ts < today) buckets[0].items.push(t)
+      else if (ts < today + 86400000) buckets[1].items.push(t)
+      else if (ts <= today + 7 * 86400000) buckets[2].items.push(t)
+      else buckets[3].items.push(t)
+    }
+    return buckets
+      .map((b) => ({ ...b, items: b.items.sort(sort) }))
+      .filter((b) => b.items.length > 0)
+  }, [workTasks, today])
+
   const complete = async (task: CaseTaskRow) => {
-    if (busyId) return
+    if (busyId || isTaskDone(task.status)) return
     setBusyId(task.id)
     setNotice(null)
     setTasks((cur) => cur.map((t) => (t.id === task.id ? { ...t, status: 'done' } : t)))
@@ -142,28 +194,32 @@ export function CaseTasksPanel({ leadId, caseLabel, sub, onSubChange, onTasksCha
     }
   }
 
-  const listed = useMemo(() => {
-    const rank: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 }
-    const sort = (a: CaseTaskRow, b: CaseTaskRow) => {
-      const ad = a.dueDate ? new Date(a.dueDate).getTime() : Number.POSITIVE_INFINITY
-      const bd = b.dueDate ? new Date(b.dueDate).getTime() : Number.POSITIVE_INFINITY
-      if (ad !== bd) return ad - bd
-      return (rank[String(a.priority || '').toLowerCase()] ?? 9) - (rank[String(b.priority || '').toLowerCase()] ?? 9)
+  const openTask = (task: CaseTaskRow) =>
+    router.push({ pathname: '/(app)/task/[taskId]', params: { taskId: task.id, leadId, caseLabel } })
+
+  const runPrimary = (task: CaseTaskRow) => {
+    const action = resolveTaskPrimaryAction(task)
+    const done = isTaskDone(task.status)
+    if (!action) return openTask(task)
+    if (action.kind === 'open_workflow') {
+      select('workflow')
+      return
     }
-    if (groupBy === 'due') {
-      return [{ key: 'due', title: null as string | null, items: [...open].sort(sort) }]
+    const tab = caseTabForTaskAction(action.kind, { done })
+    if (tab) {
+      router.push({ pathname: '/(app)/lead/[id]', params: { id: leadId, tab } })
+      return
     }
-    const map = new Map<string, CaseTaskRow[]>()
-    for (const t of open) {
-      const phase = (t.workflowPhase || '').trim() || 'Other Tasks'
-      const stage = (t.workflowStage || '').trim() || (phase === 'Other Tasks' ? 'Other Tasks' : 'Tasks')
-      const key = `${phase} · ${stage}`
-      const list = map.get(key) || []
-      list.push(t)
-      map.set(key, list)
-    }
-    return [...map.entries()].map(([key, items]) => ({ key, title: key, items: items.sort(sort) }))
-  }, [open, groupBy])
+    openTask(task)
+  }
+
+  const isPhaseOpen = (key: string, items: CaseTaskRow[]) => {
+    if (key in collapsed) return !collapsed[key]
+    // Match web: collapse a phase only when every task in it is done.
+    return !(items.length > 0 && items.every((t) => isTaskDone(t.status)))
+  }
+  const togglePhase = (key: string, items: CaseTaskRow[]) =>
+    setCollapsed((prev) => ({ ...prev, [key]: isPhaseOpen(key, items) }))
 
   return (
     <View style={styles.wrap}>
@@ -239,58 +295,64 @@ export function CaseTasksPanel({ leadId, caseLabel, sub, onSubChange, onTasksCha
 
           {loading ? (
             <ActivityIndicator color={colors.primary} style={{ marginVertical: space.lg }} />
-          ) : open.length === 0 ? (
-            <Text style={styles.empty}>No open tasks. Auto-generate from readiness or add one.</Text>
+          ) : workTasks.length === 0 ? (
+            <Text style={styles.empty}>No tasks for this case. Auto-generate from readiness or add one.</Text>
+          ) : groupBy === 'workflow' && byWorkflow.length > 0 ? (
+            byWorkflow.map((phase) => {
+              const key = `wf:${phase.phaseOrder}:${phase.phase}`
+              const items = phase.stages.flatMap((s) => s.items)
+              const openPhase = isPhaseOpen(key, items)
+              return (
+                <View key={key} style={styles.phaseCard}>
+                  <TouchableOpacity style={styles.phaseHead} onPress={() => togglePhase(key, items)} accessibilityRole="button">
+                    <Ionicons name={openPhase ? 'chevron-down' : 'chevron-forward'} size={16} color={colors.muted} />
+                    <Text style={styles.phaseTitle} numberOfLines={1}>
+                      {phase.phase}
+                    </Text>
+                    <Text style={styles.phaseCounts}>
+                      <Text style={styles.countOpen}>{phase.openCount} open</Text>
+                      {' · '}
+                      <Text style={styles.countDone}>{phase.doneCount} done</Text>
+                      {' · '}
+                      {phase.total} total
+                    </Text>
+                  </TouchableOpacity>
+                  {openPhase
+                    ? phase.stages.map((stage) => (
+                        <View key={`${stage.stageOrder}:${stage.stage}`}>
+                          {phase.stages.length > 1 || stage.stage !== phase.phase ? (
+                            <Text style={styles.stageTitle}>{stage.stage}</Text>
+                          ) : null}
+                          {stage.items.map((task) => (
+                            <QueueTaskRow
+                              key={task.id}
+                              task={task}
+                              busy={busyId === task.id}
+                              onComplete={() => void complete(task)}
+                              onOpen={() => openTask(task)}
+                              onPrimary={() => runPrimary(task)}
+                            />
+                          ))}
+                        </View>
+                      ))
+                    : null}
+                </View>
+              )
+            })
           ) : (
-            listed.map((group) => (
-              <View key={group.key} style={styles.group}>
-                {group.title ? <Text style={styles.groupTitle}>{group.title}</Text> : null}
-                {group.items.map((task) => {
-                  const overdueTask = Boolean(task.dueDate && new Date(task.dueDate).getTime() < today)
-                  const completing = busyId === task.id
-                  return (
-                    <View key={task.id} style={styles.taskRow}>
-                      <TouchableOpacity
-                        style={styles.checkbox}
-                        onPress={() => void complete(task)}
-                        disabled={completing}
-                        accessibilityRole="checkbox"
-                        accessibilityState={{ checked: false, disabled: completing }}
-                        accessibilityLabel={`Mark "${task.title}" complete`}
-                      >
-                        {completing ? (
-                          <ActivityIndicator size="small" color={colors.primary} />
-                        ) : (
-                          <Ionicons
-                            name={overdueTask ? 'alert-circle' : 'ellipse-outline'}
-                            size={22}
-                            color={overdueTask ? colors.danger : colors.muted}
-                          />
-                        )}
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={styles.taskBody}
-                        onPress={() => router.push({ pathname: '/(app)/task/[taskId]', params: { taskId: task.id, leadId, caseLabel } })}
-                        activeOpacity={0.85}
-                      >
-                        <Text style={styles.taskTitle} numberOfLines={2}>
-                          {task.title}
-                        </Text>
-                        <Text style={[styles.taskMeta, overdueTask && styles.taskMetaOverdue]}>
-                          {[
-                            isAiTask(task.taskType) ? 'Rose' : null,
-                            task.dueDate
-                              ? `${overdueTask ? 'Overdue · ' : 'Due '}${new Date(task.dueDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`
-                              : 'No due date',
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </Text>
-                      </TouchableOpacity>
-                      <Ionicons name="chevron-forward" size={16} color={colors.muted} />
-                    </View>
-                  )
-                })}
+            byDue.map((bucket) => (
+              <View key={bucket.key} style={styles.phaseCard}>
+                <Text style={styles.stageTitle}>{bucket.label}</Text>
+                {bucket.items.map((task) => (
+                  <QueueTaskRow
+                    key={task.id}
+                    task={task}
+                    busy={busyId === task.id}
+                    onComplete={() => void complete(task)}
+                    onOpen={() => openTask(task)}
+                    onPrimary={() => runPrimary(task)}
+                  />
+                ))}
               </View>
             ))
           )}
@@ -300,6 +362,83 @@ export function CaseTasksPanel({ leadId, caseLabel, sub, onSubChange, onTasksCha
       {active === 'workflow' ? <WorkflowCard leadId={leadId} /> : null}
       {active === 'copilot' ? <CopilotPane leadId={leadId} embedded /> : null}
       {active === 'rose' ? <RosePane leadId={leadId} embedded onOpenQueue={() => select('queue')} /> : null}
+    </View>
+  )
+}
+
+function QueueTaskRow({
+  task,
+  busy,
+  onComplete,
+  onOpen,
+  onPrimary,
+}: {
+  task: CaseTaskRow
+  busy: boolean
+  onComplete: () => void
+  onOpen: () => void
+  onPrimary: () => void
+}) {
+  const done = isTaskDone(task.status)
+  const chip = done ? null : taskDueChip(task.dueDate)
+  const action = resolveTaskPrimaryAction(task)
+  const actionLabel = done ? action?.doneLabel || 'View' : action?.label || 'Open'
+  const priority = PRIORITY_LABEL[String(task.priority || '').toLowerCase()] || 'Medium'
+  const assignee = task.assignedTo || (done ? 'Auto' : 'Unassigned')
+  const notes = task.notes && !task.notes.startsWith('From workflow:') ? task.notes : null
+
+  return (
+    <View style={[styles.taskRow, done && styles.taskRowDone]}>
+      <TouchableOpacity
+        style={styles.checkbox}
+        onPress={onComplete}
+        disabled={busy || done}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: done, disabled: busy || done }}
+        accessibilityLabel={done ? `${task.title} completed` : `Mark "${task.title}" complete`}
+      >
+        {busy ? (
+          <ActivityIndicator size="small" color={colors.primary} />
+        ) : (
+          <Ionicons
+            name={done ? 'checkmark-circle' : chip?.tone === 'danger' ? 'alert-circle' : 'ellipse-outline'}
+            size={22}
+            color={done ? colors.success : chip?.tone === 'danger' ? colors.danger : colors.muted}
+          />
+        )}
+      </TouchableOpacity>
+
+      <TouchableOpacity style={styles.taskBody} onPress={onOpen} activeOpacity={0.85}>
+        <Text style={[styles.taskTitle, done && styles.taskTitleDone]} numberOfLines={2}>
+          {task.title}
+        </Text>
+        <View style={styles.chipRow}>
+          {!done ? <Pill label={priority} tone={priority === 'High' || priority === 'Urgent' ? 'danger' : 'neutral'} /> : null}
+          {chip ? <Pill label={chip.label} tone={chip.tone === 'danger' ? 'danger' : chip.tone === 'warning' ? 'warning' : 'neutral'} /> : null}
+          {isAiTask(task.taskType) ? <Pill label={task.taskType === 'question' ? 'Rose-Q' : 'Rose'} tone="brand" /> : null}
+          {task.reviewStatus === 'pending' ? <Pill label="Pending review" tone="warning" /> : null}
+          {done && task.completedAt ? (
+            <Text style={styles.doneMeta}>Done {new Date(task.completedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</Text>
+          ) : null}
+        </View>
+        {notes ? (
+          <Text style={styles.notes} numberOfLines={2}>
+            {notes}
+          </Text>
+        ) : null}
+        <Text style={styles.assignee} numberOfLines={1}>
+          <Ionicons name="person-outline" size={12} color={colors.muted} /> {assignee}
+        </Text>
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        style={[styles.actionBtn, done ? styles.actionBtnDone : styles.actionBtnLive]}
+        onPress={onPrimary}
+        accessibilityRole="button"
+        accessibilityLabel={actionLabel}
+      >
+        <Text style={[styles.actionBtnText, done ? styles.actionBtnTextDone : styles.actionBtnTextLive]}>{actionLabel}</Text>
+      </TouchableOpacity>
     </View>
   )
 }
@@ -392,31 +531,70 @@ const styles = StyleSheet.create({
     padding: 2,
   },
   groupChip: { paddingHorizontal: space.md, paddingVertical: 6, borderRadius: radii.sm },
-  groupChipOn: { backgroundColor: colors.card, ...{ shadowColor: '#0f172a', shadowOpacity: 0.06, shadowRadius: 4, elevation: 1 } },
+  groupChipOn: { backgroundColor: colors.card },
   groupChipText: { fontSize: 12, fontWeight: '600', color: colors.textSecondary },
   groupChipTextOn: { color: colors.text, fontWeight: '800' },
-  group: { gap: 0 },
-  groupTitle: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: colors.textSecondary,
-    textTransform: 'uppercase',
-    letterSpacing: 0.3,
-    marginTop: space.sm,
-    marginBottom: 4,
+  phaseCard: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radii.lg,
+    backgroundColor: colors.card,
+    overflow: 'hidden',
   },
-  taskRow: {
+  phaseHead: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.sm,
-    paddingVertical: 10,
-    borderTopWidth: 1,
+    paddingHorizontal: space.md,
+    paddingVertical: space.md,
+    backgroundColor: colors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  phaseTitle: { flex: 1, fontSize: 14, fontWeight: '800', color: colors.text },
+  phaseCounts: { fontSize: 11, color: colors.textSecondary },
+  countOpen: { fontWeight: '800', color: colors.text },
+  countDone: { fontWeight: '700', color: colors.success },
+  stageTitle: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: colors.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    paddingHorizontal: space.md,
+    paddingTop: space.md,
+    paddingBottom: 4,
+  },
+  taskRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: space.sm,
+    paddingHorizontal: space.md,
+    paddingVertical: space.md,
+    borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
   },
-  checkbox: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
-  taskBody: { flex: 1 },
+  taskRowDone: { opacity: 0.85 },
+  checkbox: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
+  taskBody: { flex: 1, gap: 4 },
   taskTitle: { fontSize: 15, fontWeight: '700', color: colors.text },
-  taskMeta: { fontSize: 12, color: colors.textSecondary, marginTop: 2 },
-  taskMetaOverdue: { color: colors.danger, fontWeight: '700' },
+  taskTitleDone: { textDecorationLine: 'line-through', color: colors.muted, fontWeight: '600' },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, alignItems: 'center' },
+  notes: { fontSize: 12, lineHeight: 17, color: colors.textSecondary },
+  assignee: { fontSize: 12, color: colors.textSecondary, marginTop: 2 },
+  doneMeta: { fontSize: 11, fontWeight: '600', color: colors.success },
+  actionBtn: {
+    minWidth: 64,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: radii.sm,
+    alignItems: 'center',
+    alignSelf: 'center',
+  },
+  actionBtnLive: { backgroundColor: colors.primary },
+  actionBtnDone: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  actionBtnText: { fontSize: 12, fontWeight: '800' },
+  actionBtnTextLive: { color: '#fff' },
+  actionBtnTextDone: { color: colors.textSecondary },
   empty: { fontSize: 14, color: colors.textSecondary, textAlign: 'center', paddingVertical: space.xl },
 })

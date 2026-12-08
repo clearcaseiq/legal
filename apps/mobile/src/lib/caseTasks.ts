@@ -102,3 +102,94 @@ export function bucketCaseTasks(
 
   return buckets
 }
+
+export const OTHER_TASKS_SECTION = 'Other Tasks'
+
+export type WorkflowStageGroup<T> = { stage: string; stageOrder: number; items: T[] }
+export type WorkflowPhaseGroup<T> = {
+  phase: string
+  phaseOrder: number
+  stages: WorkflowStageGroup<T>[]
+  openCount: number
+  doneCount: number
+  total: number
+}
+
+type WorkflowTask = {
+  status?: string | null
+  taskType?: string | null
+  dueDate?: string | null
+  priority?: string | null
+  title?: string | null
+  workflowPhase?: string | null
+  workflowPhaseOrder?: number | null
+  workflowStage?: string | null
+  workflowStageOrder?: number | null
+  workflowStepOrder?: number | null
+}
+
+/**
+ * Same nested Phase → Stage layout as the web Tasks Queue "By workflow" view.
+ * Done tasks stay in their stage (strikethrough on the row); open sorts first.
+ */
+export function groupTasksByWorkflow<T extends WorkflowTask>(tasks: T[]): WorkflowPhaseGroup<T>[] {
+  const phaseMap = new Map<string, WorkflowPhaseGroup<T>>()
+  for (const t of tasks) {
+    if (String(t.taskType || '') === 'time_entry') continue
+    const phase = (t.workflowPhase || '').trim() || OTHER_TASKS_SECTION
+    const phaseOrder = typeof t.workflowPhaseOrder === 'number' ? t.workflowPhaseOrder : 999
+    const stage = (t.workflowStage || '').trim() || (phase === OTHER_TASKS_SECTION ? OTHER_TASKS_SECTION : 'Tasks')
+    const stageOrder = typeof t.workflowStageOrder === 'number' ? t.workflowStageOrder : 999
+    const phaseKey = `${phaseOrder}:${phase}`
+    if (!phaseMap.has(phaseKey)) {
+      phaseMap.set(phaseKey, { phase, phaseOrder, stages: [], openCount: 0, doneCount: 0, total: 0 })
+    }
+    const pg = phaseMap.get(phaseKey)!
+    let sg = pg.stages.find((s) => s.stage === stage)
+    if (!sg) {
+      sg = { stage, stageOrder, items: [] }
+      pg.stages.push(sg)
+    }
+    sg.items.push(t)
+    pg.total += 1
+    if (isTaskDone(t.status)) pg.doneCount += 1
+    else pg.openCount += 1
+  }
+
+  const priorityRank: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 }
+  const dueMs = (t: WorkflowTask) => (t.dueDate ? new Date(t.dueDate).getTime() : Number.POSITIVE_INFINITY)
+  const stepOrder = (t: WorkflowTask) => (typeof t.workflowStepOrder === 'number' ? t.workflowStepOrder : Number.MAX_SAFE_INTEGER)
+
+  const phases = [...phaseMap.values()].sort((a, b) => a.phaseOrder - b.phaseOrder || a.phase.localeCompare(b.phase))
+  for (const p of phases) {
+    p.stages.sort((a, b) => a.stageOrder - b.stageOrder || a.stage.localeCompare(b.stage))
+    for (const s of p.stages) {
+      s.items = [...s.items].sort(
+        (a, b) =>
+          Number(isTaskDone(a.status)) - Number(isTaskDone(b.status)) ||
+          stepOrder(a) - stepOrder(b) ||
+          dueMs(a) - dueMs(b) ||
+          (priorityRank[String(a.priority || '').toLowerCase()] ?? 9) - (priorityRank[String(b.priority || '').toLowerCase()] ?? 9) ||
+          String(a.title || '').localeCompare(String(b.title || '')),
+      )
+    }
+  }
+  return phases
+}
+
+/** Due chip copy matching the web Queue (Overdue Nd / Due today / Due in Nd). */
+export function taskDueChip(dueDate?: string | null, now: Date = new Date()): { label: string; tone: 'danger' | 'warning' | 'neutral' } | null {
+  if (!dueDate) return null
+  const due = new Date(dueDate)
+  if (Number.isNaN(due.getTime())) return null
+  const start = new Date(now)
+  start.setHours(0, 0, 0, 0)
+  const target = new Date(due)
+  target.setHours(0, 0, 0, 0)
+  const diff = Math.round((target.getTime() - start.getTime()) / 86_400_000)
+  if (diff < 0) return { label: `${Math.abs(diff)}d overdue`, tone: 'danger' }
+  if (diff === 0) return { label: 'Due today', tone: 'warning' }
+  if (diff === 1) return { label: 'Due tomorrow', tone: 'warning' }
+  if (diff <= 7) return { label: `Due in ${diff}d`, tone: 'neutral' }
+  return null
+}

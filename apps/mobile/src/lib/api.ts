@@ -1138,7 +1138,12 @@ export type CaseTaskRow = {
   assignedTo?: string | null
   createdByName?: string | null
   workflowPhase?: string | null
+  workflowPhaseOrder?: number | null
   workflowStage?: string | null
+  workflowStageOrder?: number | null
+  /** Position of the linked workflow step within its stage. */
+  workflowStepOrder?: number | null
+  assignedUserId?: string | null
   createdAt?: string | null
 }
 
