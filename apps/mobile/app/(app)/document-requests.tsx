@@ -162,7 +162,7 @@ export default function DocumentRequestsScreen() {
                 ))
               )}
               {r.customMessage ? <Text style={styles.note}>{r.customMessage}</Text> : null}
-              <TouchableOpacity style={styles.leadBtn} onPress={() => router.push(`/(app)/lead/${r.leadId}`)}>
+              <TouchableOpacity style={styles.leadBtn} onPress={() => router.push({ pathname: '/(app)/lead/[id]', params: { id: r.leadId, tab: 'documents' } })}>
                 <Text style={styles.leadBtnText}>Open case</Text>
                 <Ionicons name="chevron-forward" size={18} color={colors.primary} />
               </TouchableOpacity>

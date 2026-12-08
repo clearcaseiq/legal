@@ -2,7 +2,8 @@ import { useEffect } from 'react'
 import * as Notifications from 'expo-notifications'
 import * as Haptics from 'expo-haptics'
 import { useRouter } from 'expo-router'
-import { navigateAttorneyQueueItem, type QueueActionType } from '../lib/attorneyQueueNav'
+import { navigateAttorneyQueueItem, openMobileTarget, type QueueActionType } from '../lib/attorneyQueueNav'
+import { caseTarget, mobileTargetForNotification } from '../lib/webRoutes'
 import { useAttorneyDashboardData } from '../contexts/AttorneyDashboardContext'
 import { ACCEPT_LEAD_ACTION, DECLINE_LEAD_ACTION } from '../contexts/NotificationContext'
 import { runOrQueue } from '../lib/offlineQueue'
@@ -49,45 +50,33 @@ export function PushNavigationHandler() {
         return
       }
 
-      if (!data?.type) return
+      const type = data?.type || data?.eventType
+      if (!data || !type) return
       try {
-        if (data.type === 'chat_message' && data.chatRoomId) {
+        if (type === 'chat_message' && data.chatRoomId) {
           router.push(`/(app)/chat/${data.chatRoomId}`)
           refreshAfterNavigation()
           return
         }
-        if (data.type === 'case_match' && data.leadId) {
+        if (['case_match', 'new_lead', 'lead_expiring', 'lead_assigned', 'consult_reminder'].includes(type) && data.leadId) {
           router.push(`/(app)/lead/${data.leadId}`)
           refreshAfterNavigation()
           return
         }
-        if (['new_lead', 'lead_expiring', 'lead_assigned'].includes(data.type) && data.leadId) {
-          router.push(`/(app)/lead/${data.leadId}`)
+        if (['document_request', 'document_uploaded', 'review_documents'].includes(type)) {
+          if (data.leadId) openMobileTarget(caseTarget(data.leadId, 'documents'))
+          else router.push('/(app)/document-requests')
           refreshAfterNavigation()
           return
         }
-        if (data.type === 'consult_reminder' && data.leadId) {
-          router.push(`/(app)/lead/${data.leadId}`)
-          refreshAfterNavigation()
-          return
-        }
-        if (['document_request', 'document_uploaded', 'review_documents'].includes(data.type)) {
-          if (data.leadId) {
-            navigateAttorneyQueueItem({ actionType: 'request_documents', leadId: data.leadId })
-            refreshAfterNavigation()
-            return
+        if (['task_due', 'task_created', 'blocker_task', 'attorney.task_assigned'].includes(type)) {
+          if (data.taskId && data.leadId) {
+            router.push({ pathname: '/(app)/task/[taskId]', params: { taskId: data.taskId, leadId: data.leadId } })
+          } else if (data.leadId) {
+            openMobileTarget(caseTarget(data.leadId, 'tasks'))
+          } else {
+            router.push('/(app)/tasks')
           }
-          router.push('/(app)/document-requests')
-          refreshAfterNavigation()
-          return
-        }
-        if (['task_due', 'task_created', 'blocker_task'].includes(data.type)) {
-          if (data.leadId) {
-            navigateAttorneyQueueItem({ actionType: 'review_task', leadId: data.leadId })
-            refreshAfterNavigation()
-            return
-          }
-          router.push('/(app)/tasks')
           refreshAfterNavigation()
           return
         }
@@ -96,6 +85,12 @@ export function PushNavigationHandler() {
             actionType: data.actionType as QueueActionType,
             leadId: data.leadId,
           })
+          refreshAfterNavigation()
+          return
+        }
+        const target = mobileTargetForNotification({ type, link: data.link, leadId: data.leadId })
+        if (target) {
+          openMobileTarget(target)
           refreshAfterNavigation()
         }
       } catch (error) {

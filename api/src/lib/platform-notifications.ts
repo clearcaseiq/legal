@@ -83,12 +83,32 @@ async function deliverPush(notificationId: string): Promise<boolean> {
     const tokens = devices.map((d) => d.expoPushToken)
     if (!tokens.length) return false
 
+    // The app routes a tap the way the web routes the same notification, so it
+    // needs the type, the case and the deep link, not just the assessment.
+    let leadId = ''
+    let link = ''
+    if (event.payloadJson) {
+      try {
+        const payload = JSON.parse(event.payloadJson)
+        if (typeof payload?.leadId === 'string') leadId = payload.leadId
+        if (typeof payload?.link === 'string') link = payload.link
+        else {
+          const cta = Array.isArray(payload?.cta) ? payload.cta[0] : payload?.cta
+          if (typeof cta?.url === 'string') link = cta.url
+        }
+      } catch {
+        /* payload is optional */
+      }
+    }
     await sendExpoPushNotifications(tokens, {
       title: event.subject || 'ClearCaseIQ update',
       body: event.body || '',
       data: {
+        type: event.eventType,
         eventType: event.eventType,
         assessmentId: event.assessmentId || '',
+        ...(leadId ? { leadId } : {}),
+        ...(link ? { link } : {}),
       },
     })
     return true

@@ -117,7 +117,7 @@ export default function AppLayout() {
             name="notifications"
             options={{
               headerShown: true,
-              title: 'Alerts',
+              title: 'Notifications',
               headerStyle: { backgroundColor: colors.nav },
               headerTintColor: '#fff',
               headerBackTitle: 'Back',

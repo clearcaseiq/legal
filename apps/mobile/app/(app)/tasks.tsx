@@ -209,7 +209,7 @@ function TaskCard({
 
       <TouchableOpacity
         style={styles.row}
-        onPress={() => router.push(`/(app)/lead/${item.leadId}`)}
+        onPress={() => router.push({ pathname: '/(app)/lead/[id]', params: { id: item.leadId, tab: 'tasks' } })}
         activeOpacity={0.7}
       >
         <Text style={styles.openCase}>Open case</Text>

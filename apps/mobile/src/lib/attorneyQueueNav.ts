@@ -1,5 +1,8 @@
+import { Linking } from 'react-native'
 import { router } from 'expo-router'
 import { zonedWallClock } from './calendar'
+import { webLink } from './legalLinks'
+import { caseTarget, mobileTargetForWebPath, type MobileTarget } from './webRoutes'
 
 /** Matches server `AttorneyQueueItem.actionType` */
 export type QueueActionType =
@@ -21,36 +24,58 @@ export type QueueActionType =
   | 'new_lead'
   | 'open_lead'
 
+export function openMobileTarget(target: MobileTarget) {
+  router.push((target.params ? { pathname: target.pathname, params: target.params } : target.pathname) as any)
+}
+
+/** Open a web URL or path on the matching app screen, or in the browser when the app has none. */
+export function openWebLinkInApp(link: string) {
+  const target = mobileTargetForWebPath(link)
+  if (target) openMobileTarget(target)
+  else void Linking.openURL(/^https?:\/\//i.test(link) ? link : webLink(link))
+}
+
+/** Same destinations as the web's daily queue (AttorneyDashboardShell queue actions). */
 export function navigateAttorneyQueueItem(params: { actionType: QueueActionType; leadId: string }) {
   const { actionType, leadId } = params
+  if (!leadId) {
+    router.push('/(app)/(tabs)/inbox')
+    return
+  }
   switch (actionType) {
     case 'send_message':
     case 'reply_message':
-      router.push('/(app)/(tabs)/messages')
+      openMobileTarget({ pathname: '/(app)/lead/[id]', params: { id: leadId, action: 'message' } })
       return
     case 'review_task':
     case 'task_due':
-      router.push('/(app)/tasks')
+      openMobileTarget(caseTarget(leadId, 'tasks'))
       return
     case 'request_documents':
     case 'document_request':
+      openMobileTarget({ pathname: '/(app)/request-docs', params: { leadId } })
+      return
     case 'documents':
     case 'review_documents':
     case 'review_evidence':
-      router.push('/(app)/document-requests')
+      openMobileTarget(caseTarget(leadId, 'documents'))
       return
     case 'schedule_consult':
-    case 'consult_reminder':
-      router.push('/(app)/(tabs)/calendar')
+      openMobileTarget({ pathname: '/(app)/schedule-consult', params: { leadId } })
       return
     case 'open_demand':
+      openMobileTarget(caseTarget(leadId, 'demand'))
+      return
     case 'open_negotiation':
+      openMobileTarget(caseTarget(leadId, 'negotiation'))
+      return
+    case 'consult_reminder':
     case 'open_health':
     case 'case_health':
     case 'new_lead':
     case 'open_lead':
     default:
-      router.push(`/(app)/lead/${leadId}`)
+      openMobileTarget(caseTarget(leadId))
   }
 }
 

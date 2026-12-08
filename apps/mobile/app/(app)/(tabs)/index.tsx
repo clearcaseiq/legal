@@ -27,6 +27,7 @@ import {
   getPlaintiffCasePreparation,
   getPlaintiffDocumentRequests,
   getPlaintiffSettlementBenchmarks,
+  getAttorneyNotificationUnreadCount,
   predictAssessment,
   type PlaintiffDocumentRequestRow,
 } from '../../../src/lib/api'
@@ -140,10 +141,14 @@ function AttorneyHomeDashboardScreen() {
   const { user } = useAuth()
   const [refreshing, setRefreshing] = useState(false)
   const { data: payload, loading, error: loadError, isOfflineSnapshot, refresh } = useAttorneyDashboardData()
+  const [notificationUnread, setNotificationUnread] = useState(0)
 
   useFocusEffect(
     useCallback(() => {
       void refresh({ force: true, silent: true })
+      getAttorneyNotificationUnreadCount()
+        .then(setNotificationUnread)
+        .catch(() => undefined)
     }, [refresh])
   )
 
@@ -236,8 +241,6 @@ function AttorneyHomeDashboardScreen() {
       onPress: () => router.push('/(app)/(tabs)/inbox'),
     }
   })()
-
-  const alertsCount = (automationFeed?.length || 0) + (needsActionToday?.length || 0)
 
   // Two colour-coded domains, mirroring the attorney web workspace sidebar.
   const leadgenNav: HubEntry[] = [
@@ -342,9 +345,9 @@ function AttorneyHomeDashboardScreen() {
     },
     {
       icon: 'notifications-outline',
-      label: 'Alerts',
-      description: 'Automation & reminders',
-      badge: alertsCount,
+      label: 'Notifications',
+      description: 'Matches, deadlines, documents & messages',
+      badge: notificationUnread,
       onPress: () => router.push('/(app)/notifications'),
     },
     {

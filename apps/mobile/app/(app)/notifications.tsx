@@ -1,165 +1,294 @@
 import { useCallback, useMemo, useState } from 'react'
-import { View, Text, FlatList, TouchableOpacity, StyleSheet, RefreshControl } from 'react-native'
+import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import { router, useFocusEffect } from 'expo-router'
 import { Ionicons } from '@expo/vector-icons'
+import {
+  getAttorneyNotifications,
+  markAllAttorneyNotificationsRead,
+  markAttorneyNotificationRead,
+  type AttorneyNotification,
+} from '../../src/lib/api'
+import { groupNotificationsByCase, mobileTargetForNotification, caseTarget } from '../../src/lib/webRoutes'
+import { openMobileTarget } from '../../src/lib/attorneyQueueNav'
 import { useAttorneyDashboardData } from '../../src/contexts/AttorneyDashboardContext'
-import { InlineErrorBanner } from '../../src/components/InlineErrorBanner'
 import { ScreenState } from '../../src/components/ScreenState'
-import { colors, radii, space, shadows } from '../../src/theme/tokens'
+import { colors, radii, shadows, space } from '../../src/theme/tokens'
 
-type FeedRow = {
-  id: string
-  title: string
-  detail: string
-  icon: keyof typeof Ionicons.glyphMap
-  accent: string
-  route?: string
+const INITIAL_LIMIT = 30
+const MAX_LIMIT = 100
+
+function iconFor(type: string): { icon: keyof typeof Ionicons.glyphMap; color: string } {
+  switch (type) {
+    case 'attorney.case_routed':
+      return { icon: 'sparkles-outline', color: colors.primary }
+    case 'attorney.case_expiring':
+      return { icon: 'time-outline', color: colors.warning }
+    case 'attorney.case_expired':
+      return { icon: 'timer-outline', color: colors.danger }
+    case 'attorney.doc_uploaded':
+      return { icon: 'document-text-outline', color: '#2563eb' }
+    case 'attorney.new_message':
+    case 'attorney.plaintiff_replied':
+      return { icon: 'chatbubble-outline', color: colors.primary }
+    case 'attorney.consult_scheduled':
+      return { icon: 'calendar-outline', color: colors.success }
+    default:
+      return { icon: 'notifications-outline', color: colors.textSecondary }
+  }
+}
+
+function relativeTime(iso: string): string {
+  const then = new Date(iso).getTime()
+  if (Number.isNaN(then)) return ''
+  const mins = Math.round((Date.now() - then) / 60000)
+  if (mins < 1) return 'just now'
+  if (mins < 60) return `${mins}m ago`
+  const hours = Math.round(mins / 60)
+  if (hours < 24) return `${hours}h ago`
+  const days = Math.round(hours / 24)
+  if (days < 7) return `${days}d ago`
+  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
 export default function NotificationsScreen() {
+  const { refresh: refreshDashboard } = useAttorneyDashboardData()
+  const [items, setItems] = useState<AttorneyNotification[]>([])
+  const [unreadCount, setUnreadCount] = useState(0)
+  const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
-  const { data, loading, error, refresh } = useAttorneyDashboardData()
+  const [failed, setFailed] = useState(false)
+  const [limit, setLimit] = useState(INITIAL_LIMIT)
+  const [filter, setFilter] = useState<'all' | 'unread'>('all')
+
+  const load = useCallback(async (lim: number) => {
+    try {
+      const res = await getAttorneyNotifications(lim)
+      setItems(res.notifications)
+      setUnreadCount(res.unreadCount)
+      setFailed(false)
+    } catch {
+      setFailed(true)
+    } finally {
+      setLoading(false)
+    }
+  }, [])
 
   useFocusEffect(
     useCallback(() => {
-      void refresh({ force: true, silent: true })
-    }, [refresh])
+      void load(limit)
+    }, [load, limit])
   )
 
-  const rows = useMemo<FeedRow[]>(() => {
-    const feed: FeedRow[] = []
-    const unread = Number(data?.messagingSummary?.unreadCount || 0)
-    if (unread > 0) {
-      feed.push({
-        id: 'unread-messages',
-        title: `${unread} unread message${unread === 1 ? '' : 's'}`,
-        detail: 'Plaintiff conversations waiting in your inbox.',
-        icon: 'chatbubbles-outline',
-        accent: colors.primary,
-        route: '/(app)/(tabs)/messages',
-      })
+  const openItem = (n: AttorneyNotification) => {
+    if (!n.read) {
+      setItems((prev) => prev.map((it) => (it.id === n.id ? { ...it, read: true } : it)))
+      setUnreadCount((c) => Math.max(0, c - 1))
+      markAttorneyNotificationRead(n.id).catch(() => undefined)
     }
-
-    for (const item of Array.isArray(data?.needsActionToday) ? data.needsActionToday : []) {
-      feed.push({
-        id: `action-${item.id}`,
-        title: item.title || 'Action required',
-        detail: item.detail || 'Open this case to review the next step.',
-        icon: 'flash-outline',
-        accent: item.severity === 'high' ? colors.danger : colors.warning,
-        route: item.leadId ? `/(app)/lead/${item.leadId}` : '/(app)/(tabs)/inbox',
-      })
-    }
-
-    for (const item of Array.isArray(data?.automationFeed) ? data.automationFeed : []) {
-      feed.push({
-        id: `automation-${item.id}`,
-        title: item.title || 'Automation update',
-        detail: item.detail || 'A workflow automation just changed state.',
-        icon: 'notifications-outline',
-        accent: item.severity === 'high' ? colors.danger : item.severity === 'medium' ? colors.warning : colors.primary,
-        route: item.leadId ? `/(app)/lead/${item.leadId}` : '/(app)/tasks',
-      })
-    }
-
-    for (const meeting of Array.isArray(data?.upcomingConsults) ? data.upcomingConsults.slice(0, 5) : []) {
-      feed.push({
-        id: `meeting-${meeting.id}`,
-        title: meeting.plaintiffName ? `Upcoming consult with ${meeting.plaintiffName}` : 'Upcoming consult',
-        detail: meeting.scheduledAt
-          ? new Date(meeting.scheduledAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-          : 'Check your schedule for the latest meeting time.',
-        icon: 'calendar-outline',
-        accent: colors.success,
-        route: meeting.leadId ? `/(app)/lead/${meeting.leadId}` : '/(app)/(tabs)/calendar',
-      })
-    }
-
-    return feed
-  }, [data])
-
-  if (loading && !data) {
-    return <ScreenState title="Loading alerts" message="Checking messages, meetings, and workflow activity." loading />
+    const target = mobileTargetForNotification(n)
+    if (target) openMobileTarget(target)
   }
 
+  const markAll = async () => {
+    setItems((prev) => prev.map((it) => ({ ...it, read: true })))
+    setUnreadCount(0)
+    try {
+      await markAllAttorneyNotificationsRead()
+      void refreshDashboard({ silent: true })
+    } catch {
+      /* next load reconciles */
+    }
+  }
+
+  const visible = useMemo(() => (filter === 'unread' ? items.filter((n) => !n.read) : items), [items, filter])
+  const groups = useMemo(() => groupNotificationsByCase(visible), [visible])
+  const canLoadMore = items.length >= limit && limit < MAX_LIMIT
+
+  if (loading && items.length === 0) {
+    return <ScreenState title="Loading notifications" message="New matches, deadlines, documents and messages." loading />
+  }
+
+  const chip = (key: 'all' | 'unread', label: string, count?: number) => (
+    <TouchableOpacity
+      onPress={() => setFilter(key)}
+      style={[styles.chip, filter === key && styles.chipOn]}
+      accessibilityRole="button"
+      accessibilityState={{ selected: filter === key }}
+    >
+      <Text style={[styles.chipText, filter === key && styles.chipTextOn]}>{label}</Text>
+      {count ? <Text style={[styles.chipCount, filter === key && styles.chipCountOn]}>{count}</Text> : null}
+    </TouchableOpacity>
+  )
+
   return (
-    <View style={styles.screen}>
-      {error ? (
-        <View style={styles.bannerWrap}>
-          <InlineErrorBanner message={error} onAction={() => { void refresh({ force: true }) }} />
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={styles.content}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={() => {
+            setRefreshing(true)
+            void load(limit).finally(() => setRefreshing(false))
+          }}
+        />
+      }
+    >
+      <Text style={styles.intro}>New matches, deadlines, documents, messages, and case activity — all in one place.</Text>
+      <View style={styles.toolbar}>
+        <View style={styles.chips}>
+          {chip('all', 'All')}
+          {chip('unread', 'Unread', unreadCount)}
         </View>
-      ) : null}
-      <FlatList
-        data={rows}
-        keyExtractor={(item) => item.id}
-        contentContainerStyle={rows.length === 0 ? styles.emptyContainer : styles.list}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => {
-              setRefreshing(true)
-              void refresh({ force: true }).finally(() => setRefreshing(false))
-            }}
-          />
-        }
-        renderItem={({ item }) => (
-          <TouchableOpacity
-            style={styles.card}
-            activeOpacity={0.88}
-            onPress={() => {
-              if (item.route) router.push(item.route as never)
-            }}
-          >
-            <View style={[styles.iconWrap, { backgroundColor: `${item.accent}18` }]}>
-              <Ionicons name={item.icon} size={20} color={item.accent} />
-            </View>
-            <View style={styles.cardBody}>
-              <Text style={styles.title}>{item.title}</Text>
-              <Text style={styles.detail}>{item.detail}</Text>
-            </View>
-            {item.route ? <Ionicons name="chevron-forward" size={18} color={colors.primary} /> : null}
+        {unreadCount > 0 ? (
+          <TouchableOpacity onPress={() => void markAll()} style={styles.markAll} accessibilityRole="button">
+            <Ionicons name="checkmark-done-outline" size={16} color={colors.textSecondary} />
+            <Text style={styles.markAllText}>Mark all read</Text>
           </TouchableOpacity>
-        )}
-        ListEmptyComponent={
-          <View style={styles.empty}>
-            <Ionicons name="notifications-off-outline" size={48} color={colors.muted} />
-            <Text style={styles.emptyTitle}>No alerts right now</Text>
-            <Text style={styles.emptySub}>Unread messages, workflow nudges, and upcoming consults will appear here.</Text>
+        ) : null}
+      </View>
+
+      {failed && items.length === 0 ? (
+        <Text style={styles.empty}>Couldn't load notifications. Pull down to try again.</Text>
+      ) : visible.length === 0 ? (
+        <Text style={styles.empty}>
+          {filter === 'unread'
+            ? "You're all caught up. No unread notifications."
+            : 'No notifications yet. New matches, deadlines, and case activity will show up here.'}
+        </Text>
+      ) : (
+        groups.map((group) => (
+          <View key={group.key} style={styles.group}>
+            <View style={styles.groupHead}>
+              {group.label ? (
+                <TouchableOpacity
+                  style={styles.groupTitleWrap}
+                  onPress={() => openMobileTarget(caseTarget(group.key))}
+                  accessibilityRole="link"
+                >
+                  <Text style={[styles.groupTitle, styles.groupLink]} numberOfLines={1}>
+                    {group.label}
+                  </Text>
+                  {group.caseId ? <Text style={styles.caseId}>{group.caseId}</Text> : null}
+                </TouchableOpacity>
+              ) : (
+                <Text style={styles.groupTitle}>General</Text>
+              )}
+              {group.unread > 0 ? <Text style={styles.newPill}>{group.unread} new</Text> : null}
+            </View>
+            <View style={styles.card}>
+              {group.items.map((n, i) => {
+                const meta = iconFor(n.type)
+                return (
+                  <TouchableOpacity
+                    key={n.id}
+                    onPress={() => openItem(n)}
+                    style={[styles.row, i > 0 && styles.rowDivider, !n.read && styles.rowUnread]}
+                    accessibilityRole="button"
+                  >
+                    <View style={[styles.iconWrap, { backgroundColor: `${meta.color}18` }]}>
+                      <Ionicons name={meta.icon} size={18} color={meta.color} />
+                    </View>
+                    <View style={styles.rowBody}>
+                      <View style={styles.rowTop}>
+                        <Text style={styles.title} numberOfLines={2}>
+                          {n.title}
+                        </Text>
+                        <Text style={styles.time}>{relativeTime(n.createdAt)}</Text>
+                      </View>
+                      {n.body ? <Text style={styles.body}>{n.body}</Text> : null}
+                    </View>
+                    {!n.read ? <View style={styles.dot} /> : null}
+                  </TouchableOpacity>
+                )
+              })}
+            </View>
           </View>
-        }
-      />
-    </View>
+        ))
+      )}
+
+      {canLoadMore ? (
+        <TouchableOpacity
+          style={styles.loadMore}
+          onPress={() => setLimit((l) => Math.min(MAX_LIMIT, l + INITIAL_LIMIT))}
+          disabled={loading}
+          accessibilityRole="button"
+        >
+          {loading ? <ActivityIndicator size="small" color={colors.primary} /> : <Text style={styles.loadMoreText}>Load more</Text>}
+        </TouchableOpacity>
+      ) : null}
+    </ScrollView>
   )
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.surface },
-  bannerWrap: { paddingHorizontal: space.lg, paddingTop: space.md },
-  list: { paddingHorizontal: space.lg, paddingVertical: space.lg, paddingBottom: space.xxl },
-  emptyContainer: { flexGrow: 1, paddingHorizontal: space.lg, paddingVertical: space.lg, paddingBottom: space.xxl },
+  content: { padding: space.lg, paddingBottom: space.xxl },
+  intro: { fontSize: 13, color: colors.textSecondary, lineHeight: 18 },
+  toolbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: space.md },
+  chips: { flexDirection: 'row', gap: space.sm },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: space.md,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  chipOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+  chipText: { fontSize: 13, fontWeight: '700', color: colors.textSecondary },
+  chipTextOn: { color: '#fff' },
+  chipCount: { fontSize: 11, fontWeight: '700', color: colors.textSecondary },
+  chipCountOn: { color: '#fff' },
+  markAll: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  markAllText: { fontSize: 13, fontWeight: '600', color: colors.textSecondary },
+  empty: { fontSize: 14, color: colors.textSecondary, textAlign: 'center', marginTop: space.xxl, lineHeight: 20 },
+  group: { marginTop: space.lg },
+  groupHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: space.sm },
+  groupTitleWrap: { flexDirection: 'row', alignItems: 'center', gap: space.sm, flexShrink: 1 },
+  groupTitle: { fontSize: 14, fontWeight: '700', color: colors.text, flexShrink: 1 },
+  groupLink: { color: colors.primaryDark },
+  caseId: { fontSize: 11, color: colors.muted },
+  newPill: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.danger,
+    backgroundColor: colors.dangerMuted,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
   card: {
     backgroundColor: colors.card,
     borderRadius: radii.lg,
-    padding: space.lg,
-    marginBottom: space.md,
     borderWidth: 1,
     borderColor: colors.border,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.md,
+    overflow: 'hidden',
     ...shadows.soft,
   },
-  iconWrap: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
+  row: { flexDirection: 'row', alignItems: 'flex-start', gap: space.md, padding: space.md },
+  rowDivider: { borderTopWidth: 1, borderTopColor: colors.border },
+  rowUnread: { backgroundColor: '#f0f9ff' },
+  iconWrap: { width: 36, height: 36, borderRadius: radii.md, alignItems: 'center', justifyContent: 'center' },
+  rowBody: { flex: 1 },
+  rowTop: { flexDirection: 'row', justifyContent: 'space-between', gap: space.sm },
+  title: { flex: 1, fontSize: 14, fontWeight: '700', color: colors.text },
+  time: { fontSize: 11, color: colors.muted },
+  body: { fontSize: 13, color: colors.textSecondary, marginTop: 2, lineHeight: 18 },
+  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.danger, marginTop: 6 },
+  loadMore: {
+    alignSelf: 'center',
+    marginTop: space.lg,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.card,
   },
-  cardBody: { flex: 1 },
-  title: { fontSize: 15, fontWeight: '700', color: colors.text },
-  detail: { fontSize: 13, color: colors.textSecondary, marginTop: 4, lineHeight: 19 },
-  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 56 },
-  emptyTitle: { fontSize: 18, fontWeight: '700', color: colors.text, marginTop: space.md },
-  emptySub: { fontSize: 14, color: colors.textSecondary, marginTop: 8, textAlign: 'center', lineHeight: 21 },
+  loadMoreText: { fontSize: 13, fontWeight: '700', color: colors.textSecondary },
 })

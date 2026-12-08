@@ -2472,6 +2472,62 @@ export async function rejectReconciliationProposal(id: string): Promise<void> {
   await api.post(`/v1/cases/proposals/${id}/reject`, {})
 }
 
+// --- Global search (web features/shared/GlobalSearch.tsx) --------------------
+
+export type GlobalSearchHit = { id: string; leadId: string; title: string; subtitle: string; href: string }
+
+export type GlobalSearchResult = {
+  query: string
+  cases: GlobalSearchHit[]
+  contacts: GlobalSearchHit[]
+  documents: GlobalSearchHit[]
+  totals?: { cases: number; contacts: number; documents: number }
+}
+
+export async function globalSearch(query: string, signal?: AbortSignal): Promise<GlobalSearchResult> {
+  const { data } = await api.get('/v1/attorney-dashboard/search', { params: { q: query }, signal })
+  return data
+}
+
+// --- Attorney notifications feed (web /attorney-dashboard/notifications) ------
+
+export type AttorneyNotification = {
+  id: string
+  type: string
+  title: string
+  body: string
+  link: string | null
+  leadId: string | null
+  caseKey?: string | null
+  caseLabel?: string | null
+  caseId?: string | null
+  read: boolean
+  createdAt: string
+}
+
+export async function getAttorneyNotifications(
+  limit = 30
+): Promise<{ notifications: AttorneyNotification[]; unreadCount: number }> {
+  const { data } = await api.get(`/v1/attorney-dashboard/notifications?limit=${limit}`)
+  return {
+    notifications: Array.isArray(data?.notifications) ? data.notifications : [],
+    unreadCount: Number(data?.unreadCount ?? 0),
+  }
+}
+
+export async function getAttorneyNotificationUnreadCount(): Promise<number> {
+  const { data } = await api.get('/v1/attorney-dashboard/notifications/unread-count')
+  return Number(data?.count ?? 0)
+}
+
+export async function markAttorneyNotificationRead(id: string): Promise<void> {
+  await api.post(`/v1/attorney-dashboard/notifications/${id}/read`, {})
+}
+
+export async function markAllAttorneyNotificationsRead(): Promise<void> {
+  await api.post('/v1/attorney-dashboard/notifications/read-all', {})
+}
+
 export type TourStatus = 'started' | 'completed' | 'dismissed'
 export type TourProgressRow = { tourId: string; status: TourStatus; lastStep: number; updatedAt?: string }
 

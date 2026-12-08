@@ -486,6 +486,16 @@ export default function LeadDetailScreen() {
     }
   }
 
+  // Web conversation links (/attorney-dashboard/draft-message/:leadId) open the case's client chat.
+  const messageDeepLinkHandledRef = useRef(false)
+  useEffect(() => {
+    if (action === 'message' && lead && !messageDeepLinkHandledRef.current) {
+      messageDeepLinkHandledRef.current = true
+      void openInAppChat()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [action, lead])
+
   function showSuccess(text: string) {
     setDecisionNotice({ tone: 'success', text })
   }
