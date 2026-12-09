@@ -29,17 +29,16 @@ const PROVIDERS: Partial<Record<ESignProviderId, ESignatureProvider>> = {
   clearcaseiq_sign: clearcaseiqSignProvider,
 }
 
-/** Prefer third-party providers for automatic fallback; CCIQ Sign is opt-in. */
-const FALLBACK_ORDER: ESignProviderId[] = ['dropbox_sign', 'documenso', 'clearcaseiq_sign']
+/** Prefer ClearCaseIQ Sign when configured; third-party providers remain fallbacks. */
+const FALLBACK_ORDER: ESignProviderId[] = ['clearcaseiq_sign', 'dropbox_sign', 'documenso']
 
 /**
  * Resolve a provider by id.
  *
  * An explicit id (e.g. the provider recorded on an existing envelope) is always
  * honoured — a envelope created on Dropbox Sign can only be voided there. When
- * the caller has no preference we take ESIGN_PROVIDER, but fall back to any
- * provider that actually has credentials, so a server configured for Documenso
- * alone doesn't fail against the `dropbox_sign` default (CP-436).
+ * the caller has no preference we take ESIGN_PROVIDER (default clearcaseiq_sign),
+ * then any provider that actually has credentials (CP-436).
  */
 export function getESignatureProvider(id?: string): ESignatureProvider {
   if (id) {
@@ -48,7 +47,7 @@ export function getESignatureProvider(id?: string): ESignatureProvider {
     return explicit
   }
 
-  const preferredId = (process.env.ESIGN_PROVIDER || 'dropbox_sign') as ESignProviderId
+  const preferredId = (process.env.ESIGN_PROVIDER || 'clearcaseiq_sign') as ESignProviderId
   const preferred = PROVIDERS[preferredId]
   if (preferred?.meta().configured) return preferred
 
@@ -65,7 +64,20 @@ export function isESignatureConfigured(): boolean {
 
 /** Metadata for every known provider (drives a settings/connect UI). */
 export function listESignatureProviders(): ESignProviderMeta[] {
-  return [dropboxSignProvider.meta(), documensoProvider.meta(), clearcaseiqSignProvider.meta()]
+  return [clearcaseiqSignProvider.meta(), dropboxSignProvider.meta(), documensoProvider.meta()]
+}
+
+/** Put ClearCaseIQ Sign first when it is available for the requested document class. */
+export function preferClearCaseIqSignProviders(
+  providers: ESignProviderMeta[],
+  opts?: { requireHipaaCapable?: boolean },
+): ESignProviderMeta[] {
+  const filtered = providers.filter(
+    (p) => p.configured && (!opts?.requireHipaaCapable || p.hipaaCapable),
+  )
+  const cciq = filtered.find((p) => p.id === 'clearcaseiq_sign')
+  if (!cciq) return filtered
+  return [cciq, ...filtered.filter((p) => p.id !== 'clearcaseiq_sign')]
 }
 
 /**
@@ -85,6 +97,15 @@ export async function listESignatureProvidersForFirm(
       return enrichClearCaseIqSignMetaForFirm(meta, lawFirmId)
     }),
   )
+}
+
+/** Default provider id for a firm (ClearCaseIQ Sign when enabled, else first capable). */
+export async function resolvePreferredProviderIdForFirm(
+  lawFirmId: string | null | undefined,
+  opts?: { requireHipaaCapable?: boolean },
+): Promise<string | null> {
+  const providers = await listESignatureProvidersForFirm(lawFirmId)
+  return preferClearCaseIqSignProviders(providers, opts)[0]?.id || null
 }
 
 /** Apply firm retainers/HIPAA toggles onto ClearCaseIQ Sign provider meta. */

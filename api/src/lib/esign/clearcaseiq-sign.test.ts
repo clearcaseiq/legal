@@ -13,6 +13,7 @@ import {
   getESignatureProvider,
   listESignatureProviders,
   listESignatureProvidersForFirm,
+  preferClearCaseIqSignProviders,
 } from './index'
 import {
   isClearCaseIqSignHipaaCapableEnv,
@@ -40,9 +41,10 @@ describe('clearcaseiq_sign provider', () => {
     else process.env.CLEARCASEIQ_SIGN_HIPAA_CAPABLE = prevHipaa
   })
 
-  it('is listed in the provider registry', () => {
+  it('is listed first in the provider registry', () => {
     const ids = listESignatureProviders().map((p) => p.id)
-    expect(ids).toContain('clearcaseiq_sign')
+    expect(ids[0]).toBe('clearcaseiq_sign')
+    expect(ids).toContain('dropbox_sign')
   })
 
   it('is not HIPAA-capable until HIPAA env opt-in', () => {
@@ -72,6 +74,14 @@ describe('clearcaseiq_sign provider', () => {
     vi.mocked(isClearCaseIqSignHipaaEnabled).mockResolvedValue(false)
     const forFirm = await listESignatureProvidersForFirm('firm-1')
     expect(forFirm.find((p) => p.id === 'clearcaseiq_sign')?.configured).toBe(false)
+  })
+
+  it('preferClearCaseIqSignProviders puts ClearCaseIQ Sign first when available', () => {
+    const ordered = preferClearCaseIqSignProviders([
+      { id: 'dropbox_sign', label: 'Dropbox', configured: true, hipaaCapable: true },
+      { id: 'clearcaseiq_sign', label: 'CCIQ', configured: true, hipaaCapable: true },
+    ])
+    expect(ordered.map((p) => p.id)).toEqual(['clearcaseiq_sign', 'dropbox_sign'])
   })
 
   it('rejects HIPAA document types when HIPAA env is off', () => {

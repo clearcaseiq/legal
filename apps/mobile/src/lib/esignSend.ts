@@ -34,7 +34,11 @@ type ProviderLike = { id: string; configured: boolean; hipaaCapable: boolean }
 export function availableProviders<T extends ProviderLike>(providers: T[], docType: SendDocType): T[] {
   const needsHipaaCapable =
     docType === 'hipaa_authorization' || docType === 'police_report_authorization'
-  return providers.filter((p) => p.configured && (!needsHipaaCapable || p.hipaaCapable))
+  const filtered = providers.filter((p) => p.configured && (!needsHipaaCapable || p.hipaaCapable))
+  // Prefer ClearCaseIQ Sign for retainers and HIPAA when available.
+  const cciq = filtered.find((p) => p.id === 'clearcaseiq_sign')
+  if (!cciq) return filtered
+  return [cciq, ...filtered.filter((p) => p.id !== 'clearcaseiq_sign')]
 }
 
 type TemplateLike = { id: string; name: string; suggestedDocumentType: string }
