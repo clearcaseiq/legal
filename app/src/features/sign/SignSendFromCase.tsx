@@ -88,7 +88,9 @@ export function SignSendFromCase({
     return (
       <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-600">
         No published ClearCaseIQ Sign templates
-        {documentTypes?.length ? ` for ${documentTypes.join(', ')}` : ''}. Publish one under Firm Templates.
+        {documentTypes?.length ? ` for ${documentTypes.join(', ')}` : ''}. Publish one under Firm Templates,
+        or use the platform send options below (retainer / HIPAA / police) when ClearCaseIQ Sign is enabled for
+        this firm.
       </div>
     )
   }

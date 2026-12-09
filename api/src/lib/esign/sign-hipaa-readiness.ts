@@ -142,7 +142,8 @@ export async function getClearCaseIqSignHipaaReadiness(opts?: {
     id: 'dropbox_fallback',
     label: 'Dropbox / Documenso remain available when HIPAA flag/env off',
     status: 'pass',
-    detail: 'clearcaseiq_sign.meta().hipaaCapable is false unless env + toggles allow; other providers keep HIPAA traffic.',
+    detail:
+      'clearcaseiq_sign.meta().hipaaCapable is env-only; listESignatureProvidersForFirm requires firm HIPAA toggles. Other providers keep HIPAA traffic when CCIQ HIPAA is off.',
   })
 
   checks.push({

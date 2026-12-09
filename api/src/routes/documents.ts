@@ -37,7 +37,7 @@ import {
 import { renderHipaaAuthorizationPdf } from '../lib/esign/hipaa-authorization'
 import { renderPoliceReportAuthorizationPdf } from '../lib/esign/police-report-authorization'
 import { renderRetainerAgreementPdf } from '../lib/esign/retainer-agreement'
-import { listESignatureProviders } from '../lib/esign'
+import { listESignatureProvidersForFirm } from '../lib/esign'
 import { respondESignError } from '../lib/esign/http'
 import {
   checkConfirmRetainerSigned,
@@ -231,10 +231,22 @@ async function resolveLeadForAttorney(
   return { error: 403 as const }
 }
 
-// Lets the UI render a provider picker of only the tools configured on this
-// server, so the attorney/firm chooses which e-signature tool to use.
-router.get('/providers', authMiddleware, async (_req: AuthRequest, res) => {
-  res.json({ providers: listESignatureProviders() })
+// Lets the UI render a provider picker of only the tools configured for this
+// attorney's firm (ClearCaseIQ Sign toggles are firm-scoped).
+router.get('/providers', authMiddleware, async (req: AuthRequest, res) => {
+  let lawFirmId: string | null = null
+  if (req.user?.email) {
+    const own = await prisma.attorney.findFirst({
+      where: { email: req.user.email },
+      select: { lawFirmId: true },
+    })
+    lawFirmId = own?.lawFirmId || null
+    if (!lawFirmId) {
+      const access = await resolveMemberAccess(prisma as any, req.user as any).catch(() => null)
+      lawFirmId = access?.lawFirmId || null
+    }
+  }
+  res.json({ providers: await listESignatureProvidersForFirm(lawFirmId) })
 })
 
 /** Active firm templates the attorney can pull into Signatures for this case. */

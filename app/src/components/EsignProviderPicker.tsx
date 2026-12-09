@@ -36,8 +36,8 @@ export function EsignProviderPicker({
     return (
       <div className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3">
         {requiresHipaaCapable
-          ? 'No HIPAA-capable e-signature tool is configured. A provider with a signed BAA (or a self-hosted deployment) is required for HIPAA and police-report authorizations.'
-          : 'No e-signature tool is configured on the server yet.'}
+          ? 'No HIPAA-capable e-signature tool is enabled for this firm. Enable ClearCaseIQ Sign HIPAA (Admin → Feature toggles), or connect Dropbox Sign / Documenso under Firm Settings → Integrations.'
+          : 'No e-signature tool is configured for this firm yet. Enable ClearCaseIQ Sign or connect Dropbox Sign / Documenso under Firm Settings → Integrations.'}
       </div>
     )
   }
