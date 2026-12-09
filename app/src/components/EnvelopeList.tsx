@@ -21,16 +21,21 @@ import {
   X,
 } from 'lucide-react'
 import {
+  confirmEnvelopeEngagement,
   correctSignerEmail,
   deleteEnvelope,
+  downloadEnvelopeCertificate,
   downloadSignedEnvelope,
   listEnvelopes,
+  listEnvelopeSignEvents,
   refreshEnvelopes,
   remindEnvelope,
   resendCountersignEmail,
+  retryEnvelopeFinalization,
   textEnvelope,
   voidEnvelope,
   type DocumentEnvelope,
+  type DocumentEnvelopeSignEvent,
   type EnvelopeStatus,
 } from '../lib/api-esign'
 
@@ -318,16 +323,42 @@ function envelopeTrail(env: DocumentEnvelope) {
   if (env.status === 'declined') return <StepTrail steps={['Sent', 'Declined']} current={1} tone="rose" />
   if (env.status === 'voided') return <StepTrail steps={['Sent', 'Voided']} current={1} tone="slate" />
   if (env.status === 'expired') return <StepTrail steps={['Sent', 'Expired']} current={1} tone="amber" />
+  if (env.status === 'failed') return <StepTrail steps={['Sent', 'Seal failed']} current={1} tone="rose" />
+  if (env.status === 'sealing') return <StepTrail steps={['Sent', 'Sealing']} current={1} tone="amber" />
   if (env.status === 'signed') return <StepTrail steps={SIGN_STEPS} current={2} tone="emerald" />
   if (env.clientSignedAt) return <StepTrail steps={['Sent', 'Client signed', 'Countersigned']} current={1} tone="amber" />
   return <StepTrail steps={SIGN_STEPS} current={env.viewedAt || env.status === 'viewed' ? 1 : 0} tone={env.viewedAt ? 'brand' : 'amber'} />
 }
 
+function docTypeBadgeLabel(documentType: string | null | undefined) {
+  if (documentType === 'hipaa_authorization') return 'HIPAA'
+  if (documentType === 'police_report_authorization') return 'Police auth'
+  if (documentType === 'retainer' || documentType === 'fee_agreement') return 'Retainer'
+  return null
+}
+
 function envelopeSubtitle(env: DocumentEnvelope): ReactNode {
-  const parts = ['Signature', providerLabel(env.provider)].filter(Boolean)
-  if (env.status === 'signed') return `${parts.join(' · ')} · signed ${fmtShortDate(env.signedAt || env.updatedAt)}`
-  if (env.status === 'declined') return `${parts.join(' · ')} · declined ${fmtShortDate(env.declinedAt || env.updatedAt)}`
+  const typeLabel = docTypeBadgeLabel(env.documentType)
+  const parts = [typeLabel || 'Signature', providerLabel(env.provider)].filter(Boolean)
+  if (env.status === 'signed') {
+    const retainer = env.retainerAgreement
+    const engagement =
+      retainer?.engagementConfirmedAt
+        ? ' · engagement confirmed'
+        : retainer
+          ? ' · confirm engagement to retain'
+          : ''
+    return `${parts.join(' · ')} · signed ${fmtShortDate(env.signedAt || env.updatedAt)}${engagement}`
+  }
+  if (env.status === 'declined') {
+    const reason = env.declineReason?.trim()
+    return `${parts.join(' · ')} · declined ${fmtShortDate(env.declinedAt || env.updatedAt)}${
+      reason ? ` · “${reason.length > 80 ? `${reason.slice(0, 77)}…` : reason}”` : ''
+    }`
+  }
   if (env.status === 'voided') return `${parts.join(' · ')} · voided ${fmtShortDate(env.updatedAt)}`
+  if (env.status === 'failed') return `${parts.join(' · ')} · seal failed`
+  if (env.status === 'sealing') return `${parts.join(' · ')} · sealing signed PDF…`
   if (env.clientSignedAt) {
     return (
       <span className="font-medium text-amber-700">
@@ -337,7 +368,8 @@ function envelopeSubtitle(env: DocumentEnvelope): ReactNode {
     )
   }
   const waiting = daysSince(env.sentAt || env.createdAt)
-  const base = `${parts.join(' · ')} · sent ${fmtShortDate(env.sentAt || env.createdAt)}`
+  const expires = env.expiresAt ? ` · expires ${fmtShortDate(env.expiresAt)}` : ''
+  const base = `${parts.join(' · ')} · sent ${fmtShortDate(env.sentAt || env.createdAt)}${expires}`
   if (waiting != null && waiting >= OVERDUE_DAYS) {
     return (
       <>
@@ -355,6 +387,7 @@ export function EnvelopeRow({
   onUpdated,
   onReload,
   onMessage,
+  onSendAgain,
 }: {
   leadId: string
   env: DocumentEnvelope
@@ -362,11 +395,27 @@ export function EnvelopeRow({
   onUpdated: (env: DocumentEnvelope) => void
   onReload: () => void
   onMessage: (tone: 'ok' | 'err', text: string) => void
+  /** Open the send form again for declined / expired requests (same document type). */
+  onSendAgain?: (env: DocumentEnvelope) => void
 }) {
   const [busy, setBusy] = useState(false)
   const [correcting, setCorrecting] = useState(false)
   const [email, setEmail] = useState(env.signerEmail)
+  const [auditOpen, setAuditOpen] = useState(false)
+  const [auditLoading, setAuditLoading] = useState(false)
+  const [auditEvents, setAuditEvents] = useState<DocumentEnvelopeSignEvent[] | null>(null)
   const open = isEnvelopeOpen(env)
+  const canVoid = open || env.status === 'failed' || env.status === 'sealing'
+  const canRetrySeal = env.status === 'failed' && env.provider === 'clearcaseiq_sign'
+  const canSendAgain =
+    canManage && Boolean(onSendAgain) && (env.status === 'declined' || env.status === 'expired')
+  const canAudit = env.provider === 'clearcaseiq_sign'
+  const canConfirmEngagement =
+    env.status === 'signed' &&
+    env.provider === 'clearcaseiq_sign' &&
+    Boolean(env.retainerAgreement) &&
+    !env.retainerAgreement?.engagementConfirmedAt &&
+    (env.documentType === 'retainer' || env.documentType === 'fee_agreement')
   const title = displayTitle(env.title)
 
   const run = async (fn: () => Promise<void>, fallback: string) => {
@@ -398,6 +447,11 @@ export function EnvelopeRow({
     }, 'Could not re-send the countersignature email.')
 
   const download = () => run(() => downloadSignedEnvelope(env.id, `${title}.pdf`), 'Could not download the signed document.')
+  const downloadCoc = () =>
+    run(
+      () => downloadEnvelopeCertificate(env.id, `${title}-coc.pdf`),
+      'Could not download the certificate of completion.',
+    )
 
   const voidIt = () => {
     if (!window.confirm(`Void "${title}"? The signing link will stop working.`)) return
@@ -405,6 +459,45 @@ export function EnvelopeRow({
       onUpdated(await voidEnvelope(leadId, env.id))
       onMessage('ok', `Voided "${title}".`)
     }, 'Could not void this request.')
+  }
+
+  const retrySeal = () =>
+    run(async () => {
+      const result = await retryEnvelopeFinalization(leadId, env.id)
+      onUpdated(result.envelope)
+      if (result.result !== 'succeeded') {
+        onMessage('err', 'Finalization still failing — check audit events or void and re-send.')
+        return
+      }
+      onMessage('ok', `Sealed "${title}".`)
+      onReload()
+    }, 'Could not retry finalization.')
+
+  const confirmEngagement = () =>
+    run(async () => {
+      const result = await confirmEnvelopeEngagement(leadId, env.id)
+      onUpdated(result.envelope)
+      onMessage('ok', result.retained ? `Engagement confirmed — lead retained.` : `Engagement confirmed for "${title}".`)
+      onReload()
+    }, 'Could not confirm engagement.')
+
+  const toggleAudit = async () => {
+    if (auditOpen) {
+      setAuditOpen(false)
+      return
+    }
+    setAuditOpen(true)
+    if (auditEvents) return
+    setAuditLoading(true)
+    try {
+      const data = await listEnvelopeSignEvents(leadId, env.id)
+      setAuditEvents(data.events)
+    } catch (err: any) {
+      onMessage('err', err?.response?.data?.error || 'Could not load audit events.')
+      setAuditEvents([])
+    } finally {
+      setAuditLoading(false)
+    }
   }
 
   const remove = () => {
@@ -445,7 +538,17 @@ export function EnvelopeRow({
   }
   if (canManage && open) {
     menu.push({ label: 'Fix client email', icon: Mail, onSelect: () => setCorrecting(true), disabled: busy })
+  }
+  if (canManage && canVoid) {
     menu.push({ label: 'Void', icon: Ban, onSelect: voidIt, danger: true, disabled: busy })
+  }
+  if (canAudit) {
+    menu.push({
+      label: auditOpen ? 'Hide audit' : 'Audit trail',
+      icon: ExternalLink,
+      onSelect: () => void toggleAudit(),
+      disabled: busy || auditLoading,
+    })
   }
   if (canManage && env.status !== 'signed') {
     menu.push({ label: 'Delete', icon: Trash2, onSelect: remove, danger: true, disabled: busy })
@@ -455,9 +558,24 @@ export function EnvelopeRow({
   if (env.status === 'signed') {
     primary = (
       <>
+        {canConfirmEngagement && canManage ? (
+          <button
+            type="button"
+            onClick={() => void confirmEngagement()}
+            disabled={busy}
+            className={`${rowButtonCls} border-indigo-200 bg-indigo-50 text-indigo-700`}
+          >
+            {busy ? 'Confirming…' : 'Confirm engagement'}
+          </button>
+        ) : null}
         <button type="button" onClick={() => void download()} disabled={busy} className={rowButtonCls}>
           <Download className="h-3.5 w-3.5" /> {busy ? 'Downloading…' : 'Download'}
         </button>
+        {env.provider === 'clearcaseiq_sign' ? (
+          <button type="button" onClick={() => void downloadCoc()} disabled={busy} className={rowButtonCls}>
+            <Download className="h-3.5 w-3.5" /> CoC
+          </button>
+        ) : null}
         <span className="text-slate-300" title="Signed documents are locked. Send a new request to change any terms.">
           <Lock className="h-3.5 w-3.5" />
         </span>
@@ -483,6 +601,23 @@ export function EnvelopeRow({
     )
   } else if (open && canManage && !env.clientSignedAt) {
     primary = <ChannelButton label="Remind" busy={busy} onSend={(channel) => void remind(channel)} />
+  } else if (canRetrySeal && canManage) {
+    primary = (
+      <button type="button" onClick={() => void retrySeal()} disabled={busy} className={`${rowButtonCls} border-rose-200 text-rose-700`}>
+        {busy ? 'Retrying…' : 'Retry seal'}
+      </button>
+    )
+  } else if (canSendAgain) {
+    primary = (
+      <button
+        type="button"
+        onClick={() => onSendAgain?.(env)}
+        disabled={busy}
+        className={`${rowButtonCls} border-indigo-200 bg-indigo-50 text-indigo-700`}
+      >
+        Send again
+      </button>
+    )
   }
 
   return (
@@ -518,6 +653,29 @@ export function EnvelopeRow({
           <button type="button" onClick={() => setCorrecting(false)} className="p-1.5 text-slate-400 hover:text-slate-700" aria-label="Cancel">
             <X className="h-4 w-4" />
           </button>
+        </div>
+      ) : null}
+      {auditOpen ? (
+        <div className="mt-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 pl-12">
+          {auditLoading ? (
+            <p className="text-xs text-slate-500">Loading audit events…</p>
+          ) : !auditEvents || auditEvents.length === 0 ? (
+            <p className="text-xs text-slate-500">No audit events recorded yet.</p>
+          ) : (
+            <ul className="space-y-1.5">
+              {auditEvents.map((ev) => (
+                <li key={ev.id} className="text-xs text-slate-600">
+                  <span className="font-mono text-[11px] text-slate-400">
+                    {new Date(ev.createdAt).toLocaleString()}
+                  </span>{' '}
+                  <span className="font-semibold text-slate-800">{ev.eventType}</span>
+                  {ev.eventHash ? (
+                    <span className="ml-1 font-mono text-[10px] text-slate-400">{ev.eventHash.slice(0, 10)}…</span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       ) : null}
     </RequestRow>

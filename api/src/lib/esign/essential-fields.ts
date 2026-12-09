@@ -13,7 +13,7 @@ import { readClaimantContact } from '../claimant-contact'
 import { listCaseProviders } from '../representation-letters'
 import { fullName } from './firm-template-doc'
 
-export type EssentialDocType = 'retainer' | 'hipaa_authorization'
+export type EssentialDocType = 'retainer' | 'hipaa_authorization' | 'police_report_authorization'
 
 export type EssentialField = {
   key: string
@@ -67,12 +67,28 @@ export const HIPAA_FIELDS: EssentialField[] = [
   { key: 'signature_date', label: 'Signature date', group: 'Signature', aliases: ['date'] },
 ]
 
+export const POLICE_FIELDS: EssentialField[] = [
+  ...FIRM_FIELDS.filter((f) => f.key !== 'firm_email'),
+  { key: 'attorney_name', label: 'Attorney of record', group: 'Attorney', aliases: ['attorney'] },
+  { key: 'client_name', label: 'Client name', group: 'Client', aliases: ['patient_name', 'name'] },
+  { key: 'client_dob', label: 'Date of birth', group: 'Client', aliases: ['patient_dob', 'dob', 'date_of_birth'] },
+  { key: 'agency_name', label: 'Agency (CHP / PD / sheriff)', group: 'Agency', aliases: ['agency', 'police_department'] },
+  { key: 'report_number', label: 'Report number', group: 'Agency', aliases: ['incident_number', 'case_number'] },
+  { key: 'incident_date', label: 'Incident date', group: 'Incident', aliases: ['date_of_loss', 'accident_date'] },
+  { key: 'incident_venue', label: 'Incident location / venue', group: 'Incident', aliases: ['venue', 'location'] },
+  { key: 'purpose', label: 'Purpose', group: 'Authorization', multiline: true },
+  { key: 'expiration', label: 'Expiration', group: 'Authorization', aliases: ['expiration_date'] },
+  { key: 'signature_date', label: 'Signature date', group: 'Signature', aliases: ['date'] },
+]
+
 export function essentialFieldsFor(docType: EssentialDocType): EssentialField[] {
-  return docType === 'hipaa_authorization' ? HIPAA_FIELDS : RETAINER_FIELDS
+  if (docType === 'hipaa_authorization') return HIPAA_FIELDS
+  if (docType === 'police_report_authorization') return POLICE_FIELDS
+  return RETAINER_FIELDS
 }
 
 export function isEssentialDocType(value: unknown): value is EssentialDocType {
-  return value === 'retainer' || value === 'hipaa_authorization'
+  return value === 'retainer' || value === 'hipaa_authorization' || value === 'police_report_authorization'
 }
 
 /** Normalized form of a field / token name, so "Client Name" matches client_name. */
@@ -250,6 +266,24 @@ export async function buildEssentialPrefill(params: {
       costs_terms: 'Case costs are advanced by the firm and reimbursed from the recovery.',
       payment_terms: 'The fee and costs are paid only from any recovery. If there is no recovery, the client owes no fee.',
       agreement_date: today,
+    }
+  }
+
+  if (params.docType === 'police_report_authorization') {
+    return {
+      firm_name: firmName,
+      firm_address: firmAddress,
+      firm_phone: firmPhone,
+      attorney_name: attorney?.name || '',
+      client_name: clientName,
+      client_dob: dob,
+      agency_name: '',
+      report_number: '',
+      incident_date: incidentDate,
+      incident_venue: venue,
+      purpose: `To obtain the police / incident report related to my claim${incidentDate ? ` arising from the incident on ${incidentDate}` : ''}.`,
+      expiration: 'One year from the date signed, or when my claim is resolved, whichever is earlier.',
+      signature_date: today,
     }
   }
 

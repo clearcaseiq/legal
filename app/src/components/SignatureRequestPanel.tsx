@@ -38,6 +38,7 @@ import {
   type EssentialField,
   type EssentialValues,
 } from '../lib/api-esign'
+import { SignSendFromCase } from '../features/sign/SignSendFromCase'
 
 /** Error text from an axios error whose response body may be a Blob (PDF endpoints). */
 async function errorMessage(err: any, fallback: string): Promise<string> {
@@ -74,17 +75,21 @@ function TemplateSourcePicker({
   onChange,
   docLabel,
   labelCls,
+  allowUpload = true,
 }: {
   name: string
   value: RetainerSource
   onChange: (next: RetainerSource) => void
   docLabel: string
   labelCls: string
+  allowUpload?: boolean
 }) {
   const options: { id: RetainerSource; label: string }[] = [
     { id: 'platform', label: 'ClearCaseIQ template' },
     { id: 'firm', label: 'Firm template library' },
-    { id: 'upload', label: `Upload my own ${docLabel} (PDF or Word)` },
+    ...(allowUpload
+      ? [{ id: 'upload' as const, label: `Upload my own ${docLabel} (PDF or Word)` }]
+      : []),
   ]
   return (
     <div>
@@ -314,6 +319,7 @@ export default function SignatureRequestPanel({
   const [documentType, setDocumentType] = useState(initialDocumentType)
   const [retainerSource, setRetainerSource] = useState<RetainerSource>('platform')
   const [hipaaSource, setHipaaSource] = useState<RetainerSource>('platform')
+  const [policeSource, setPoliceSource] = useState<RetainerSource>('platform')
   const [essential, setEssential] = useState<Partial<Record<EssentialDocType, EssentialState>>>({})
   const [essentialLoading, setEssentialLoading] = useState(false)
   const [firmTemplates, setFirmTemplates] = useState<CaseFirmTemplate[]>([])
@@ -357,12 +363,25 @@ export default function SignatureRequestPanel({
   const isPoliceAuth = documentType === 'police_report_authorization'
   const isFee = documentType === 'fee_agreement'
   const isFirmTemplate = documentType === 'firm_template'
-  const essentialType: EssentialDocType | null = isRetainer ? 'retainer' : isHipaa ? 'hipaa_authorization' : null
-  const essentialSource = isRetainer ? retainerSource : isHipaa ? hipaaSource : 'platform'
+  const essentialType: EssentialDocType | null = isRetainer
+    ? 'retainer'
+    : isHipaa
+      ? 'hipaa_authorization'
+      : isPoliceAuth && policeSource === 'firm'
+        ? 'police_report_authorization'
+        : null
+  const essentialSource = isRetainer
+    ? retainerSource
+    : isHipaa
+      ? hipaaSource
+      : isPoliceAuth
+        ? policeSource
+        : 'platform'
   // The firm's own retainer / HIPAA (library or one-off upload) gets the editable fields.
   const customMode = essentialType !== null && essentialSource !== 'platform'
   const isCustomUpload = customMode && essentialSource === 'upload'
-  const usesFirmTemplate = isFirmTemplate || (customMode && essentialSource === 'firm')
+  const usesFirmTemplate =
+    isFirmTemplate || (customMode && essentialSource === 'firm') || (isPoliceAuth && policeSource === 'firm')
   const isUploadDoc = isFee || isCustomUpload
   const essentialState = essentialType ? essential[essentialType] : undefined
   const canPreview = customMode || isHipaa || isPoliceAuth || (isRetainer && retainerSource === 'platform')
@@ -376,8 +395,15 @@ export default function SignatureRequestPanel({
     if (isHipaa && hipaaSource === 'firm') {
       return firmTemplates.filter((t) => t.suggestedDocumentType === 'hipaa_authorization' || /hipaa/i.test(t.name))
     }
+    if (isPoliceAuth && policeSource === 'firm') {
+      return firmTemplates.filter(
+        (t) =>
+          t.suggestedDocumentType === 'police_report_authorization' ||
+          /police|incident.?report|traffic.?collision/i.test(t.name),
+      )
+    }
     return firmTemplates
-  }, [firmTemplates, isRetainer, retainerSource, isHipaa, hipaaSource])
+  }, [firmTemplates, isRetainer, retainerSource, isHipaa, hipaaSource, isPoliceAuth, policeSource])
 
   // Prefill the essential fields from intake the first time a custom source is chosen.
   useEffect(() => {
@@ -450,10 +476,15 @@ export default function SignatureRequestPanel({
     setError(null)
   }, [documentType])
 
-  const available = useMemo(
-    () => providers.filter((p) => p.configured && (!isHipaa || p.hipaaCapable)),
-    [providers, isHipaa]
-  )
+  const needsHipaaCapable = isHipaa || isPoliceAuth
+  const available = useMemo(() => {
+    const filtered = providers.filter((p) => p.configured && (!needsHipaaCapable || p.hipaaCapable))
+    if (!needsHipaaCapable) return filtered
+    // Prefer ClearCaseIQ Sign when dual-run and HIPAA-capable.
+    const cciq = filtered.find((p) => p.id === 'clearcaseiq_sign' && p.hipaaCapable)
+    if (!cciq) return filtered
+    return [cciq, ...filtered.filter((p) => p.id !== 'clearcaseiq_sign')]
+  }, [providers, needsHipaaCapable])
   const load = useCallback(async () => {
     try {
       const [prov, envs, defaults, firmTpl] = await Promise.all([
@@ -627,7 +658,11 @@ export default function SignatureRequestPanel({
           signerEmail: signerEmail.trim(),
           title: selectedFirmTemplate?.name,
           provider: provider ?? undefined,
-          documentType: essentialType ?? (selectedFirmTemplate?.suggestedDocumentType || 'other'),
+          documentType:
+            essentialType ??
+            (isPoliceAuth
+              ? 'police_report_authorization'
+              : selectedFirmTemplate?.suggestedDocumentType || 'other'),
           fieldValues: customMode ? essentialState?.values : undefined,
           countersigner,
         })
@@ -652,7 +687,7 @@ export default function SignatureRequestPanel({
           recordsDateRange: recordsDateRange.trim() || undefined,
           provider: provider ?? undefined,
         })
-      } else if (isPoliceAuth) {
+      } else if (isPoliceAuth && policeSource === 'platform') {
         envelope = await createPoliceReportAuthorization(leadId, {
           signerName: signerName.trim(),
           signerEmail: signerEmail.trim(),
@@ -759,6 +794,15 @@ export default function SignatureRequestPanel({
   return (
     <div>
       <div className="space-y-4">
+        {(documentType === 'retainer' || documentType === 'fee_agreement') && (
+          <SignSendFromCase leadId={leadId} documentTypes={['retainer', 'fee_agreement']} />
+        )}
+        {(documentType === 'hipaa_authorization' || documentType === 'police_report_authorization') && (
+          <SignSendFromCase
+            leadId={leadId}
+            documentTypes={['hipaa_authorization', 'police_report_authorization']}
+          />
+        )}
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
             <label className={labelCls}>Document type</label>
@@ -860,6 +904,25 @@ export default function SignatureRequestPanel({
               report (Vehicle Code § 20012 context). Attach the signed copy when the agency asks for
               client authorization; you may still need the agency’s own form and attorney declaration.
             </p>
+            <TemplateSourcePicker
+              name="police-source"
+              value={policeSource}
+              onChange={setPoliceSource}
+              docLabel="police report authorization"
+              labelCls={labelCls}
+              allowUpload={false}
+            />
+            {policeSource === 'firm' && (
+              <FirmTemplatePicker
+                templates={selectableFirmTemplates}
+                value={firmTemplateId}
+                onChange={setFirmTemplateId}
+                onLibraryChanged={refreshFirmTemplates}
+                labelCls={labelCls}
+                inputCls={inputCls}
+                emptyHint="No police authorization templates in your firm library yet. Upload one in Firm Dashboard → Templates and set its document type to Police / incident report authorization."
+              />
+            )}
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label className={labelCls}>Firm name</label>

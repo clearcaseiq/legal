@@ -168,6 +168,8 @@ export const DOCUMENT_TYPE_OPTIONS = [
   { value: '', label: 'General document' },
   { value: 'retainer', label: 'Retainer agreement' },
   { value: 'hipaa_authorization', label: 'HIPAA authorization' },
+  { value: 'police_report_authorization', label: 'Police report authorization' },
+  { value: 'fee_agreement', label: 'Fee agreement' },
 ]
 
 export const BASE_TEMPLATE_TOKENS =

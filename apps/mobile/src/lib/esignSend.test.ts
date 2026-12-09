@@ -17,13 +17,14 @@ describe('esignSend', () => {
     expect(initialSendDocType(undefined)).toBe('hipaa_authorization')
   })
 
-  it('offers only HIPAA-capable providers for HIPAA authorizations', () => {
+  it('offers only HIPAA-capable providers for HIPAA and police authorizations', () => {
     const providers = [
       { id: 'a', configured: true, hipaaCapable: false },
       { id: 'b', configured: true, hipaaCapable: true },
       { id: 'c', configured: false, hipaaCapable: true },
     ]
     expect(availableProviders(providers, 'hipaa_authorization').map((p) => p.id)).toEqual(['b'])
+    expect(availableProviders(providers, 'police_report_authorization').map((p) => p.id)).toEqual(['b'])
     expect(availableProviders(providers, 'retainer').map((p) => p.id)).toEqual(['a', 'b'])
   })
 
@@ -32,12 +33,15 @@ describe('esignSend', () => {
       { id: '1', name: 'Contingency Agreement', suggestedDocumentType: 'other' },
       { id: '2', name: 'Medical release', suggestedDocumentType: 'hipaa_authorization' },
       { id: '3', name: 'Intake letter', suggestedDocumentType: 'fee_agreement' },
+      { id: '4', name: 'Police report auth', suggestedDocumentType: 'police_report_authorization' },
     ]
     expect(selectableTemplates(templates, 'retainer', 'firm').map((t) => t.id)).toEqual(['1'])
     expect(selectableTemplates(templates, 'hipaa_authorization', 'firm').map((t) => t.id)).toEqual(['2'])
-    expect(selectableTemplates(templates, 'firm_template', 'platform')).toHaveLength(3)
+    expect(selectableTemplates(templates, 'police_report_authorization', 'firm').map((t) => t.id)).toEqual(['4'])
+    expect(selectableTemplates(templates, 'firm_template', 'platform')).toHaveLength(4)
     expect(sendsAsType('firm_template', 'platform', templates[2])).toBe('fee_agreement')
     expect(sendsAsType('retainer', 'firm', templates[0])).toBe('retainer')
+    expect(sendsAsType('police_report_authorization', 'firm', templates[3])).toBe('police_report_authorization')
     expect(needsCountersign(sendsAsType('firm_template', 'platform', templates[2]))).toBe(true)
     expect(needsCountersign('hipaa_authorization')).toBe(false)
   })

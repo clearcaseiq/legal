@@ -1573,6 +1573,11 @@ model LawFirm {
   billingRates    BillingRate[]
   timeEntries     TimeEntry[]
 
+  // ClearCaseIQ Sign (proprietary e-sign) — additive; Dropbox/Documenso keep DocumentEnvelope.
+  signatureTemplates  SignatureTemplate[]
+  signatureEnvelopes  SignatureEnvelope[]
+  retainerAgreements  RetainerAgreement[]
+
   // Personal-injury segmentation
   segmentSignals SegmentSignal[]
   segment        AttorneySegment?
@@ -4035,10 +4040,10 @@ model DocumentEnvelope {
   signerEmail  String
 
   // Provider-agnostic signing state — the value the UI reads.
-  status String @default("draft") // draft, sent, viewed, signed, declined, voided, expired
+  status String @default("draft") // draft, sent, viewed, sealing, signed, declined, voided, expired, failed
 
   // Provider linkage (null until the envelope is created remotely).
-  provider           String  @default("dropbox_sign") // 'dropbox_sign' | 'documenso' | 'internal'
+  provider           String  @default("dropbox_sign") // 'dropbox_sign' | 'documenso' | 'clearcaseiq_sign' | 'internal'
   externalEnvelopeId String? // provider's envelope / signature-request id
   signingUrl         String? // embedded or hosted signing URL for the signer
   auditTrailUrl      String? // provider certificate of completion / audit trail
@@ -5935,6 +5940,444 @@ model DataExportArtifact {
   @@unique([exportRunId, archivePath])
   @@index([exportRunId, kind])
   @@map("data_export_artifacts")
+}
+
+// ---------------------------------------------------------------------------
+// ClearCaseIQ Sign — proprietary e-signature (Workstream A retainers +
+// Workstream B HIPAA / police authorizations when flags + HIPAA_CAPABLE env).
+// Additive tables; DocumentEnvelope remains the Dropbox/Documenso bridge.
+// ---------------------------------------------------------------------------
+
+model SignatureTemplate {
+  id          String  @id @default(cuid())
+  lawFirmId   String
+  lawFirm     LawFirm @relation(fields: [lawFirmId], references: [id], onDelete: Cascade)
+  name        String
+  // e.g. automobile, truck, premises, medical_malpractice, wrongful_death, other
+  category    String  @default("other")
+  description String? @db.Text
+  // retainer | fee_agreement | hipaa_authorization | police_report_authorization | other
+  documentType String?
+  language    String  @default("en")
+  // draft | published | archived
+  status      String  @default("draft")
+  isDefault   Boolean @default(false)
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  versions  SignatureTemplateVersion[]
+  envelopes SignatureEnvelope[]
+
+  @@index([lawFirmId, status])
+  @@index([lawFirmId, category])
+  @@map("signature_templates")
+}
+
+model SignatureTemplateVersion {
+  id         String            @id @default(cuid())
+  templateId String
+  template   SignatureTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  version    Int
+  // Immutable once published. draft | published
+  status     String            @default("draft")
+  publishedAt DateTime?
+  publishedById String?
+  // SHA-256 of the published PDF bytes
+  sha256     String?           @db.VarChar(64)
+  createdAt  DateTime          @default(now())
+
+  documents SignatureTemplateDocument[]
+  fields    SignatureTemplateField[]
+  envelopes SignatureEnvelope[]
+
+  @@unique([templateId, version])
+  @@index([templateId, status])
+  @@map("signature_template_versions")
+}
+
+model SignatureTemplateDocument {
+  id        String                   @id @default(cuid())
+  versionId String
+  version   SignatureTemplateVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  // original | published | quarantine
+  kind      String                   @default("original")
+  fileName  String
+  filePath  String
+  fileMime  String                   @default("application/pdf")
+  fileSize  Int
+  pageCount Int?
+  sha256    String                   @db.VarChar(64)
+  // pending_validation | validated | rejected | quarantined
+  validationStatus String            @default("pending_validation")
+  validationNotes  String?           @db.Text
+  createdAt DateTime                 @default(now())
+
+  @@index([versionId, kind])
+  @@map("signature_template_documents")
+}
+
+model SignatureTemplateField {
+  id        String                   @id @default(cuid())
+  versionId String
+  version   SignatureTemplateVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  fieldKey  String
+  fieldType String
+  page      Int
+  // Normalized page fractions (independent of zoom), same convention as FirmTemplate.
+  x         Float
+  y         Float
+  width     Float
+  height    Float
+  // plaintiff | attorney | additional_client | representative | guardian | additional_attorney | cc
+  recipientRole String               @default("plaintiff")
+  required  Boolean                  @default(true)
+  readOnly  Boolean                  @default(false)
+  label     String?
+  // JSON: validation rules, options for dropdown/radio, default value
+  configJson String?                 @db.Text
+  // Controlled mapping key, e.g. plaintiff.fullName — never arbitrary expressions
+  dataMappingKey String?
+  sortOrder Int                      @default(0)
+
+  @@index([versionId])
+  @@map("signature_template_fields")
+}
+
+model SignatureEnvelope {
+  id          String  @id @default(cuid())
+  lawFirmId   String
+  lawFirm     LawFirm @relation(fields: [lawFirmId], references: [id], onDelete: Cascade)
+  leadId      String?
+  assessmentId String?
+  attorneyId  String?
+  templateId  String?
+  template    SignatureTemplate?        @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  templateVersionId String?
+  templateVersion   SignatureTemplateVersion? @relation(fields: [templateVersionId], references: [id], onDelete: SetNull)
+  // Always clearcaseiq_sign for rows in this table; DocumentEnvelope.provider mirrors it.
+  provider    String  @default("clearcaseiq_sign")
+  // Bridge to legacy Documents & E-sign UI
+  documentEnvelopeId String? @unique
+  title       String
+  // DRAFT | SENT | IN_PROGRESS | FINALIZING | COMPLETED | DECLINED | EXPIRED | VOIDED | FINALIZATION_FAILED
+  status      String  @default("DRAFT")
+  signingOrder String @default("sequential") // sequential | parallel
+  expiresAt   DateTime?
+  reminderIntervalHours Int?
+  sentAt      DateTime?
+  completedAt DateTime?
+  declinedAt  DateTime?
+  voidedAt    DateTime?
+  voidReason  String? @db.Text
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  documents      SignatureDocument[]
+  recipients     SignatureRecipient[]
+  fields         SignatureField[]
+  sessions       SignatureSession[]
+  consents       SignatureConsent[]
+  events         SignatureEvent[]
+  certificates   SignatureCertificate[]
+  notifications  SignatureNotification[]
+  finalizationJobs SignatureFinalizationJob[]
+  retainerAgreement RetainerAgreement?
+  webhookDeliveries SignatureWebhookDelivery[]
+
+  @@index([lawFirmId, status])
+  @@index([leadId])
+  @@index([assessmentId])
+  @@index([attorneyId, status])
+  @@index([status, updatedAt])
+  @@map("signature_envelopes")
+}
+
+model SignatureDocument {
+  id         String            @id @default(cuid())
+  envelopeId String
+  envelope   SignatureEnvelope @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
+  // original | frozen | completed | certificate
+  kind       String
+  fileName   String
+  filePath   String
+  fileMime   String            @default("application/pdf")
+  fileSize   Int?
+  sha256     String            @db.VarChar(64)
+  pageCount  Int?
+  createdAt  DateTime          @default(now())
+
+  @@index([envelopeId, kind])
+  @@map("signature_documents")
+}
+
+model SignatureRecipient {
+  id         String            @id @default(cuid())
+  envelopeId String
+  envelope   SignatureEnvelope @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
+  role       String
+  name       String
+  email      String
+  phone      String?
+  routingOrder Int             @default(1)
+  // PENDING | NOTIFIED | VIEWED | CONSENTED | SIGNED | DECLINED | EXPIRED
+  status     String            @default("PENDING")
+  userId     String?
+  notifiedAt DateTime?
+  viewedAt   DateTime?
+  consentedAt DateTime?
+  signedAt   DateTime?
+  declinedAt DateTime?
+  declineReason String?        @db.Text
+  createdAt  DateTime          @default(now())
+  updatedAt  DateTime          @updatedAt
+
+  fields        SignatureField[]
+  sessions      SignatureSession[]
+  consents      SignatureConsent[]
+  verifications SignatureVerification[]
+  fieldValues   SignatureFieldValue[]
+
+  @@index([envelopeId, routingOrder])
+  @@index([envelopeId, status])
+  @@index([email])
+  @@map("signature_recipients")
+}
+
+model SignatureField {
+  id           String             @id @default(cuid())
+  envelopeId   String
+  envelope     SignatureEnvelope  @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
+  recipientId  String?
+  recipient    SignatureRecipient? @relation(fields: [recipientId], references: [id], onDelete: SetNull)
+  fieldKey     String
+  fieldType    String
+  page         Int
+  x            Float
+  y            Float
+  width        Float
+  height       Float
+  required     Boolean            @default(true)
+  readOnly     Boolean            @default(false)
+  label        String?
+  configJson   String?            @db.Text
+  dataMappingKey String?
+  // Value frozen from mapping at send time (JSON string or plain text)
+  frozenValue  String?            @db.Text
+  frozenSource String?
+  sortOrder    Int                @default(0)
+
+  values SignatureFieldValue[]
+
+  @@index([envelopeId])
+  @@index([recipientId])
+  @@map("signature_fields")
+}
+
+model SignatureFieldValue {
+  id          String             @id @default(cuid())
+  fieldId     String
+  field       SignatureField     @relation(fields: [fieldId], references: [id], onDelete: Cascade)
+  recipientId String?
+  recipient   SignatureRecipient? @relation(fields: [recipientId], references: [id], onDelete: SetNull)
+  // text | boolean | signature_png_path | initials | date
+  valueType   String             @default("text")
+  valueText   String?            @db.Text
+  valuePath   String?
+  submittedAt DateTime           @default(now())
+
+  @@index([fieldId])
+  @@index([recipientId])
+  @@map("signature_field_values")
+}
+
+model SignatureSession {
+  id          String             @id @default(cuid())
+  envelopeId  String
+  envelope    SignatureEnvelope  @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
+  recipientId String
+  recipient   SignatureRecipient @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  // Store hash only — never the raw invitation token
+  tokenHash   String             @db.VarChar(64)
+  // active | exchanged | completed | expired | revoked
+  status      String             @default("active")
+  expiresAt   DateTime
+  exchangedAt DateTime?
+  completedAt DateTime?
+  revokedAt   DateTime?
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  verifications SignatureVerification[]
+
+  @@unique([tokenHash])
+  @@index([envelopeId, recipientId])
+  @@index([status, expiresAt])
+  @@map("signature_sessions")
+}
+
+model SignatureConsent {
+  id              String             @id @default(cuid())
+  envelopeId      String
+  envelope        SignatureEnvelope  @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
+  recipientId     String
+  recipient       SignatureRecipient @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  consentVersion  String
+  consentTextHash String             @db.VarChar(64)
+  acceptedAt      DateTime           @default(now())
+  authMethod      String?
+  sessionEvidence String?            @db.Text
+  ipAddress       String?
+  userAgent       String?
+
+  @@index([envelopeId, recipientId])
+  @@map("signature_consents")
+}
+
+model SignatureVerification {
+  id          String             @id @default(cuid())
+  recipientId String
+  recipient   SignatureRecipient @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  sessionId   String?
+  session     SignatureSession?  @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  // email_link | sms_otp | password_session | mfa
+  method      String
+  status      String             @default("passed")
+  evidenceJson String?           @db.Text
+  createdAt   DateTime           @default(now())
+
+  @@index([recipientId])
+  @@index([sessionId])
+  @@map("signature_verifications")
+}
+
+model SignatureEvent {
+  id           String            @id @default(cuid())
+  envelopeId   String?
+  envelope     SignatureEnvelope? @relation(fields: [envelopeId], references: [id], onDelete: SetNull)
+  lawFirmId    String?
+  eventType    String
+  actorType    String?
+  actorId      String?
+  recipientId  String?
+  correlationId String?
+  documentVersion String?
+  documentHash String?           @db.VarChar(64)
+  previousEventHash String?      @db.VarChar(64)
+  eventHash    String            @db.VarChar(64)
+  metadataJson String?           @db.Text
+  createdAt    DateTime          @default(now())
+
+  @@index([envelopeId, createdAt])
+  @@index([lawFirmId, createdAt])
+  @@index([eventType, createdAt])
+  @@map("signature_events")
+}
+
+model SignatureCertificate {
+  id         String            @id @default(cuid())
+  envelopeId String
+  envelope   SignatureEnvelope @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
+  filePath   String
+  sha256     String            @db.VarChar(64)
+  // Platform seal metadata (KMS key id, signature b64) — not a personal cert
+  sealJson   String?           @db.Text
+  createdAt  DateTime          @default(now())
+
+  @@index([envelopeId])
+  @@map("signature_certificates")
+}
+
+model SignatureNotification {
+  id           String            @id @default(cuid())
+  envelopeId   String
+  envelope     SignatureEnvelope @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
+  recipientId  String?
+  channel      String            // email | sms | in_app
+  kind         String            // sent | reminder | completed | declined | voided | ...
+  status       String            @default("queued") // queued | sent | failed | deduped
+  dedupeKey    String?
+  providerRef  String?
+  error        String?           @db.Text
+  attemptCount Int               @default(0)
+  nextAttemptAt DateTime?
+  sentAt       DateTime?
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@unique([dedupeKey])
+  @@index([envelopeId, kind])
+  @@index([status, nextAttemptAt])
+  @@map("signature_notifications")
+}
+
+model SignatureWebhookDelivery {
+  id             String            @id @default(cuid())
+  envelopeId     String?
+  envelope       SignatureEnvelope? @relation(fields: [envelopeId], references: [id], onDelete: SetNull)
+  provider       String            @default("clearcaseiq_sign")
+  eventType      String
+  idempotencyKey String
+  payloadHash    String            @db.VarChar(64)
+  status         String            @default("received")
+  processedAt    DateTime?
+  error          String?           @db.Text
+  createdAt      DateTime          @default(now())
+
+  @@unique([idempotencyKey])
+  @@index([envelopeId])
+  @@map("signature_webhook_deliveries")
+}
+
+model SignatureFinalizationJob {
+  id           String            @id @default(cuid())
+  envelopeId   String
+  envelope     SignatureEnvelope @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
+  // Idempotent job key so retries never double-complete
+  jobKey       String            @unique
+  status       String            @default("queued") // queued | running | succeeded | failed | dead
+  attemptCount Int               @default(0)
+  lastError    String?           @db.Text
+  // Outbox payload for SQS-ready workers later
+  payloadJson  String?           @db.Text
+  availableAt  DateTime          @default(now())
+  startedAt    DateTime?
+  completedAt  DateTime?
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@index([status, availableAt])
+  @@index([envelopeId])
+  @@map("signature_finalization_jobs")
+}
+
+model RetainerAgreement {
+  id          String            @id @default(cuid())
+  lawFirmId   String
+  lawFirm     LawFirm           @relation(fields: [lawFirmId], references: [id], onDelete: Cascade)
+  envelopeId  String            @unique
+  envelope    SignatureEnvelope @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
+  leadId      String?
+  assessmentId String?
+  attorneyId  String?
+  // NOT_CREATED | DRAFT | SENT | AWAITING_CLIENT | AWAITING_ATTORNEY | EXECUTED | DECLINED | EXPIRED | VOIDED
+  retainerStatus String         @default("DRAFT")
+  contingencyFeePercent Float?
+  litigationFeePercent  Float?
+  scopeOfRepresentation String? @db.Text
+  // Explicit attorney confirmation required before lead → retained (FR-021)
+  engagementConfirmedAt DateTime?
+  engagementConfirmedById String?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@index([lawFirmId, retainerStatus])
+  @@index([leadId])
+  @@index([assessmentId])
+  @@map("retainer_agreements")
 }
 
 // Checksum ledger for controlled PostgreSQL changes that must run before the

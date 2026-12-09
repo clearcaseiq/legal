@@ -20,8 +20,9 @@ export function EsignProviderPicker({
   /** True only while the list is still being fetched. */
   loading?: boolean
 }) {
-  const requiresHipaa = documentType === 'hipaa_authorization'
-  const available = providers.filter((p) => p.configured && (!requiresHipaa || p.hipaaCapable))
+  const requiresHipaaCapable =
+    documentType === 'hipaa_authorization' || documentType === 'police_report_authorization'
+  const available = providers.filter((p) => p.configured && (!requiresHipaaCapable || p.hipaaCapable))
 
   // An empty list used to render as "Loading…" regardless of whether the fetch
   // was still running, had returned nothing, or had failed — so a failed load
@@ -34,8 +35,8 @@ export function EsignProviderPicker({
   if (available.length === 0) {
     return (
       <div className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3">
-        {requiresHipaa
-          ? 'No HIPAA-capable e-signature tool is configured. A provider with a signed BAA (or a self-hosted deployment) is required for HIPAA authorizations.'
+        {requiresHipaaCapable
+          ? 'No HIPAA-capable e-signature tool is configured. A provider with a signed BAA (or a self-hosted deployment) is required for HIPAA and police-report authorizations.'
           : 'No e-signature tool is configured on the server yet.'}
       </div>
     )
@@ -73,9 +74,9 @@ export function EsignProviderPicker({
           </span>
         </label>
       ))}
-      {requiresHipaa && (
+      {requiresHipaaCapable && (
         <p className="text-xs text-gray-500">
-          Only HIPAA-capable tools are shown because this is a HIPAA authorization.
+          Only HIPAA-capable tools are shown for HIPAA and police-report authorizations.
         </p>
       )}
     </div>

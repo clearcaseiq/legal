@@ -9,6 +9,24 @@ import { getHeuristics, saveHeuristics } from '../lib/heuristics-config'
 import { getFieldMappings, saveFieldMappings } from '../lib/field-mappings-config'
 import { getNotificationTiming, saveNotificationTiming } from '../lib/notification-timing-config'
 import { prismaAny } from './admin-shared'
+import {
+  enableClearCaseIqSignPilotForFirm,
+  getClearCaseIqSignPilotReadiness,
+} from '../lib/esign/sign-pilot-readiness'
+import {
+  DISABLE_HIPAA_PRODUCTION_CONFIRM,
+  ENABLE_HIPAA_PRODUCTION_CONFIRM,
+  ENABLE_PRODUCTION_CONFIRM,
+  disableClearCaseIqSignHipaaProduction,
+  enableClearCaseIqSignHipaaProduction,
+  enableClearCaseIqSignProductionGlobals,
+  getClearCaseIqSignProductionReadiness,
+} from '../lib/esign/sign-production-readiness'
+import { getClearCaseIqSignHipaaReadiness } from '../lib/esign/sign-hipaa-readiness'
+import { getClearCaseIqSignOpsHealth } from '../lib/esign/sign-ops-health'
+import { adminRetrySignFinalizationJob, SignEnvelopeError } from '../lib/esign/sign-envelope-service'
+import { requeueFailedSignatureNotification } from '../lib/esign/signature-notification-outbox'
+import { ensureClearCaseIqSignFeatureToggles } from '../lib/esign/clearcaseiq-sign-flags'
 
 const router: ExpressRouter = Router()
 
@@ -274,4 +292,211 @@ router.put('/firm-settings/:lawFirmId', authMiddleware, adminMiddleware, require
     res.status(500).json({ error: 'Internal server error' })
   }
 })
+
+// ===== ClearCaseIQ Sign pilot readiness (A19) =====
+router.get('/sign/pilot-readiness', authMiddleware, adminMiddleware, async (req: AuthRequest, res) => {
+  try {
+    await ensureClearCaseIqSignFeatureToggles()
+    const lawFirmId = typeof req.query.lawFirmId === 'string' ? req.query.lawFirmId : null
+    const report = await getClearCaseIqSignPilotReadiness({ lawFirmId })
+    res.json(report)
+  } catch (error: any) {
+    logger.error('Failed to load ClearCaseIQ Sign pilot readiness', { error })
+    res.status(500).json({ error: error?.message || 'Internal server error' })
+  }
+})
+
+router.post(
+  '/sign/enable-pilot-firm',
+  authMiddleware,
+  adminMiddleware,
+  requireAdminCapability('config'),
+  async (req: AuthRequest, res) => {
+    try {
+      const lawFirmId = String(req.body?.lawFirmId || '')
+      if (!lawFirmId) return res.status(400).json({ error: 'lawFirmId is required' })
+      const includeHipaa = Boolean(req.body?.includeHipaa)
+      await ensureClearCaseIqSignFeatureToggles()
+      const result = await enableClearCaseIqSignPilotForFirm(lawFirmId, { includeHipaa })
+      await writeAdminAudit(req, {
+        action: 'clearcaseiq_sign_pilot_enabled',
+        entityType: 'law_firm',
+        entityId: lawFirmId,
+        metadata: { flags: result.upserted, includeHipaa: result.includeHipaa },
+      })
+      const report = await getClearCaseIqSignPilotReadiness({ lawFirmId })
+      res.json({ ...result, readiness: report })
+    } catch (error: any) {
+      logger.error('Failed to enable ClearCaseIQ Sign pilot firm', { error })
+      res.status(400).json({ error: error?.message || 'Internal server error' })
+    }
+  },
+)
+
+router.get('/sign/production-readiness', authMiddleware, adminMiddleware, async (req: AuthRequest, res) => {
+  try {
+    await ensureClearCaseIqSignFeatureToggles()
+    const lawFirmId = typeof req.query.lawFirmId === 'string' ? req.query.lawFirmId : null
+    const report = await getClearCaseIqSignProductionReadiness({ lawFirmId })
+    res.json(report)
+  } catch (error: any) {
+    logger.error('Failed to load ClearCaseIQ Sign production readiness', { error })
+    res.status(500).json({ error: error?.message || 'Internal server error' })
+  }
+})
+
+router.post(
+  '/sign/enable-production',
+  authMiddleware,
+  adminMiddleware,
+  requireAdminCapability('config'),
+  async (req: AuthRequest, res) => {
+    try {
+      const confirm = String(req.body?.confirm || '')
+      const result = await enableClearCaseIqSignProductionGlobals({
+        confirm,
+        enabledBy: req.user?.email || req.user?.id || 'admin',
+      })
+      await writeAdminAudit(req, {
+        action: 'clearcaseiq_sign_production_enabled',
+        entityType: 'feature_toggle',
+        entityId: 'CLEARCASEIQ_SIGN_*',
+        metadata: { flags: result.upserted, confirm: ENABLE_PRODUCTION_CONFIRM },
+      })
+      res.json(result)
+    } catch (error: any) {
+      logger.error('Failed to enable ClearCaseIQ Sign production', { error })
+      res.status(400).json({ error: error?.message || 'Internal server error' })
+    }
+  },
+)
+
+router.get('/sign/hipaa-readiness', authMiddleware, adminMiddleware, async (req: AuthRequest, res) => {
+  try {
+    await ensureClearCaseIqSignFeatureToggles()
+    const lawFirmId = typeof req.query.lawFirmId === 'string' ? req.query.lawFirmId : null
+    const report = await getClearCaseIqSignHipaaReadiness({ lawFirmId })
+    res.json(report)
+  } catch (error: any) {
+    logger.error('Failed to load ClearCaseIQ Sign HIPAA readiness', { error })
+    res.status(500).json({ error: error?.message || 'Internal server error' })
+  }
+})
+
+router.get('/sign/ops-health', authMiddleware, adminMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const limit = req.query.limit ? Number(req.query.limit) : 25
+    const report = await getClearCaseIqSignOpsHealth({ limit })
+    res.json(report)
+  } catch (error: any) {
+    logger.error('Failed to load ClearCaseIQ Sign ops health', { error })
+    res.status(500).json({ error: error?.message || 'Internal server error' })
+  }
+})
+
+router.post(
+  '/sign/ops-health/retry-finalization',
+  authMiddleware,
+  adminMiddleware,
+  requireAdminCapability('config'),
+  async (req: AuthRequest, res) => {
+    try {
+      const jobId = String(req.body?.jobId || '')
+      if (!jobId) return res.status(400).json({ error: 'jobId is required' })
+      const result = await adminRetrySignFinalizationJob(jobId)
+      await writeAdminAudit(req, {
+        action: 'clearcaseiq_sign_ops_retry_finalization',
+        entityType: 'signature_finalization_job',
+        entityId: jobId,
+        metadata: { envelopeId: result.envelopeId, result: result.result },
+      })
+      const health = await getClearCaseIqSignOpsHealth()
+      res.json({ ...result, health })
+    } catch (error: any) {
+      const status = error instanceof SignEnvelopeError ? error.status : 400
+      logger.error('Failed to retry Sign finalization from ops health', { error })
+      res.status(status).json({ error: error?.message || 'Internal server error' })
+    }
+  },
+)
+
+router.post(
+  '/sign/ops-health/requeue-notification',
+  authMiddleware,
+  adminMiddleware,
+  requireAdminCapability('config'),
+  async (req: AuthRequest, res) => {
+    try {
+      const notificationId = String(req.body?.notificationId || '')
+      if (!notificationId) return res.status(400).json({ error: 'notificationId is required' })
+      const result = await requeueFailedSignatureNotification(notificationId)
+      await writeAdminAudit(req, {
+        action: 'clearcaseiq_sign_ops_requeue_notification',
+        entityType: 'signature_notification',
+        entityId: notificationId,
+        metadata: { kind: result.kind },
+      })
+      const health = await getClearCaseIqSignOpsHealth()
+      res.json({ ...result, health })
+    } catch (error: any) {
+      logger.error('Failed to requeue Sign notification from ops health', { error })
+      res.status(400).json({ error: error?.message || 'Internal server error' })
+    }
+  },
+)
+
+router.post(
+  '/sign/enable-hipaa',
+  authMiddleware,
+  adminMiddleware,
+  requireAdminCapability('config'),
+  async (req: AuthRequest, res) => {
+    try {
+      const confirm = String(req.body?.confirm || '')
+      const result = await enableClearCaseIqSignHipaaProduction({
+        confirm,
+        enabledBy: req.user?.email || req.user?.id || 'admin',
+      })
+      await writeAdminAudit(req, {
+        action: 'clearcaseiq_sign_hipaa_enabled',
+        entityType: 'feature_toggle',
+        entityId: 'CLEARCASEIQ_SIGN_HIPAA_ENABLED',
+        metadata: { flags: result.upserted, confirm: ENABLE_HIPAA_PRODUCTION_CONFIRM },
+      })
+      const hipaaReadiness = await getClearCaseIqSignHipaaReadiness()
+      res.json({ ...result, hipaaReadiness })
+    } catch (error: any) {
+      logger.error('Failed to enable ClearCaseIQ Sign HIPAA', { error })
+      res.status(400).json({ error: error?.message || 'Internal server error' })
+    }
+  },
+)
+
+router.post(
+  '/sign/disable-hipaa',
+  authMiddleware,
+  adminMiddleware,
+  requireAdminCapability('config'),
+  async (req: AuthRequest, res) => {
+    try {
+      const confirm = String(req.body?.confirm || '')
+      const result = await disableClearCaseIqSignHipaaProduction({
+        confirm,
+        disabledBy: req.user?.email || req.user?.id || 'admin',
+      })
+      await writeAdminAudit(req, {
+        action: 'clearcaseiq_sign_hipaa_disabled',
+        entityType: 'feature_toggle',
+        entityId: 'CLEARCASEIQ_SIGN_HIPAA_ENABLED',
+        metadata: { disabled: result.disabled, key: result.key, confirm: DISABLE_HIPAA_PRODUCTION_CONFIRM },
+      })
+      const hipaaReadiness = await getClearCaseIqSignHipaaReadiness()
+      res.json({ ...result, hipaaReadiness })
+    } catch (error: any) {
+      logger.error('Failed to disable ClearCaseIQ Sign HIPAA', { error })
+      res.status(400).json({ error: error?.message || 'Internal server error' })
+    }
+  },
+)
+
 export default router

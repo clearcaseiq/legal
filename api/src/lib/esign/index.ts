@@ -4,7 +4,11 @@
  * Choose the active provider with the ESIGN_PROVIDER env var (defaults to
  * dropbox_sign). Everything else in the app imports getESignatureProvider()
  * and stays provider-agnostic — routes never reference a vendor SDK directly.
+ *
+ * ClearCaseIQ Sign is registered but never selected as a silent fallback when
+ * Dropbox/Documenso credentials are missing (Workstream A / QA opt-in only).
  */
+import { clearcaseiqSignProvider } from './clearcaseiq-sign'
 import { documensoProvider } from './documenso'
 import { dropboxSignProvider } from './dropbox-sign'
 import {
@@ -17,7 +21,11 @@ import {
 const PROVIDERS: Partial<Record<ESignProviderId, ESignatureProvider>> = {
   dropbox_sign: dropboxSignProvider,
   documenso: documensoProvider,
+  clearcaseiq_sign: clearcaseiqSignProvider,
 }
+
+/** Prefer third-party providers for automatic fallback; CCIQ Sign is opt-in. */
+const FALLBACK_ORDER: ESignProviderId[] = ['dropbox_sign', 'documenso', 'clearcaseiq_sign']
 
 /**
  * Resolve a provider by id.
@@ -35,23 +43,40 @@ export function getESignatureProvider(id?: string): ESignatureProvider {
     return explicit
   }
 
-  const preferred = PROVIDERS[(process.env.ESIGN_PROVIDER || 'dropbox_sign') as ESignProviderId]
+  const preferredId = (process.env.ESIGN_PROVIDER || 'dropbox_sign') as ESignProviderId
+  const preferred = PROVIDERS[preferredId]
   if (preferred?.meta().configured) return preferred
 
-  const configured = Object.values(PROVIDERS).find((p) => p?.meta().configured)
+  const configured = FALLBACK_ORDER.map((pid) => PROVIDERS[pid]).find((p) => p?.meta().configured)
   if (configured) return configured
 
-  throw new ESignNotConfiguredError(preferred?.id || process.env.ESIGN_PROVIDER || 'dropbox_sign')
+  throw new ESignNotConfiguredError(preferred?.id || preferredId)
 }
 
 /** True when at least one provider has usable credentials on this server. */
 export function isESignatureConfigured(): boolean {
-  return Object.values(PROVIDERS).some((p) => p?.meta().configured)
+  return FALLBACK_ORDER.some((pid) => PROVIDERS[pid]?.meta().configured)
 }
 
 /** Metadata for every known provider (drives a settings/connect UI). */
 export function listESignatureProviders(): ESignProviderMeta[] {
-  return [dropboxSignProvider.meta(), documensoProvider.meta()]
+  return [dropboxSignProvider.meta(), documensoProvider.meta(), clearcaseiqSignProvider.meta()]
 }
 
 export * from './types'
+export {
+  CLEARCASEIQ_SIGN_FLAGS,
+  ensureClearCaseIqSignFeatureToggles,
+  isClearCaseIqSignFlagEnabled,
+  isClearCaseIqSignRetainersEnabled,
+} from './clearcaseiq-sign-flags'
+export {
+  assertClearCaseIqSignDocumentAllowed,
+  allocateClearCaseIqSignEnvelopeId,
+} from './clearcaseiq-sign'
+export {
+  toDocumentEnvelopeStatus,
+  resolveBridgedViewStatus,
+  upsertBridgeDocumentEnvelope,
+  linkSignatureEnvelopeBridge,
+} from './document-envelope-bridge'

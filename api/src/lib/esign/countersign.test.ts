@@ -8,6 +8,8 @@ vi.mock('../prisma', () => ({
   prisma: {
     documentEnvelope: { findMany: vi.fn(), findUnique: vi.fn() },
     attorney: { findFirst: vi.fn() },
+    signatureEnvelope: { findFirst: vi.fn(async () => ({ id: 'sign-1' })) },
+    signatureNotification: { create: vi.fn(async () => ({})), update: vi.fn(async () => ({})) },
   },
 }))
 vi.mock('./index', () => ({

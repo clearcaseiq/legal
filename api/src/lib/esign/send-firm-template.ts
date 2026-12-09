@@ -37,8 +37,16 @@ export type FirmTemplateListItem = {
 }
 
 function suggestDocumentType(name: string, stored?: string | null): SignableDocumentType {
-  if (stored === 'retainer' || stored === 'hipaa_authorization') return stored
+  if (
+    stored === 'retainer' ||
+    stored === 'hipaa_authorization' ||
+    stored === 'police_report_authorization' ||
+    stored === 'fee_agreement'
+  ) {
+    return stored
+  }
   if (isRetainerTemplateName(name)) return 'retainer'
+  if (/police|incident.?report|traffic.?collision/i.test(name)) return 'police_report_authorization'
   if (/hipaa/i.test(name)) return 'hipaa_authorization'
   if (/fee\s*agreement/i.test(name)) return 'fee_agreement'
   return 'other'
@@ -74,7 +82,10 @@ export async function listActiveFirmTemplates(lawFirmId: string): Promise<FirmTe
       (t: FirmTemplateListItem) =>
         t.isPdf ||
         t.hasBody ||
-        (t.isDocx && (t.suggestedDocumentType === 'retainer' || t.suggestedDocumentType === 'hipaa_authorization')),
+        (t.isDocx &&
+          (t.suggestedDocumentType === 'retainer' ||
+            t.suggestedDocumentType === 'hipaa_authorization' ||
+            t.suggestedDocumentType === 'police_report_authorization')),
     )
 }
 

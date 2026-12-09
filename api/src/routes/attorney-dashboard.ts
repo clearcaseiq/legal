@@ -6320,6 +6320,7 @@ router.get('/document-envelopes', authMiddleware, async (req: any, res) => {
         viewedAt: true,
         signedAt: true,
         declinedAt: true,
+        clientSignedAt: true,
         expiresAt: true,
         createdAt: true,
         lead: {
@@ -6339,10 +6340,54 @@ router.get('/document-envelopes', authMiddleware, async (req: any, res) => {
       take: 100,
     })
 
+    const cciqIds = rows.filter((r) => r.provider === 'clearcaseiq_sign').map((r) => r.id)
+    const signs =
+      cciqIds.length > 0
+        ? await prisma.signatureEnvelope.findMany({
+            where: { documentEnvelopeId: { in: cciqIds } },
+            select: {
+              documentEnvelopeId: true,
+              status: true,
+              retainerAgreement: {
+                select: {
+                  id: true,
+                  retainerStatus: true,
+                  engagementConfirmedAt: true,
+                },
+              },
+              recipients: {
+                where: { status: 'DECLINED' },
+                orderBy: { declinedAt: 'desc' },
+                take: 1,
+                select: { declineReason: true },
+              },
+            },
+          })
+        : []
+    const signExtrasByDoc = new Map(
+      signs
+        .filter((s) => s.documentEnvelopeId)
+        .map((s) => [
+          s.documentEnvelopeId as string,
+          {
+            retainerAgreement: s.retainerAgreement
+              ? {
+                  id: s.retainerAgreement.id,
+                  retainerStatus: s.retainerAgreement.retainerStatus,
+                  engagementConfirmedAt: s.retainerAgreement.engagementConfirmedAt,
+                  signStatus: s.status,
+                }
+              : null,
+            declineReason: s.recipients[0]?.declineReason || null,
+          },
+        ]),
+    )
+
     const parsed = rows.map((r) => {
       // Labels the case in the envelopes list, so it takes the caption. The
       // signer's own name stays on `signerName`.
       const clientName = r.lead?.assessment ? resolveCaseName(r.lead.assessment, '') || null : null
+      const extras = signExtrasByDoc.get(r.id)
       return {
         id: r.id,
         leadId: r.leadId,
@@ -6359,10 +6404,13 @@ router.get('/document-envelopes', authMiddleware, async (req: any, res) => {
         viewedAt: r.viewedAt,
         signedAt: r.signedAt,
         declinedAt: r.declinedAt,
+        clientSignedAt: r.clientSignedAt,
         expiresAt: r.expiresAt,
         createdAt: r.createdAt,
         claimType: r.lead?.assessment?.claimType || null,
         clientName,
+        retainerAgreement: extras?.retainerAgreement || null,
+        declineReason: extras?.declineReason || null,
       }
     })
 

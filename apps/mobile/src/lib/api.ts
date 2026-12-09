@@ -7,7 +7,7 @@ import { normalizeScore } from './formatLead'
 import axios, { isAxiosError, type AxiosError, type InternalAxiosRequestConfig } from 'axios'
 import * as SecureStore from 'expo-secure-store'
 import * as Device from 'expo-device'
-import { Platform } from 'react-native'
+import { Platform, Share } from 'react-native'
 import type { AttorneyDashboardResponse } from '../../../../shared/api-contracts'
 
 function resolveApiUrl() {
@@ -2360,7 +2360,16 @@ export async function startCaseVideoCall(leadId: string): Promise<{ startUrl: st
 
 // ---- E-sign -------------------------------------------------------------------
 
-export type EnvelopeStatus = 'draft' | 'sent' | 'viewed' | 'signed' | 'declined' | 'voided' | 'expired'
+export type EnvelopeStatus =
+  | 'draft'
+  | 'sent'
+  | 'viewed'
+  | 'sealing'
+  | 'signed'
+  | 'declined'
+  | 'voided'
+  | 'expired'
+  | 'failed'
 
 export type DocumentEnvelope = {
   id: string
@@ -2370,14 +2379,24 @@ export type DocumentEnvelope = {
   signerEmail: string
   status: EnvelopeStatus
   provider?: string
+  signingUrl?: string | null
   sentAt?: string | null
   viewedAt?: string | null
   signedAt?: string | null
+  expiresAt?: string | null
   createdAt: string
   countersignerName?: string | null
   countersignerEmail?: string | null
   countersignUrl?: string | null
   clientSignedAt?: string | null
+  declinedAt?: string | null
+  declineReason?: string | null
+  retainerAgreement?: {
+    id: string
+    retainerStatus: string
+    engagementConfirmedAt: string | null
+    signStatus?: string
+  } | null
 }
 
 export async function getCaseEnvelopes(leadId: string): Promise<DocumentEnvelope[]> {
@@ -2387,6 +2406,92 @@ export async function getCaseEnvelopes(leadId: string): Promise<DocumentEnvelope
 
 export async function remindEnvelope(leadId: string, envelopeId: string): Promise<void> {
   await api.post(`/v1/documents/leads/${leadId}/envelopes/${envelopeId}/remind`)
+}
+
+/** Retry ClearCaseIQ Sign PDF seal after a failed finalization. */
+export async function retryEnvelopeFinalization(
+  leadId: string,
+  envelopeId: string,
+): Promise<{ ok: true; result: 'succeeded' | 'failed' | 'dead' }> {
+  const { data } = await api.post(`/v1/documents/leads/${leadId}/envelopes/${envelopeId}/retry-finalization`)
+  return data
+}
+
+/** Correct the signer's email on an in-flight envelope and re-send. */
+export async function correctSignerEmail(
+  leadId: string,
+  envelopeId: string,
+  signerEmail: string,
+  signerName?: string,
+): Promise<DocumentEnvelope> {
+  const { data } = await api.post(`/v1/documents/leads/${leadId}/envelopes/${envelopeId}/correct-email`, {
+    signerEmail,
+    signerName,
+  })
+  return data?.envelope
+}
+
+export type DocumentEnvelopeSignEvent = {
+  id: string
+  eventType: string
+  actorType: string | null
+  actorId: string | null
+  recipientId: string | null
+  documentHash: string | null
+  previousEventHash: string | null
+  eventHash: string
+  metadata: unknown
+  createdAt: string
+}
+
+/** ClearCaseIQ Sign audit trail for a bridged DocumentEnvelope. */
+export async function listEnvelopeSignEvents(
+  leadId: string,
+  envelopeId: string,
+): Promise<{ events: DocumentEnvelopeSignEvent[] }> {
+  const { data } = await api.get(`/v1/documents/leads/${leadId}/envelopes/${envelopeId}/events`)
+  return data
+}
+
+/** Explicit confirm-engagement for ClearCaseIQ Sign retainers (FR-021). */
+export async function confirmEnvelopeEngagement(
+  leadId: string,
+  envelopeId: string,
+): Promise<{ ok: true; retained: boolean; envelope: DocumentEnvelope }> {
+  const { data } = await api.post(`/v1/documents/leads/${leadId}/envelopes/${envelopeId}/confirm-engagement`)
+  return data
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer)
+  let binary = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return globalThis.btoa(binary)
+}
+
+/** Download signed PDF or CoC and open the OS share sheet. */
+export async function shareEnvelopePdf(
+  envelopeId: string,
+  kind: 'signed' | 'certificate',
+  title: string,
+): Promise<void> {
+  const path =
+    kind === 'certificate'
+      ? `/v1/documents/envelopes/${envelopeId}/certificate`
+      : `/v1/documents/envelopes/${envelopeId}/signed`
+  const { data } = await api.get<ArrayBuffer>(path, { responseType: 'arraybuffer' })
+  const base64 = arrayBufferToBase64(data)
+  const fileName = `${title || kind}${kind === 'certificate' ? '-coc' : ''}.pdf`
+  const url = `data:application/pdf;base64,${base64}`
+  const result = await Share.share(
+    Platform.OS === 'ios'
+      ? { url, title: fileName }
+      : { message: `Signed document: ${fileName}`, title: fileName, url },
+  )
+  if (result.action === Share.dismissedAction) return
 }
 
 export type CountersignItem = {

@@ -151,6 +151,7 @@ export function FirmTemplateForm({
             <option value="">General document</option>
             <option value="retainer">Retainer agreement</option>
             <option value="hipaa_authorization">HIPAA authorization</option>
+            <option value="police_report_authorization">Police / incident report authorization</option>
           </select>
           {documentType && (
             <p className="mt-1 text-xs text-slate-400">

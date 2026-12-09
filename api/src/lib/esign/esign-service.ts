@@ -22,6 +22,7 @@ import { ensureLocalCopy, persistUpload } from '../object-storage'
 import { notifyPlaintiffSignatureRequestedSafe } from './signature-request-notify'
 import { emitCaseUpdatedForLead } from '../realtime'
 import { AGREEMENT_CATEGORY } from '../evidence-supporting'
+import { isWorkstreamBDocumentType } from './milestone-gate'
 
 const SIGNED_DIR = path.join(process.cwd(), 'uploads', 'signed-documents')
 
@@ -188,12 +189,11 @@ export async function ensureSignedFile(envelopeId: string): Promise<string | nul
 export async function createEnvelopeForLead(params: CreateEnvelopeParams) {
   const provider = getESignatureProvider(params.providerId)
 
-  // HIPAA authorizations are PHI that flows through the provider, so only allow
-  // tools that carry a BAA (or are self-hosted). This mirrors the UI filtering
-  // on meta().hipaaCapable and enforces it server-side.
-  if (params.documentType === 'hipaa_authorization' && !provider.meta().hipaaCapable) {
+  // Workstream B authorizations (HIPAA + police) are sensitive and may include PHI.
+  // Only allow tools that declare meta().hipaaCapable (BAA or self-hosted / ClearCaseIQ Sign).
+  if (isWorkstreamBDocumentType(params.documentType) && !provider.meta().hipaaCapable) {
     throw new Error(
-      `Provider "${provider.id}" is not HIPAA-capable; a signed BAA or self-hosted deployment is required for HIPAA authorizations`
+      `Provider "${provider.id}" is not HIPAA-capable; a signed BAA or self-hosted deployment is required for ${params.documentType}`
     )
   }
 
@@ -232,7 +232,10 @@ export async function createEnvelopeForLead(params: CreateEnvelopeParams) {
       filePath: params.filePath,
       fieldMode: params.fieldMode ?? null,
       placedFields: params.placedFields,
-      allowDecline: params.allowDecline ?? params.documentType === 'hipaa_authorization',
+      allowDecline:
+        params.allowDecline ??
+        (params.documentType === 'hipaa_authorization' ||
+          params.documentType === 'police_report_authorization'),
       reference: envelope.id,
       metadata: {
         leadId: params.leadId,
@@ -355,6 +358,7 @@ export async function createPoliceReportAuthorizationEnvelope(
     signerEmail: params.signerEmail,
     filePath,
     fieldMode,
+    allowDecline: true,
     providerId: params.providerId,
   })
 }
@@ -411,10 +415,57 @@ export async function createRetainerAgreementEnvelope(params: CreateRetainerAgre
   })
 }
 
-export function listEnvelopesForLead(leadId: string) {
-  return prisma.documentEnvelope.findMany({
+export async function listEnvelopesForLead(leadId: string) {
+  const envelopes = await prisma.documentEnvelope.findMany({
     where: { leadId },
     orderBy: { createdAt: 'desc' },
+  })
+  const cciqIds = envelopes.filter((e) => e.provider === 'clearcaseiq_sign').map((e) => e.id)
+  if (cciqIds.length === 0) return envelopes
+
+  const signs = await prisma.signatureEnvelope.findMany({
+    where: { documentEnvelopeId: { in: cciqIds } },
+    select: {
+      documentEnvelopeId: true,
+      status: true,
+      retainerAgreement: {
+        select: {
+          id: true,
+          retainerStatus: true,
+          engagementConfirmedAt: true,
+        },
+      },
+      recipients: {
+        where: { status: 'DECLINED' },
+        orderBy: { declinedAt: 'desc' },
+        take: 1,
+        select: { declineReason: true },
+      },
+    },
+  })
+  const byDoc = new Map(
+    signs
+      .filter((s) => s.documentEnvelopeId)
+      .map((s) => [s.documentEnvelopeId as string, s]),
+  )
+  return envelopes.map((env) => {
+    const sign = byDoc.get(env.id)
+    if (!sign) return env
+    const declineReason = sign.recipients[0]?.declineReason || null
+    return {
+      ...env,
+      ...(declineReason ? { declineReason } : {}),
+      ...(sign.retainerAgreement
+        ? {
+            retainerAgreement: {
+              id: sign.retainerAgreement.id,
+              retainerStatus: sign.retainerAgreement.retainerStatus,
+              engagementConfirmedAt: sign.retainerAgreement.engagementConfirmedAt,
+              signStatus: sign.status,
+            },
+          }
+        : {}),
+    }
   })
 }
 
@@ -432,6 +483,11 @@ export async function applyEsignWebhook(
   const event = provider.parseWebhook(rawBody, headers)
   if (!event) return null
 
+  const payloadHash = crypto.createHash('sha256').update(rawBody).digest('hex')
+  const idempotencyKey =
+    event.idempotencyKey ||
+    `${provider.id}:${event.externalEnvelopeId}:${event.rawType || event.status}:${event.signedAt || ''}:${payloadHash.slice(0, 24)}`
+
   // An onboarding packet is one provider envelope backing two rows (retainer +
   // HIPAA), so every row on that envelope moves together.
   const envelopes = await prisma.documentEnvelope.findMany({
@@ -442,14 +498,74 @@ export async function applyEsignWebhook(
       provider: provider.id,
       externalEnvelopeId: event.externalEnvelopeId,
     })
+    await prisma.signatureWebhookDelivery
+      .create({
+        data: {
+          provider: provider.id,
+          eventType: event.rawType || event.status,
+          idempotencyKey,
+          payloadHash,
+          status: 'ignored_unknown_envelope',
+          processedAt: new Date(),
+        },
+      })
+      .catch(() => undefined)
     return null
   }
 
-  let first: EnvelopeRow | null = null
-  for (const envelope of envelopes) {
-    const updated = await finalizeStatusTransition(envelope, event.status, event.signedAt, event.clientSigned)
-    first = first ?? updated
+  const signBridge = await prisma.signatureEnvelope.findFirst({
+    where: { documentEnvelopeId: { in: envelopes.map((e) => e.id) } },
+    select: { id: true },
+  })
+
+  try {
+    await prisma.signatureWebhookDelivery.create({
+      data: {
+        envelopeId: signBridge?.id || null,
+        provider: provider.id,
+        eventType: event.rawType || event.status,
+        idempotencyKey,
+        payloadHash,
+        status: 'received',
+      },
+    })
+  } catch (err: any) {
+    if (err?.code === 'P2002') {
+      logger.info('E-sign webhook duplicate ignored', {
+        provider: provider.id,
+        idempotencyKey,
+        externalEnvelopeId: event.externalEnvelopeId,
+      })
+      return envelopes[0] || null
+    }
+    throw err
   }
+
+  let first: EnvelopeRow | null = null
+  let processError: string | null = null
+  try {
+    for (const envelope of envelopes) {
+      const updated = await finalizeStatusTransition(envelope, event.status, event.signedAt, event.clientSigned)
+      first = first ?? updated
+    }
+  } catch (err) {
+    processError = err instanceof Error ? err.message : String(err)
+    await prisma.signatureWebhookDelivery
+      .update({
+        where: { idempotencyKey },
+        data: { status: 'failed', error: processError, processedAt: new Date() },
+      })
+      .catch(() => undefined)
+    throw err
+  }
+
+  await prisma.signatureWebhookDelivery
+    .update({
+      where: { idempotencyKey },
+      data: { status: 'processed', processedAt: new Date() },
+    })
+    .catch(() => undefined)
+
   return first
 }
 
@@ -514,7 +630,12 @@ async function finalizeStatusTransition(
       })
     }
 
-    if (updated.documentType === 'retainer' || updated.documentType === 'fee_agreement') {
+    // ClearCaseIQ Sign retainers require explicit confirm-engagement (FR-021).
+    // Dropbox/Documenso keep the existing auto-retain path until separately gated.
+    if (
+      (updated.documentType === 'retainer' || updated.documentType === 'fee_agreement') &&
+      updated.provider !== 'clearcaseiq_sign'
+    ) {
       try {
         const { onRetainerSigned } = await import('../intake-acquire')
         await onRetainerSigned({
@@ -636,7 +757,8 @@ async function ownedEnvelope(envelopeId: string, leadId: string, attorneyId: str
 /** Void/cancel an outstanding envelope so it can no longer be signed. */
 export async function voidEnvelope(envelopeId: string, leadId: string, attorneyId: string) {
   const env = await ownedEnvelope(envelopeId, leadId, attorneyId)
-  if (!OPEN_STATUSES.has(env.status as EnvelopeStatus)) {
+  const voidable = OPEN_STATUSES.has(env.status as EnvelopeStatus) || env.status === 'failed'
+  if (!voidable) {
     throw new Error(`Cannot void an envelope that is already "${env.status}"`)
   }
   const provider = getESignatureProvider(env.provider)
@@ -686,10 +808,27 @@ export async function remindEnvelope(envelopeId: string, leadId: string, attorne
   if (!OPEN_STATUSES.has(env.status as EnvelopeStatus)) {
     throw new Error(`Cannot remind on an envelope that is "${env.status}"`)
   }
+  const sign = await prisma.signatureEnvelope.findFirst({
+    where: { documentEnvelopeId: env.id },
+    select: { id: true, status: true },
+  })
+  if (sign && ['FINALIZATION_FAILED', 'FINALIZING', 'COMPLETED', 'VOIDED', 'DECLINED', 'EXPIRED'].includes(sign.status)) {
+    throw new Error(`Cannot remind on an envelope that is "${sign.status}"`)
+  }
   const provider = getESignatureProvider(env.provider)
   if (!provider.sendReminder) throw new Error(`Provider "${provider.id}" does not support reminders`)
   if (!env.externalEnvelopeId) throw new Error('Envelope has not been sent yet')
   await provider.sendReminder(env.externalEnvelopeId)
+  if (sign) {
+    const { recordSignatureNotification } = await import('./signature-notification-outbox')
+    await recordSignatureNotification({
+      envelopeId: sign.id,
+      channel: 'email',
+      kind: 'reminder',
+      status: 'sent',
+      dedupeKey: `reminder:${sign.id}:email:documents:${new Date().toISOString().slice(0, 13)}`,
+    })
+  }
   return env
 }
 
@@ -715,6 +854,105 @@ export async function correctSignerEmail(
     where: { id: env.id },
     data: { signerEmail: email, ...(name ? { signerName: name } : {}) },
   })
+}
+
+/**
+ * ClearCaseIQ Sign audit trail for a bridged DocumentEnvelope (case Documents UI).
+ */
+export async function listDocumentEnvelopeSignEvents(
+  envelopeId: string,
+  leadId: string,
+  attorneyId: string,
+  limit?: number,
+): Promise<{ events: Array<Record<string, unknown>> }> {
+  const env = await ownedEnvelope(envelopeId, leadId, attorneyId)
+  if (env.provider !== 'clearcaseiq_sign') {
+    return { events: [] }
+  }
+  const sign = await prisma.signatureEnvelope.findFirst({
+    where: { documentEnvelopeId: env.id },
+    select: { id: true, lawFirmId: true },
+  })
+  if (!sign) return { events: [] }
+  const { listSignEnvelopeEvents } = await import('./sign-envelope-service')
+  return listSignEnvelopeEvents({
+    envelopeId: sign.id,
+    lawFirmId: sign.lawFirmId,
+    limit,
+  })
+}
+
+/**
+ * Explicit FR-021 confirm-engagement for a ClearCaseIQ Sign retainer/fee
+ * DocumentEnvelope (signing alone does not auto-retain).
+ */
+export async function confirmDocumentEnvelopeEngagement(
+  envelopeId: string,
+  leadId: string,
+  attorneyId: string,
+  confirmedById: string,
+): Promise<{ ok: true; retained: boolean; envelope: Awaited<ReturnType<typeof listEnvelopesForLead>>[number] }> {
+  const env = await ownedEnvelope(envelopeId, leadId, attorneyId)
+  if (env.provider !== 'clearcaseiq_sign') {
+    throw new Error('Confirm engagement is only required for ClearCaseIQ Sign retainers')
+  }
+  if (env.documentType !== 'retainer' && env.documentType !== 'fee_agreement') {
+    throw new Error('Confirm engagement applies to retainers and fee agreements only')
+  }
+  if (env.status !== 'signed') {
+    throw new Error('Agreement must be fully signed before confirming engagement')
+  }
+  const sign = await prisma.signatureEnvelope.findFirst({
+    where: { documentEnvelopeId: env.id },
+    select: {
+      id: true,
+      lawFirmId: true,
+      status: true,
+      retainerAgreement: { select: { id: true, engagementConfirmedAt: true, retainerStatus: true } },
+    },
+  })
+  if (!sign?.retainerAgreement) {
+    throw new Error('No retainer agreement linked to this signature request')
+  }
+  if (sign.retainerAgreement.engagementConfirmedAt) {
+    throw new Error('Engagement is already confirmed')
+  }
+  const { confirmRetainerEngagement } = await import('./sign-envelope-service')
+  const result = await confirmRetainerEngagement({
+    retainerId: sign.retainerAgreement.id,
+    lawFirmId: sign.lawFirmId,
+    confirmedById,
+  })
+  const listed = await listEnvelopesForLead(leadId)
+  const refreshed = listed.find((row) => row.id === env.id) || env
+  return { ok: true, retained: result.retained, envelope: refreshed }
+}
+
+/**
+ * Retry ClearCaseIQ Sign PDF seal/finalization for a bridged DocumentEnvelope
+ * that landed in `failed` after FINALIZATION_FAILED.
+ */
+export async function retryEnvelopeFinalization(
+  envelopeId: string,
+  leadId: string,
+  attorneyId: string,
+): Promise<{ ok: true; result: 'succeeded' | 'failed' | 'dead'; envelope: Awaited<ReturnType<typeof listEnvelopesForLead>>[number] }> {
+  const env = await ownedEnvelope(envelopeId, leadId, attorneyId)
+  if (env.status !== 'failed') {
+    throw new Error(`Cannot retry finalization for an envelope that is "${env.status}"`)
+  }
+  if (env.provider !== 'clearcaseiq_sign') {
+    throw new Error('Retry seal is only available for ClearCaseIQ Sign envelopes')
+  }
+  const sign = await prisma.signatureEnvelope.findFirst({
+    where: { documentEnvelopeId: env.id },
+    select: { id: true, lawFirmId: true, status: true },
+  })
+  if (!sign) throw new Error('No ClearCaseIQ Sign envelope linked to this request')
+  const { retrySignFinalization } = await import('./sign-envelope-service')
+  const result = await retrySignFinalization({ envelopeId: sign.id, lawFirmId: sign.lawFirmId })
+  const refreshed = await prisma.documentEnvelope.findUniqueOrThrow({ where: { id: env.id } })
+  return { ok: true, result: result.result, envelope: refreshed }
 }
 
 export interface OnboardingPacketParams {
@@ -885,6 +1123,81 @@ export async function fileSignedAgreementIntoCase(envelopeId: string) {
     },
   })
   logger.info('Filed signed agreement into case documents', { envelopeId: env.id, assessmentId: lead.assessmentId })
+}
+
+/**
+ * File the ClearCaseIQ Sign Certificate of Completion into case Documents.
+ * Idempotent via stable fileUrl keyed by envelope id + `-coc.pdf`.
+ */
+export async function fileSignCertificateIntoCase(envelopeId: string, certPath?: string | null) {
+  const env = await prisma.documentEnvelope.findUnique({
+    where: { id: envelopeId },
+    select: {
+      id: true,
+      leadId: true,
+      documentType: true,
+      title: true,
+      status: true,
+      auditTrailUrl: true,
+      signerEmail: true,
+    },
+  })
+  if (!env || env.status !== 'signed') return
+  if (!CASE_FILED_DOC_TYPES.has(env.documentType as SignableDocumentType)) return
+
+  let pathOnDisk = certPath || env.auditTrailUrl || null
+  if (!pathOnDisk) {
+    const { getSignCertificateByDocumentEnvelopeId } = await import('./sign-envelope-service')
+    const cert = await getSignCertificateByDocumentEnvelopeId(env.id)
+    pathOnDisk = cert?.filePath || null
+  }
+  if (!pathOnDisk) return
+  if (!fs.existsSync(pathOnDisk)) {
+    const hydrated = await ensureLocalCopy(pathOnDisk)
+    if (!hydrated) return
+  }
+
+  const fileUrl = `/uploads/signed-documents/${env.id}-coc.pdf`
+  const existing = await prisma.evidenceFile.findFirst({ where: { fileUrl }, select: { id: true } })
+  if (existing) return
+
+  const lead = await prisma.leadSubmission.findUnique({
+    where: { id: env.leadId },
+    select: { assessmentId: true },
+  })
+  if (!lead?.assessmentId) return
+  const assessment = await prisma.assessment.findUnique({
+    where: { id: lead.assessmentId },
+    select: { userId: true },
+  })
+  if (!assessment?.userId) return
+
+  const size = fs.statSync(pathOnDisk).size
+  await prisma.evidenceFile.create({
+    data: {
+      userId: assessment.userId,
+      assessmentId: lead.assessmentId,
+      originalName: `${env.title} — Certificate of Completion.pdf`,
+      filename: `${env.id}-coc.pdf`,
+      mimetype: 'application/pdf',
+      size,
+      filePath: pathOnDisk,
+      fileUrl,
+      category: AGREEMENT_CATEGORY,
+      subcategory: 'certificate_of_completion',
+      description: `Certificate of Completion for ${env.title}`,
+      dataType: 'unstructured',
+      tags: JSON.stringify(['esign', env.documentType, 'certificate']),
+      uploadMethod: 'esign',
+      processingStatus: 'completed',
+      isVerified: true,
+      accessLevel: 'private',
+      provenanceSource: 'esign',
+      provenanceActor: env.signerEmail,
+      provenanceDate: new Date(),
+    },
+  })
+  logger.info('Filed Sign certificate into case documents', { envelopeId: env.id, assessmentId: lead.assessmentId })
 }
 
 export interface CreateMedicalRecordsRequestParams {

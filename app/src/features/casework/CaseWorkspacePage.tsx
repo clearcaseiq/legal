@@ -2751,7 +2751,11 @@ function DocumentsPanel({ lead, detail, section }: { lead: any; detail: CaseDeta
       ? 'police_report_authorization'
       : docParam === 'retainer'
         ? 'retainer'
-        : 'hipaa_authorization'
+        : docParam === 'fee_agreement'
+          ? 'fee_agreement'
+          : docParam === 'hipaa_authorization' || docParam === 'hipaa'
+            ? 'hipaa_authorization'
+            : docParam || 'hipaa_authorization'
 
   const uploadTrigger = useRef<((category: string) => void) | null>(null)
   const registerUploadTrigger = useCallback((open: ((category: string) => void) | null) => {

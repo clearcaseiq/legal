@@ -4,7 +4,7 @@
 
 Build your firm’s case pipeline on the Workflow tab, apply it, and work the tasks it creates on each case and across your whole caseload.
 
-_Last updated: 2026-10-12 · About 6 min read_
+_Last updated: 2026-12-08 · About 6 min read_
 
 ## Contents
 

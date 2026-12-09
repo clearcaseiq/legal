@@ -14,16 +14,20 @@
 
 import type { AbsoluteField } from './signature-fields'
 
-export type ESignProviderId = 'dropbox_sign' | 'documenso' | 'internal'
+export type ESignProviderId = 'dropbox_sign' | 'documenso' | 'clearcaseiq_sign' | 'internal'
 
 export type EnvelopeStatus =
   | 'draft'
   | 'sent'
   | 'viewed'
+  /** ClearCaseIQ Sign PDF seal in flight; not remindable. */
+  | 'sealing'
   | 'signed'
   | 'declined'
   | 'voided'
   | 'expired'
+  /** ClearCaseIQ Sign seal/finalization failed; not remindable. */
+  | 'failed'
 
 export type SignableDocumentType =
   | 'retainer'
@@ -102,6 +106,8 @@ export interface ESignWebhookEvent {
   clientSigned?: boolean
   /** The raw provider event type, for logging/debugging. */
   rawType?: string
+  /** Provider event id / hash used to dedupe retries. */
+  idempotencyKey?: string
 }
 
 export interface ESignatureProvider {

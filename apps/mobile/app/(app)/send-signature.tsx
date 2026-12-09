@@ -310,7 +310,7 @@ export default function SendSignatureScreen() {
           <Text style={[styles.label, styles.fieldGap]}>Signature tool</Text>
           {noProvider ? (
             <Text style={styles.warn}>
-              {docType === 'hipaa_authorization'
+              {docType === 'hipaa_authorization' || docType === 'police_report_authorization'
                 ? 'No HIPAA-capable signature tool is set up. A firm admin can connect one in Integrations.'
                 : 'No signature tool is set up. A firm admin can connect one in Integrations.'}
             </Text>
@@ -326,9 +326,17 @@ export default function SendSignatureScreen() {
         </View>
 
         <View style={styles.card}>
-          {docType === 'retainer' || docType === 'hipaa_authorization' ? (
+          {docType === 'retainer' ||
+          docType === 'hipaa_authorization' ||
+          docType === 'police_report_authorization' ? (
             <>
-              <Text style={styles.label}>{docType === 'retainer' ? 'Retainer source' : 'HIPAA authorization source'}</Text>
+              <Text style={styles.label}>
+                {docType === 'retainer'
+                  ? 'Retainer source'
+                  : docType === 'police_report_authorization'
+                    ? 'Police authorization source'
+                    : 'HIPAA authorization source'}
+              </Text>
               <Choice
                 options={[
                   { id: 'platform', label: 'ClearCaseIQ template' },
@@ -375,7 +383,7 @@ export default function SendSignatureScreen() {
             </>
           ) : null}
 
-          {docType === 'police_report_authorization' ? (
+          {docType === 'police_report_authorization' && source === 'platform' ? (
             <>
               <Text style={styles.helper}>
                 Client permission for counsel to obtain a California police, traffic collision or incident report. The agency may still need its own form.

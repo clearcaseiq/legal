@@ -416,6 +416,7 @@ export const dropboxSignProvider: ESignatureProvider = {
       signedAt: status === 'signed' ? new Date(Number(ev.event_time) * 1000).toISOString() : null,
       clientSigned: partial || status === 'signed' ? true : undefined,
       rawType: ev.event_type,
+      idempotencyKey: `dropbox_sign:${ev.event_hash}`,
     }
   },
 
