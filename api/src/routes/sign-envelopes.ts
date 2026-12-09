@@ -291,10 +291,10 @@ router.get('/sessions/:token', signSessionLimiter as any, async (req: any, res: 
     }
     const { session, terminal } = await getSessionViewByRawToken(String(req.params.token || ''))
     const frozen = session.envelope.documents.find((d) => d.kind === 'frozen')
-    const consent = getConsentPayload()
+    const documentType = await resolveSignEnvelopeDocumentType(session.envelope)
+    const consent = getConsentPayload(documentType)
     const hasConsent = recipientHasCurrentConsent(session.envelope.consents, session.recipientId, consent)
     const hadPriorConsent = session.envelope.consents.some((c) => c.recipientId === session.recipientId)
-    const documentType = await resolveSignEnvelopeDocumentType(session.envelope)
     const base = {
       envelopeId: session.envelopeId,
       title: session.envelope.title,

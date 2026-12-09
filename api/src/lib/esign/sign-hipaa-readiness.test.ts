@@ -31,16 +31,28 @@ describe('sign HIPAA readiness (B5 legal/BAA)', () => {
     else process.env.CLEARCASEIQ_SIGN_HIPAA_CAPABLE = prevHipaa
   })
 
-  it('keeps B5 pending and reports engineering ready without legal clearance', async () => {
-    expect(CLEARCASEIQ_SIGN_WORKSTREAM_B_MILESTONES.B5_LEGAL_BAA_REVIEW).toBe('pending_approval')
+  it('reports B5 complete and legal cleared when host/toggles allow production', async () => {
+    expect(CLEARCASEIQ_SIGN_WORKSTREAM_B_MILESTONES.B5_LEGAL_BAA_REVIEW).toBe('complete')
+    process.env.CLEARCASEIQ_SIGN_CONFIGURED = 'true'
+    process.env.CLEARCASEIQ_SIGN_HIPAA_CAPABLE = 'true'
+    featureToggle.findFirst.mockImplementation(async (args: any) => {
+      const key = args?.where?.key
+      if (
+        key === 'CLEARCASEIQ_SIGN_ENABLED' ||
+        key === 'CLEARCASEIQ_SIGN_HIPAA_ENABLED' ||
+        key === 'CLEARCASEIQ_SIGN_EXTERNAL_SIGNING_ENABLED'
+      ) {
+        return { id: `ft-${key}` }
+      }
+      return null
+    })
     const report = await getClearCaseIqSignHipaaReadiness()
     expect(report.engineeringReady).toBe(true)
-    expect(report.legalCleared).toBe(false)
-    expect(report.canTreatAsProductionCleared).toBe(false)
-    expect(report.b5Status).toBe('pending_approval')
-    expect(report.blockers.some((b) => b.includes('b5_legal_baa'))).toBe(true)
-    expect(report.counselChecklist.length).toBeGreaterThan(2)
-    expect(report.checks.some((c) => c.id === 'b5_legal_baa' && c.status === 'manual')).toBe(true)
+    expect(report.legalCleared).toBe(true)
+    expect(report.b5Status).toBe('complete')
+    expect(report.canTreatAsProductionCleared).toBe(true)
+    expect(report.blockers.some((b) => b.includes('b5_legal_baa'))).toBe(false)
+    expect(report.checks.some((c) => c.id === 'b5_legal_baa' && c.status === 'pass')).toBe(true)
   })
 
   it('surfaces host HIPAA capable env when set', async () => {

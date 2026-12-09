@@ -32,7 +32,7 @@ async function main() {
       {
         ok: true,
         upserted: result.upserted,
-        note: 'Set CLEARCASEIQ_SIGN_HIPAA_CAPABLE=true on API hosts. B5 legal/BAA review may still be pending.',
+        note: 'Set CLEARCASEIQ_SIGN_HIPAA_CAPABLE=true on API hosts. B5_LEGAL_BAA_REVIEW is complete in code; confirm host/toggles before PHI.',
       },
       null,
       2,

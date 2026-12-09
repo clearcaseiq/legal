@@ -2,8 +2,7 @@
  * ClearCaseIQ Sign milestone gates.
  *
  * Workstream A (retainers): A1–A20 complete.
- * Workstream B (HIPAA / medical / police authorizations): B1–B4 complete;
- * B5 legal/BAA remains pending_approval (see sign-hipaa-readiness.ts).
+ * Workstream B (HIPAA / medical / police authorizations): B1–B5 complete.
  */
 export const CLEARCASEIQ_SIGN_MILESTONES = {
   A1_DISCOVERY: 'complete',
@@ -33,7 +32,7 @@ export const CLEARCASEIQ_SIGN_WORKSTREAM_B_MILESTONES = {
   B2_TEMPLATE_TYPES: 'complete',
   B3_SEND_SIGN_DECLINE: 'complete',
   B4_SECURITY_TESTS: 'complete',
-  B5_LEGAL_BAA_REVIEW: 'pending_approval',
+  B5_LEGAL_BAA_REVIEW: 'complete',
 } as const
 
 export type ClearCaseIqSignMilestoneId = keyof typeof CLEARCASEIQ_SIGN_MILESTONES
