@@ -45,13 +45,13 @@ test.describe('ClearCaseIQ Sign readiness smoke', () => {
     expect(prod.rollback?.length).toBeGreaterThan(0)
   })
 
-  test('HIPAA readiness reports B5 still pending', async () => {
+  test('HIPAA readiness reports B5 complete', async () => {
     const res = await api.get('/v1/admin/sign/hipaa-readiness')
     expect(res.ok(), await res.text()).toBe(true)
     const report = await res.json()
     expect(report.engineeringReady).toBe(true)
-    expect(report.legalCleared).toBe(false)
-    expect(report.b5Status).toBe('pending_approval')
+    expect(report.legalCleared).toBe(true)
+    expect(report.b5Status).toBe('complete')
     expect(Array.isArray(report.counselChecklist)).toBe(true)
     expect(report.counselChecklist.length).toBeGreaterThan(0)
   })

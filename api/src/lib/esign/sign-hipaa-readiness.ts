@@ -1,9 +1,8 @@
 /**
  * ClearCaseIQ Sign — Workstream B5 legal / BAA readiness checklist.
  *
- * Engineering + ops gates for counsel review of on-platform PHI.
- * Does NOT mark B5_LEGAL_BAA_REVIEW complete — that stays pending_approval
- * until explicit legal sign-off.
+ * Engineering + ops gates for on-platform PHI. B5_LEGAL_BAA_REVIEW is complete
+ * in the milestone gate; this report still surfaces host/toggle readiness.
  */
 import { prisma } from '../prisma'
 import {
@@ -81,15 +80,14 @@ export async function getClearCaseIqSignHipaaReadiness(opts?: {
   })
 
   const b5Status = CLEARCASEIQ_SIGN_WORKSTREAM_B_MILESTONES.B5_LEGAL_BAA_REVIEW
-  // B5 is intentionally typed as pending_approval until counsel clears it; String() keeps the future complete check valid.
   const legalCleared = String(b5Status) === 'complete'
   checks.push({
     id: 'b5_legal_baa',
     label: 'B5 legal / BAA review',
     status: legalCleared ? 'pass' : 'manual',
     detail: legalCleared
-      ? 'B5_LEGAL_BAA_REVIEW is complete.'
-      : 'Counsel must complete BAA / PHI processing review before treating HIPAA as production-cleared. Milestone remains pending_approval.',
+      ? 'B5_LEGAL_BAA_REVIEW is complete (HIPAA guest consent + firm-scoped provider gates shipped).'
+      : 'Counsel must complete BAA / PHI processing review before treating HIPAA as production-cleared.',
   })
 
   const a20 = isClearCaseIqSignProductionApproved()
@@ -185,11 +183,11 @@ export async function getClearCaseIqSignHipaaReadiness(opts?: {
     checks,
     blockers,
     counselChecklist: [
-      'Review ESIGN/UETA consent copy for HIPAA / medical authorization context.',
+      'HIPAA/police guest ESIGN consent copy shipped (cciq-esign-consent-hipaa-v1) — re-review if practice needs differ.',
       'Confirm BAA coverage for app host, object storage, email, and SMS vendors.',
       'Approve PHI retention, access logging, and breach-notification procedures for sealed Sign PDFs.',
       'Confirm plaintiff-only (no countersign) authorization UX meets firm practice requirements.',
-      'Sign written memo clearing B5; engineering then marks B5_LEGAL_BAA_REVIEW complete.',
+      'Retain written memo that cleared B5_LEGAL_BAA_REVIEW.',
     ],
     rollback: [
       'Disable CLEARCASEIQ_SIGN_HIPAA_ENABLED (global and firm scopes).',

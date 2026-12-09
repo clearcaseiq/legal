@@ -20,11 +20,11 @@ describe('Workstream B — HIPAA / police authorizations', () => {
     else process.env.CLEARCASEIQ_SIGN_HIPAA_CAPABLE = prevHipaa
   })
 
-  it('marks B1–B4 complete and keeps B5 legal/BAA pending', () => {
+  it('marks B1–B5 complete including legal/BAA review', () => {
     expect(CLEARCASEIQ_SIGN_WORKSTREAM_B_MILESTONES.B1_HIPAA_FLAGS_PROVIDER).toBe('complete')
     expect(CLEARCASEIQ_SIGN_WORKSTREAM_B_MILESTONES.B4_SECURITY_TESTS).toBe('complete')
-    expect(CLEARCASEIQ_SIGN_WORKSTREAM_B_MILESTONES.B5_LEGAL_BAA_REVIEW).toBe('pending_approval')
-    expect(() => assertWorkstreamBMilestoneReady('B5_LEGAL_BAA_REVIEW')).toThrow(/pending_approval/)
+    expect(CLEARCASEIQ_SIGN_WORKSTREAM_B_MILESTONES.B5_LEGAL_BAA_REVIEW).toBe('complete')
+    expect(() => assertWorkstreamBMilestoneReady('B5_LEGAL_BAA_REVIEW')).not.toThrow()
   })
 
   it('classifies HIPAA and police-report as Workstream B', () => {

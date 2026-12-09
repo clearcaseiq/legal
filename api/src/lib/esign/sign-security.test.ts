@@ -27,9 +27,21 @@ describe('ClearCaseIQ Sign security gates (A16)', () => {
 
   it('exposes a stable ESIGN consent version + text hash', () => {
     const consent = getConsentPayload()
-    expect(consent.version).toMatch(/^cciq-esign-consent/)
+    expect(consent.version).toBe('cciq-esign-consent-v1')
     expect(consent.text.length).toBeGreaterThan(40)
     expect(consent.textHash).toHaveLength(64)
+  })
+
+  it('uses a distinct HIPAA / police consent version and PHI framing', () => {
+    const hipaa = getConsentPayload('hipaa_authorization')
+    const police = getConsentPayload('police_report_authorization')
+    const retainer = getConsentPayload('retainer')
+    expect(hipaa.version).toBe('cciq-esign-consent-hipaa-v1')
+    expect(police.version).toBe('cciq-esign-consent-hipaa-v1')
+    expect(hipaa.textHash).toBe(police.textHash)
+    expect(hipaa.textHash).not.toBe(retainer.textHash)
+    expect(hipaa.text).toMatch(/protected health information|PHI/i)
+    expect(hipaa.text).toMatch(/decline/i)
   })
 
   it('requires current consent version + hash (re-prompt after copy bump)', () => {

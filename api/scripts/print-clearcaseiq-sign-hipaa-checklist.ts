@@ -16,7 +16,7 @@ async function main() {
   const report = await getClearCaseIqSignHipaaReadiness({ lawFirmId })
   console.log(JSON.stringify(report, null, 2))
   if (!report.legalCleared) {
-    console.error('\nB5 legal/BAA is still pending_approval. Counsel checklist is in counselChecklist.')
+    console.error('\nB5 legal/BAA is not production-cleared yet (see blockers / counselChecklist).')
     process.exitCode = 2
   } else if (!report.canTreatAsProductionCleared) {
     console.error('\nLegal cleared but production HIPAA still blocked. See blockers / envHints.')

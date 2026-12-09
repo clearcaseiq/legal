@@ -35,6 +35,17 @@ const CONSENT_TEXT = [
   'You need a device with a modern web browser and internet access to view and retain these records.',
 ].join(' ')
 
+/** Workstream B (HIPAA / police) consent — separate version so guests re-prompt after bump. */
+const HIPAA_CONSENT_VERSION = 'cciq-esign-consent-hipaa-v1'
+const HIPAA_CONSENT_TEXT = [
+  'By checking this box and continuing, you agree to conduct this medical authorization transaction electronically,',
+  'including receiving and signing HIPAA or police-report authorization documents electronically.',
+  'These documents may authorize disclosure of protected health information (PHI) or related records to your attorney.',
+  'You may request a paper copy, and you may withdraw electronic consent by contacting your attorney before signing.',
+  'You may decline this authorization without declining other documents in your case.',
+  'You need a device with a modern web browser and internet access to view and retain these records.',
+].join(' ')
+
 function sha256(buf: Buffer | string): string {
   return crypto.createHash('sha256').update(buf).digest('hex')
 }
@@ -517,7 +528,14 @@ export async function getSessionViewByRawToken(rawToken: string) {
   return { session: { ...session, status }, terminal }
 }
 
-export function getConsentPayload() {
+export function getConsentPayload(documentType?: string | null) {
+  if (documentType && isWorkstreamBDocumentType(documentType)) {
+    return {
+      version: HIPAA_CONSENT_VERSION,
+      text: HIPAA_CONSENT_TEXT,
+      textHash: sha256(HIPAA_CONSENT_TEXT),
+    }
+  }
   return {
     version: CONSENT_VERSION,
     text: CONSENT_TEXT,
@@ -545,7 +563,8 @@ export async function recordSessionConsent(params: {
   userAgent?: string | null
 }) {
   const session = await getSessionByRawToken(params.rawToken)
-  const consent = getConsentPayload()
+  const documentType = await resolveSignEnvelopeDocumentType(session.envelope)
+  const consent = getConsentPayload(documentType)
   if (recipientHasCurrentConsent(session.envelope.consents, session.recipientId, consent)) {
     return { ok: true, consentVersion: consent.version, alreadyAccepted: true }
   }
