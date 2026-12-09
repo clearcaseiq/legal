@@ -16,7 +16,7 @@ import { isSmsSuppressed } from './sms-opt-out'
 import { canReceiveInboundMedia, sendSms } from './sms'
 import { deliverDirectNotification } from './platform-notifications'
 import { notifyPlaintiffInApp } from './case-notifications'
-import { listESignatureProviders } from './esign'
+import { listESignatureProvidersForFirm } from './esign'
 import { createHipaaAuthorizationEnvelope, createRetainerAgreementEnvelope } from './esign/esign-service'
 import { sendFirmTemplateForLead } from './esign/send-firm-template'
 import { resolveDefaultContingency } from './esign/essential-fields'
@@ -111,8 +111,9 @@ export function clientPacketMessage(params: {
   return lines.join('\n')
 }
 
-function hipaaProviderId(): string | null {
-  return listESignatureProviders().find((p) => p.configured && p.hipaaCapable)?.id || null
+async function hipaaProviderId(lawFirmId?: string | null): Promise<string | null> {
+  const providers = await listESignatureProvidersForFirm(lawFirmId)
+  return providers.find((p) => p.configured && p.hipaaCapable)?.id || null
 }
 
 export async function sendClientPacket(params: SendClientPacketParams): Promise<SendClientPacketResult> {
@@ -181,9 +182,12 @@ export async function sendClientPacket(params: SendClientPacketParams): Promise<
   const failed: Array<{ type: PacketSignType; error: string }> = []
   for (const item of sign) {
     try {
-      const providerId = item.type === 'hipaa_authorization' ? hipaaProviderId() : null
+      const providerId =
+        item.type === 'hipaa_authorization' ? await hipaaProviderId(params.attorney.lawFirmId) : null
       if (item.type === 'hipaa_authorization' && !providerId) {
-        throw new Error('HIPAA authorizations need a HIPAA-capable e-signature provider, and none is configured.')
+        throw new Error(
+          'HIPAA authorizations need a HIPAA-capable e-signature provider for this firm, and none is enabled.',
+        )
       }
       const countersigner = item.type === 'retainer' ? params.countersigner || null : null
       let envelope: { id: string; title: string }

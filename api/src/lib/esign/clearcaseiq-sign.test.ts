@@ -9,7 +9,11 @@ vi.mock('./clearcaseiq-sign-flags', () => ({
 import { clearcaseiqSignProvider, assertClearCaseIqSignDocumentAllowed } from './clearcaseiq-sign'
 import { toDocumentEnvelopeStatus } from './document-envelope-bridge'
 import { ESignNotConfiguredError } from './types'
-import { getESignatureProvider, listESignatureProviders } from './index'
+import {
+  getESignatureProvider,
+  listESignatureProviders,
+  listESignatureProvidersForFirm,
+} from './index'
 import {
   isClearCaseIqSignHipaaCapableEnv,
   isClearCaseIqSignHipaaEnabled,
@@ -45,6 +49,29 @@ describe('clearcaseiq_sign provider', () => {
     expect(clearcaseiqSignProvider.meta().hipaaCapable).toBe(false)
     vi.mocked(isClearCaseIqSignHipaaCapableEnv).mockReturnValue(true)
     expect(clearcaseiqSignProvider.meta().hipaaCapable).toBe(true)
+  })
+
+  it('firm-scoped list hides HIPAA until firm toggle is on', async () => {
+    process.env.CLEARCASEIQ_SIGN_CONFIGURED = 'true'
+    vi.mocked(isClearCaseIqSignHipaaCapableEnv).mockReturnValue(true)
+    vi.mocked(isClearCaseIqSignHipaaEnabled).mockResolvedValue(false)
+    vi.mocked(isClearCaseIqSignRetainersEnabled).mockResolvedValue(true)
+    const forFirm = await listESignatureProvidersForFirm('firm-1')
+    const cciq = forFirm.find((p) => p.id === 'clearcaseiq_sign')
+    expect(cciq?.configured).toBe(true)
+    expect(cciq?.hipaaCapable).toBe(false)
+
+    vi.mocked(isClearCaseIqSignHipaaEnabled).mockResolvedValue(true)
+    const enabled = await listESignatureProvidersForFirm('firm-1')
+    expect(enabled.find((p) => p.id === 'clearcaseiq_sign')?.hipaaCapable).toBe(true)
+  })
+
+  it('firm-scoped list marks ClearCaseIQ Sign unconfigured when firm toggles are off', async () => {
+    process.env.CLEARCASEIQ_SIGN_CONFIGURED = 'true'
+    vi.mocked(isClearCaseIqSignRetainersEnabled).mockResolvedValue(false)
+    vi.mocked(isClearCaseIqSignHipaaEnabled).mockResolvedValue(false)
+    const forFirm = await listESignatureProvidersForFirm('firm-1')
+    expect(forFirm.find((p) => p.id === 'clearcaseiq_sign')?.configured).toBe(false)
   })
 
   it('rejects HIPAA document types when HIPAA env is off', () => {

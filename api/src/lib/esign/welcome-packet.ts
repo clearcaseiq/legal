@@ -13,7 +13,7 @@ import {
   getWelcomePacketContents,
   markSendRetainerTaskDone,
 } from '../intake-acquire'
-import { listESignatureProviders } from './index'
+import { listESignatureProvidersForFirm } from './index'
 import {
   createHipaaAuthorizationEnvelope,
   createOnboardingPacket,
@@ -77,8 +77,8 @@ export async function sendWelcomePacketForLead(params: {
     )
   }
 
-  const configured = listESignatureProviders().filter((p) => p.configured)
-  // Prefer ClearCaseIQ Sign when configured (and HIPAA-capable if the packet includes HIPAA).
+  const configured = (await listESignatureProvidersForFirm(attorney.lawFirmId)).filter((p) => p.configured)
+  // Prefer ClearCaseIQ Sign when firm-enabled (and HIPAA-capable if the packet includes HIPAA).
   const cciq = configured.find((p) => p.id === 'clearcaseiq_sign')
   const provider = contents.hipaa
     ? (cciq?.hipaaCapable ? cciq : configured.find((p) => p.hipaaCapable)) || null
@@ -88,7 +88,7 @@ export async function sendWelcomePacketForLead(params: {
       ? new WelcomePacketError(
           'no_hipaa_provider',
           422,
-          'The welcome packet includes a HIPAA authorization. Connect a HIPAA-capable signature tool first.',
+          'The welcome packet includes a HIPAA authorization. Enable ClearCaseIQ Sign HIPAA for this firm, or connect Dropbox Sign / Documenso first.',
         )
       : new WelcomePacketError('no_provider', 422, 'Connect a signature tool before sending the welcome packet.')
   }

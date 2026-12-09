@@ -13,7 +13,7 @@ import { computeMarketplacePerformance, computeMarketplacePerformanceByAttorney 
 import { createNotificationEvent } from '../lib/platform-notifications'
 import { DECLINE_LEARNING_WINDOW_DAYS, describeDeclineLearning, loadDeclineLearning } from '../lib/decline-learning'
 import { createEnvelopeForLead } from '../lib/esign/esign-service'
-import { listESignatureProviders } from '../lib/esign'
+import { listESignatureProvidersForFirm } from '../lib/esign'
 import type { SignableDocumentType } from '../lib/esign/types'
 import {
   completeWelcomePacketForLead,
@@ -3592,7 +3592,7 @@ router.get('/templates', authMiddleware as any, async (req: any, res: Response) 
     res.json({
       canManage,
       categories: TEMPLATE_CATEGORIES,
-      providers: listESignatureProviders(),
+      providers: await listESignatureProvidersForFirm(context.lawFirmId),
       recipients,
       templates: templates.map(serializeTemplate),
     })

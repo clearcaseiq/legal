@@ -12,7 +12,7 @@ import { recordHipaaConsent } from '../hipaa-consent'
 import { logger } from '../logger'
 import { webUrl } from '../app-url'
 import { ensureReferenceCode } from '../case-reference'
-import { getESignatureProvider } from './index'
+import { getESignatureProvider, isProviderHipaaCapableForFirm } from './index'
 import { renderHipaaAuthorizationPdf } from './hipaa-authorization'
 import { renderPoliceReportAuthorizationPdf } from './police-report-authorization'
 import { renderRetainerAgreementPdf } from './retainer-agreement'
@@ -190,11 +190,18 @@ export async function createEnvelopeForLead(params: CreateEnvelopeParams) {
   const provider = getESignatureProvider(params.providerId)
 
   // Workstream B authorizations (HIPAA + police) are sensitive and may include PHI.
-  // Only allow tools that declare meta().hipaaCapable (BAA or self-hosted / ClearCaseIQ Sign).
-  if (isWorkstreamBDocumentType(params.documentType) && !provider.meta().hipaaCapable) {
-    throw new Error(
-      `Provider "${provider.id}" is not HIPAA-capable; a signed BAA or self-hosted deployment is required for ${params.documentType}`
-    )
+  // Firm-scoped ClearCaseIQ Sign HIPAA must be on; Dropbox/Documenso stay env/BAA gated via meta.
+  if (isWorkstreamBDocumentType(params.documentType)) {
+    const sender = await prisma.attorney.findUnique({
+      where: { id: params.attorneyId },
+      select: { lawFirmId: true },
+    })
+    const hipaaOk = await isProviderHipaaCapableForFirm(provider.id, sender?.lawFirmId || null)
+    if (!hipaaOk) {
+      throw new Error(
+        `Provider "${provider.id}" is not HIPAA-capable for this firm; enable ClearCaseIQ Sign HIPAA or use a BAA-backed provider for ${params.documentType}`,
+      )
+    }
   }
 
   const countersigner = await resolveCountersigner(params)
@@ -991,9 +998,14 @@ export async function createOnboardingPacket(params: OnboardingPacketParams) {
   const provider = getESignatureProvider(params.providerId)
   // Checked before anything is sent, so a non-HIPAA provider cannot leave a
   // retainer out with the client and the authorization missing.
-  if (!provider.meta().hipaaCapable) {
+  const sender = await prisma.attorney.findUnique({
+    where: { id: params.attorneyId },
+    select: { lawFirmId: true },
+  })
+  const hipaaOk = await isProviderHipaaCapableForFirm(provider.id, sender?.lawFirmId || null)
+  if (!hipaaOk) {
     throw new Error(
-      `Provider "${provider.id}" is not HIPAA-capable; a signed BAA or self-hosted deployment is required for HIPAA authorizations`
+      `Provider "${provider.id}" is not HIPAA-capable for this firm; enable ClearCaseIQ Sign HIPAA or use a BAA-backed provider for HIPAA authorizations`,
     )
   }
 

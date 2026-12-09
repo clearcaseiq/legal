@@ -9,6 +9,11 @@
  * Dropbox/Documenso credentials are missing (Workstream A / QA opt-in only).
  */
 import { clearcaseiqSignProvider } from './clearcaseiq-sign'
+import {
+  isClearCaseIqSignHipaaCapableEnv,
+  isClearCaseIqSignHipaaEnabled,
+  isClearCaseIqSignRetainersEnabled,
+} from './clearcaseiq-sign-flags'
 import { documensoProvider } from './documenso'
 import { dropboxSignProvider } from './dropbox-sign'
 import {
@@ -61,6 +66,60 @@ export function isESignatureConfigured(): boolean {
 /** Metadata for every known provider (drives a settings/connect UI). */
 export function listESignatureProviders(): ESignProviderMeta[] {
   return [dropboxSignProvider.meta(), documensoProvider.meta(), clearcaseiqSignProvider.meta()]
+}
+
+/**
+ * Provider metadata scoped to a law firm.
+ *
+ * Host env alone can make ClearCaseIQ Sign look HIPAA-capable for every firm.
+ * Firm FeatureToggles decide whether that firm may actually send; this list
+ * mirrors that so the picker / welcome packet do not advertise a dead option.
+ */
+export async function listESignatureProvidersForFirm(
+  lawFirmId?: string | null,
+): Promise<ESignProviderMeta[]> {
+  const base = listESignatureProviders()
+  return Promise.all(
+    base.map(async (meta) => {
+      if (meta.id !== 'clearcaseiq_sign') return meta
+      return enrichClearCaseIqSignMetaForFirm(meta, lawFirmId)
+    }),
+  )
+}
+
+/** Apply firm retainers/HIPAA toggles onto ClearCaseIQ Sign provider meta. */
+export async function enrichClearCaseIqSignMetaForFirm(
+  meta: ESignProviderMeta,
+  lawFirmId?: string | null,
+): Promise<ESignProviderMeta> {
+  if (!meta.configured) {
+    return { ...meta, hipaaCapable: false }
+  }
+  const [retainers, hipaa] = await Promise.all([
+    isClearCaseIqSignRetainersEnabled(lawFirmId),
+    isClearCaseIqSignHipaaEnabled(lawFirmId),
+  ])
+  const hipaaCapable = isClearCaseIqSignHipaaCapableEnv() && hipaa
+  const configured = retainers || hipaa
+  return {
+    ...meta,
+    configured,
+    hipaaCapable,
+    notes: hipaaCapable
+      ? 'ClearCaseIQ Sign (retainers + HIPAA). One PDF per envelope. PHI is processed on-platform for this firm.'
+      : retainers
+        ? 'ClearCaseIQ Sign retainers enabled for this firm. Enable CLEARCASEIQ_SIGN_HIPAA_* for Workstream B HIPAA.'
+        : 'ClearCaseIQ Sign is configured on the host but not enabled for this firm yet.',
+  }
+}
+
+/** True when the named provider is HIPAA-capable for this firm (env + toggles). */
+export async function isProviderHipaaCapableForFirm(
+  providerId: string,
+  lawFirmId?: string | null,
+): Promise<boolean> {
+  const providers = await listESignatureProvidersForFirm(lawFirmId)
+  return Boolean(providers.find((p) => p.id === providerId)?.hipaaCapable)
 }
 
 export * from './types'
