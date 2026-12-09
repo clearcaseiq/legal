@@ -5,6 +5,10 @@
  *
  * The client is told once for the whole packet — email, text and dashboard —
  * by the batched notifier in `signature-request-notify.ts`.
+ *
+ * Providers are chosen per document: ClearCaseIQ Sign is preferred for
+ * retainers (and non-HIPAA templates) when firm-enabled; HIPAA docs require a
+ * HIPAA-capable provider so Dropbox can cover HIPAA until CCIQ HIPAA is on.
  */
 import { prisma } from '../prisma'
 import { readClaimantContact } from '../claimant-contact'
@@ -19,8 +23,9 @@ import {
   createOnboardingPacket,
   createRetainerAgreementEnvelope,
 } from './esign-service'
-import { sendFirmTemplateForLead } from './send-firm-template'
+import { sendFirmTemplateForLead, serializeFirmTemplateForSend } from './send-firm-template'
 import { fullName } from './firm-template-doc'
+import { isWorkstreamBDocumentType } from './milestone-gate'
 
 export type WelcomePacketErrorCode =
   | 'missing_client_contact'
@@ -39,6 +44,13 @@ export class WelcomePacketError extends Error {
   ) {
     super(message)
   }
+}
+
+function preferredProviderId(
+  providers: Awaited<ReturnType<typeof listESignatureProvidersForFirm>>,
+  opts?: { requireHipaaCapable?: boolean },
+): string | null {
+  return preferClearCaseIqSignProviders(providers, opts)[0]?.id || null
 }
 
 export async function sendWelcomePacketForLead(params: {
@@ -78,17 +90,21 @@ export async function sendWelcomePacketForLead(params: {
   }
 
   const providers = await listESignatureProvidersForFirm(attorney.lawFirmId)
-  // Prefer ClearCaseIQ Sign when firm-enabled (and HIPAA-capable if the packet includes HIPAA).
-  const provider =
-    preferClearCaseIqSignProviders(providers, { requireHipaaCapable: contents.hipaa })[0] || null
-  if (!provider) {
-    throw contents.hipaa
-      ? new WelcomePacketError(
-          'no_hipaa_provider',
-          422,
-          'The welcome packet includes a HIPAA authorization. Enable ClearCaseIQ Sign HIPAA for this firm, or connect Dropbox Sign / Documenso first.',
-        )
-      : new WelcomePacketError('no_provider', 422, 'Connect a signature tool before sending the welcome packet.')
+  const retainerProviderId = preferredProviderId(providers, { requireHipaaCapable: false })
+  const hipaaProviderId = preferredProviderId(providers, { requireHipaaCapable: true })
+
+  if (contents.retainer && !retainerProviderId) {
+    throw new WelcomePacketError('no_provider', 422, 'Connect a signature tool before sending the welcome packet.')
+  }
+  if (contents.hipaa && !hipaaProviderId) {
+    throw new WelcomePacketError(
+      'no_hipaa_provider',
+      422,
+      'The welcome packet includes a HIPAA authorization. Enable ClearCaseIQ Sign HIPAA for this firm, or connect Dropbox Sign / Documenso first.',
+    )
+  }
+  if (!contents.retainer && !contents.hipaa && !retainerProviderId && !hipaaProviderId) {
+    throw new WelcomePacketError('no_provider', 422, 'Connect a signature tool before sending the welcome packet.')
   }
 
   const open = await prisma.documentEnvelope.findMany({
@@ -120,22 +136,54 @@ export async function sendWelcomePacketForLead(params: {
     firmName: withFirm?.lawFirm?.name || withFirm?.name || undefined,
     contingencyPercent: Number.isFinite(envPct) && envPct > 0 ? envPct : 33.33,
   }
-  const base = { leadId, attorneyId: attorney.id, providerId: provider.id, caseRef: leadId, signerName, signerEmail }
+  const base = { leadId, attorneyId: attorney.id, caseRef: leadId, signerName, signerEmail }
 
   const result: { retainer?: unknown; hipaa?: unknown } = {}
   if (contents.retainer && contents.hipaa) {
-    Object.assign(result, await createOnboardingPacket({ ...base, ...retainerTerms }))
+    // No shared providerId — createOnboardingPacket resolves per document.
+    Object.assign(
+      result,
+      await createOnboardingPacket({
+        ...base,
+        ...retainerTerms,
+        retainerProviderId: retainerProviderId || undefined,
+        hipaaProviderId: hipaaProviderId || undefined,
+      }),
+    )
   } else if (contents.retainer) {
-    result.retainer = await createRetainerAgreementEnvelope({ ...base, ...retainerTerms })
+    result.retainer = await createRetainerAgreementEnvelope({
+      ...base,
+      ...retainerTerms,
+      providerId: retainerProviderId || undefined,
+    })
   } else if (contents.hipaa) {
-    result.hipaa = await createHipaaAuthorizationEnvelope(base)
+    result.hipaa = await createHipaaAuthorizationEnvelope({
+      ...base,
+      providerId: hipaaProviderId || undefined,
+    })
   }
 
   const templates: unknown[] = []
   const failed: { templateId: string; error: string }[] = []
   if (contents.templateIds.length && attorney.lawFirmId) {
+    const rows = await (prisma as any).firmTemplate.findMany({
+      where: { id: { in: contents.templateIds }, lawFirmId: attorney.lawFirmId },
+    })
+    const byId = new Map(rows.map((row: any) => [row.id, serializeFirmTemplateForSend(row)]))
     for (const templateId of contents.templateIds) {
       try {
+        const meta = byId.get(templateId) as ReturnType<typeof serializeFirmTemplateForSend> | undefined
+        const docType = meta?.suggestedDocumentType || 'other'
+        const requireHipaa = isWorkstreamBDocumentType(docType)
+        const providerId = preferredProviderId(providers, { requireHipaaCapable: requireHipaa })
+        if (requireHipaa && !providerId) {
+          throw new Error(
+            'HIPAA authorizations need a HIPAA-capable e-signature provider for this firm, and none is enabled.',
+          )
+        }
+        if (!providerId) {
+          throw new Error('No e-signature provider is configured for this firm.')
+        }
         templates.push(
           await sendFirmTemplateForLead({
             templateId,
@@ -144,7 +192,7 @@ export async function sendWelcomePacketForLead(params: {
             attorneyId: attorney.id,
             signerName,
             signerEmail,
-            providerId: provider.id,
+            providerId,
           }),
         )
       } catch (err) {

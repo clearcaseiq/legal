@@ -1039,7 +1039,16 @@ export interface OnboardingPacketParams {
   attorneyId: string
   signerName: string
   signerEmail: string
+  /**
+   * Explicit provider for both docs (Signatures UI picker). When omitted,
+   * retainer and HIPAA each resolve independently so ClearCaseIQ Sign can own
+   * the retainer while HIPAA falls back to Dropbox until firm HIPAA is on.
+   */
   providerId?: string
+  /** Override provider for the retainer only. */
+  retainerProviderId?: string
+  /** Override provider for the HIPAA authorization only. */
+  hipaaProviderId?: string
   caseRef?: string
   // Retainer terms
   firmName?: string
@@ -1065,27 +1074,52 @@ export interface OnboardingPacketParams {
  * retainer runs client-then-attorney and the HIPAA authorization completes the
  * moment the client signs it, or is declined on its own. The client still hears
  * from us once, about both.
+ *
+ * Providers are chosen per document unless the caller passes an explicit
+ * `providerId` (UI pick). That way acquire/welcome can put retainers on
+ * ClearCaseIQ Sign while HIPAA still uses a BAA-backed provider when CCIQ
+ * HIPAA is not enabled for the firm.
  */
 export async function createOnboardingPacket(params: OnboardingPacketParams) {
   const sender = await prisma.attorney.findUnique({
     where: { id: params.attorneyId },
     select: { lawFirmId: true },
   })
-  const resolvedProviderId =
-    params.providerId ||
-    (await resolvePreferredProviderIdForFirm(sender?.lawFirmId || null, {
-      requireHipaaCapable: true,
-    })) ||
-    undefined
-  const provider = getESignatureProvider(resolvedProviderId)
-  // Checked before anything is sent, so a non-HIPAA provider cannot leave a
-  // retainer out with the client and the authorization missing.
-  const hipaaOk = await isProviderHipaaCapableForFirm(provider.id, sender?.lawFirmId || null)
-  if (!hipaaOk) {
+  const lawFirmId = sender?.lawFirmId || null
+
+  let retainerProviderId = params.retainerProviderId
+  let hipaaProviderId = params.hipaaProviderId
+  if (params.providerId && !retainerProviderId && !hipaaProviderId) {
+    // Explicit picker choice applies to both envelopes.
+    retainerProviderId = params.providerId
+    hipaaProviderId = params.providerId
+  } else {
+    retainerProviderId =
+      retainerProviderId ||
+      (await resolvePreferredProviderIdForFirm(lawFirmId, { requireHipaaCapable: false })) ||
+      undefined
+    hipaaProviderId =
+      hipaaProviderId ||
+      (await resolvePreferredProviderIdForFirm(lawFirmId, { requireHipaaCapable: true })) ||
+      undefined
+  }
+
+  if (!hipaaProviderId) {
     throw new Error(
-      `Provider "${provider.id}" is not HIPAA-capable for this firm; enable ClearCaseIQ Sign HIPAA or use a BAA-backed provider for HIPAA authorizations`,
+      'HIPAA authorizations need a HIPAA-capable e-signature provider for this firm; enable ClearCaseIQ Sign HIPAA or use a BAA-backed provider',
     )
   }
+  // Checked before anything is sent, so a non-HIPAA provider cannot leave a
+  // retainer out with the client and the authorization missing.
+  const hipaaOk = await isProviderHipaaCapableForFirm(hipaaProviderId, lawFirmId)
+  if (!hipaaOk) {
+    throw new Error(
+      `Provider "${hipaaProviderId}" is not HIPAA-capable for this firm; enable ClearCaseIQ Sign HIPAA or use a BAA-backed provider for HIPAA authorizations`,
+    )
+  }
+  // Ensure the retainer provider id is real before we create either envelope.
+  getESignatureProvider(retainerProviderId)
+  getESignatureProvider(hipaaProviderId)
 
   const retainer = await createRetainerAgreementEnvelope({
     leadId: params.leadId,
@@ -1098,7 +1132,7 @@ export async function createOnboardingPacket(params: OnboardingPacketParams) {
     costsResponsibility: params.costsResponsibility,
     scope: params.scope,
     caseRef: params.caseRef,
-    providerId: provider.id,
+    providerId: retainerProviderId,
     countersigner: params.countersigner || null,
     notify: false,
   })
@@ -1113,7 +1147,7 @@ export async function createOnboardingPacket(params: OnboardingPacketParams) {
       recordsCustodian: params.recordsCustodian,
       recordsDateRange: params.recordsDateRange,
       caseRef: params.caseRef,
-      providerId: provider.id,
+      providerId: hipaaProviderId,
       notify: false,
     })
     notifyPlaintiffSignatureRequestedSafe([retainer.id, hipaa.id])
