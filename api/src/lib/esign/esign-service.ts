@@ -17,10 +17,15 @@ import {
   isProviderHipaaCapableForFirm,
   resolvePreferredProviderIdForFirm,
 } from './index'
+import {
+  listDropboxSignApiKeysForWebhookVerification,
+  resolveDropboxApiKeyForFirm,
+} from './connections'
+import { withDropboxApiKey, withDropboxApiKeyCandidates } from './dropbox-sign'
 import { renderHipaaAuthorizationPdf } from './hipaa-authorization'
 import { renderPoliceReportAuthorizationPdf } from './police-report-authorization'
 import { renderRetainerAgreementPdf } from './retainer-agreement'
-import type { EnvelopeStatus, SignableDocumentType } from './types'
+import { ESignNotConfiguredError, type EnvelopeStatus, type SignableDocumentType } from './types'
 import { requiresCountersign, type AbsoluteField } from './signature-fields'
 import { ensureLocalCopy, persistUpload } from '../object-storage'
 import { notifyPlaintiffSignatureRequestedSafe } from './signature-request-notify'
@@ -29,6 +34,31 @@ import { AGREEMENT_CATEGORY } from '../evidence-supporting'
 import { isWorkstreamBDocumentType } from './milestone-gate'
 
 const SIGNED_DIR = path.join(process.cwd(), 'uploads', 'signed-documents')
+
+/** Resolve the sending attorney's firm for BYO Dropbox credential lookup. */
+async function lawFirmIdForAttorney(attorneyId: string | null | undefined): Promise<string | null> {
+  if (!attorneyId) return null
+  const row = await prisma.attorney.findUnique({
+    where: { id: attorneyId },
+    select: { lawFirmId: true },
+  })
+  return row?.lawFirmId || null
+}
+
+/**
+ * Run provider work under firm Dropbox credentials when applicable.
+ * ClearCaseIQ Sign / Documenso ignore this and call through unchanged.
+ */
+async function withResolvedProviderCredentials<T>(
+  providerId: string,
+  lawFirmId: string | null | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (providerId !== 'dropbox_sign') return fn()
+  const key = await resolveDropboxApiKeyForFirm(lawFirmId)
+  if (!key) throw new ESignNotConfiguredError('dropbox_sign')
+  return withDropboxApiKey(key, fn)
+}
 
 /** The Case ID printed on signable documents: the case's reference code, the same one every screen shows. */
 async function caseIdForLead(leadId: string, fallback?: string): Promise<string | undefined> {
@@ -165,7 +195,10 @@ export async function ensureSignedFile(envelopeId: string): Promise<string | nul
 
   try {
     const provider = getESignatureProvider(envelope.provider)
-    const buf = await provider.downloadSigned(envelope.externalEnvelopeId)
+    const lawFirmId = await lawFirmIdForAttorney(envelope.attorneyId)
+    const buf = await withResolvedProviderCredentials(provider.id, lawFirmId, () =>
+      provider.downloadSigned(envelope.externalEnvelopeId as string),
+    )
     if (!fs.existsSync(SIGNED_DIR)) fs.mkdirSync(SIGNED_DIR, { recursive: true })
     const dest = path.join(SIGNED_DIR, `${envelope.id}.pdf`)
     fs.writeFileSync(dest, buf)
@@ -241,26 +274,28 @@ export async function createEnvelopeForLead(params: CreateEnvelopeParams) {
   })
 
   try {
-    const result = await provider.createEnvelope({
-      documentType: params.documentType,
-      title: params.title,
-      signerName: params.signerName,
-      signerEmail: params.signerEmail,
-      countersigner,
-      filePath: params.filePath,
-      fieldMode: params.fieldMode ?? null,
-      placedFields: params.placedFields,
-      allowDecline:
-        params.allowDecline ??
-        (params.documentType === 'hipaa_authorization' ||
-          params.documentType === 'police_report_authorization'),
-      reference: envelope.id,
-      metadata: {
-        leadId: params.leadId,
-        attorneyId: params.attorneyId,
-        envelopeId: envelope.id,
-      },
-    })
+    const result = await withResolvedProviderCredentials(provider.id, sender?.lawFirmId || null, () =>
+      provider.createEnvelope({
+        documentType: params.documentType,
+        title: params.title,
+        signerName: params.signerName,
+        signerEmail: params.signerEmail,
+        countersigner,
+        filePath: params.filePath,
+        fieldMode: params.fieldMode ?? null,
+        placedFields: params.placedFields,
+        allowDecline:
+          params.allowDecline ??
+          (params.documentType === 'hipaa_authorization' ||
+            params.documentType === 'police_report_authorization'),
+        reference: envelope.id,
+        metadata: {
+          leadId: params.leadId,
+          attorneyId: params.attorneyId,
+          envelopeId: envelope.id,
+        },
+      }),
+    )
 
     const nextStatus: EnvelopeStatus = result.status === 'draft' ? 'sent' : result.status
     const sent = await prisma.documentEnvelope.update({
@@ -498,7 +533,13 @@ export async function applyEsignWebhook(
   headers: Record<string, string>
 ) {
   const provider = getESignatureProvider(providerId)
-  const event = provider.parseWebhook(rawBody, headers)
+  const event =
+    providerId === 'dropbox_sign'
+      ? await withDropboxApiKeyCandidates(
+          await listDropboxSignApiKeysForWebhookVerification(),
+          () => provider.parseWebhook(rawBody, headers),
+        )
+      : provider.parseWebhook(rawBody, headers)
   if (!event) return null
 
   const payloadHash = crypto.createHash('sha256').update(rawBody).digest('hex')
@@ -613,7 +654,10 @@ async function finalizeStatusTransition(
   let signedFilePath = envelope.signedFilePath
   if (status === 'signed' && !signedFilePath && envelope.externalEnvelopeId) {
     try {
-      const buf = await provider.downloadSigned(envelope.externalEnvelopeId)
+      const lawFirmId = await lawFirmIdForAttorney(envelope.attorneyId)
+      const buf = await withResolvedProviderCredentials(provider.id, lawFirmId, () =>
+        provider.downloadSigned(envelope.externalEnvelopeId as string),
+      )
       if (!fs.existsSync(SIGNED_DIR)) fs.mkdirSync(SIGNED_DIR, { recursive: true })
       const dest = path.join(SIGNED_DIR, `${envelope.id}.pdf`)
       fs.writeFileSync(dest, buf)
@@ -732,7 +776,10 @@ export const OPEN_ENVELOPE_STATUSES: readonly EnvelopeStatus[] = Array.from(OPEN
 export async function syncEnvelopeStatus(env: EnvelopeRow): Promise<boolean> {
   try {
     const provider = getESignatureProvider(env.provider)
-    const result = await provider.getStatus(env.externalEnvelopeId as string)
+    const lawFirmId = await lawFirmIdForAttorney(env.attorneyId)
+    const result = await withResolvedProviderCredentials(provider.id, lawFirmId, () =>
+      provider.getStatus(env.externalEnvelopeId as string),
+    )
     const newlyClientSigned = Boolean(result.clientSigned && !env.clientSignedAt)
     if (result.status === (env.status as EnvelopeStatus) && !newlyClientSigned) return false
     await finalizeStatusTransition(env, result.status, result.signedAt, result.clientSigned)
@@ -781,7 +828,12 @@ export async function voidEnvelope(envelopeId: string, leadId: string, attorneyI
   }
   const provider = getESignatureProvider(env.provider)
   if (!provider.voidEnvelope) throw new Error(`Provider "${provider.id}" does not support voiding envelopes`)
-  if (env.externalEnvelopeId) await provider.voidEnvelope(env.externalEnvelopeId)
+  if (env.externalEnvelopeId) {
+    const lawFirmId = await lawFirmIdForAttorney(env.attorneyId)
+    await withResolvedProviderCredentials(provider.id, lawFirmId, () =>
+      provider.voidEnvelope!(env.externalEnvelopeId as string),
+    )
+  }
   const updated = await prisma.documentEnvelope.update({ where: { id: env.id }, data: { status: 'voided' } })
   void emitCaseUpdatedForLead(leadId, 'signature_voided')
   return updated
@@ -804,7 +856,10 @@ export async function deleteEnvelope(envelopeId: string, leadId: string, attorne
     if (!provider.voidEnvelope) {
       throw new Error(`Provider "${provider.id}" does not support cancelling requests, so this one can't be deleted yet`)
     }
-    await provider.voidEnvelope(env.externalEnvelopeId)
+    const lawFirmId = await lawFirmIdForAttorney(env.attorneyId)
+    await withResolvedProviderCredentials(provider.id, lawFirmId, () =>
+      provider.voidEnvelope!(env.externalEnvelopeId as string),
+    )
     await prisma.documentEnvelope.updateMany({
       where: {
         provider: env.provider,
@@ -836,7 +891,10 @@ export async function remindEnvelope(envelopeId: string, leadId: string, attorne
   const provider = getESignatureProvider(env.provider)
   if (!provider.sendReminder) throw new Error(`Provider "${provider.id}" does not support reminders`)
   if (!env.externalEnvelopeId) throw new Error('Envelope has not been sent yet')
-  await provider.sendReminder(env.externalEnvelopeId)
+  const remindFirmId = await lawFirmIdForAttorney(env.attorneyId)
+  await withResolvedProviderCredentials(provider.id, remindFirmId, () =>
+    provider.sendReminder!(env.externalEnvelopeId as string),
+  )
   if (sign) {
     const { recordSignatureNotification } = await import('./signature-notification-outbox')
     await recordSignatureNotification({
@@ -867,7 +925,10 @@ export async function correctSignerEmail(
     throw new Error(`Provider "${provider.id}" does not support correcting the recipient email`)
   }
   if (!env.externalEnvelopeId) throw new Error('Envelope has not been sent yet')
-  await provider.updateSignerEmail(env.externalEnvelopeId, email, name)
+  const correctFirmId = await lawFirmIdForAttorney(env.attorneyId)
+  await withResolvedProviderCredentials(provider.id, correctFirmId, () =>
+    provider.updateSignerEmail!(env.externalEnvelopeId as string, email, name),
+  )
   return prisma.documentEnvelope.update({
     where: { id: env.id },
     data: { signerEmail: email, ...(name ? { signerName: name } : {}) },

@@ -86,6 +86,9 @@ export function preferClearCaseIqSignProviders(
  * Host env alone can make ClearCaseIQ Sign look HIPAA-capable for every firm.
  * Firm FeatureToggles decide whether that firm may actually send; this list
  * mirrors that so the picker / welcome packet do not advertise a dead option.
+ *
+ * Dropbox Sign is configured for a firm when they connected their own API key
+ * (BYO) or when the host still has DROPBOX_SIGN_API_KEY as a fallback.
  */
 export async function listESignatureProvidersForFirm(
   lawFirmId?: string | null,
@@ -93,10 +96,30 @@ export async function listESignatureProvidersForFirm(
   const base = listESignatureProviders()
   return Promise.all(
     base.map(async (meta) => {
-      if (meta.id !== 'clearcaseiq_sign') return meta
-      return enrichClearCaseIqSignMetaForFirm(meta, lawFirmId)
+      if (meta.id === 'clearcaseiq_sign') return enrichClearCaseIqSignMetaForFirm(meta, lawFirmId)
+      if (meta.id === 'dropbox_sign') return enrichDropboxSignMetaForFirm(meta, lawFirmId)
+      return meta
     }),
   )
+}
+
+/** Apply firm BYO Dropbox connection onto Dropbox Sign provider meta. */
+export async function enrichDropboxSignMetaForFirm(
+  meta: ESignProviderMeta,
+  lawFirmId?: string | null,
+): Promise<ESignProviderMeta> {
+  const { firmHasDropboxSignConnection } = await import('./connections')
+  const firmKey = await firmHasDropboxSignConnection(lawFirmId)
+  const configured = meta.configured || firmKey
+  return {
+    ...meta,
+    configured,
+    notes: firmKey
+      ? "Using your firm's Dropbox Sign account. Envelopes bill to your Dropbox plan."
+      : meta.configured
+        ? "Optional. Connect your firm's Dropbox Sign API key on Integrations so envelopes bill to your account. Host credentials are available as a fallback."
+        : "Connect your firm's Dropbox Sign API key on Integrations to use Dropbox (billed to your account). ClearCaseIQ Sign remains the default.",
+  }
 }
 
 /** Default provider id for a firm (ClearCaseIQ Sign when enabled, else first capable). */
@@ -160,3 +183,12 @@ export {
   upsertBridgeDocumentEnvelope,
   linkSignatureEnvelopeBridge,
 } from './document-envelope-bridge'
+export {
+  listESignConnections,
+  upsertDropboxSignConnection,
+  disconnectESignConnection,
+  resolveDropboxApiKeyForFirm,
+  firmHasDropboxSignConnection,
+  listDropboxSignApiKeysForWebhookVerification,
+  type ESignConnectionView,
+} from './connections'

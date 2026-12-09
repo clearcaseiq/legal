@@ -10,6 +10,15 @@ vi.mock('./clearcaseiq-sign-flags', async () => {
   }
 })
 
+vi.mock('./connections', () => ({
+  firmHasDropboxSignConnection: vi.fn(async () => false),
+  resolveDropboxApiKeyForFirm: vi.fn(async () => process.env.DROPBOX_SIGN_API_KEY || null),
+  listDropboxSignApiKeysForWebhookVerification: vi.fn(async () => []),
+  listESignConnections: vi.fn(async () => []),
+  upsertDropboxSignConnection: vi.fn(),
+  disconnectESignConnection: vi.fn(),
+}))
+
 import { assertClearCaseIqSignDocumentAllowed } from './clearcaseiq-sign'
 import {
   isClearCaseIqSignHipaaCapableEnv,

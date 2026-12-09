@@ -47,6 +47,11 @@ import {
   enqueueDataExport,
   validatePublicWebhookUrl,
 } from '../lib/data-export-jobs'
+import {
+  disconnectESignConnection,
+  listESignConnections,
+  upsertDropboxSignConnection,
+} from '../lib/esign/connections'
 
 const router = Router()
 
@@ -664,6 +669,69 @@ router.post('/webhooks/inbound/:provider', async (req, res) => {
   } catch (error) {
     logger.error('Inbound CMS webhook failed', { error, provider })
     res.status(500).json({ error: 'inbound_failed' })
+  }
+})
+
+// --- Firm BYO e-sign (Dropbox Sign) -----------------------------------------
+// ClearCaseIQ Sign is the default. Firms that want Dropbox can connect their
+// own API key so envelopes bill to their Dropbox account.
+router.get('/esign/connections', authMiddleware, async (req: AuthRequest, res) => {
+  const { lawFirmId } = await getActorContext(req)
+  if (!lawFirmId) return res.json({ connections: [] })
+  const connections = await listESignConnections(lawFirmId)
+  res.setHeader('Cache-Control', 'no-store')
+  res.json({ connections })
+})
+
+const ESignConnectSchema = z.object({
+  apiKey: z.string().min(8),
+})
+
+router.post('/esign/connect/dropbox_sign', authMiddleware, async (req: AuthRequest, res) => {
+  const { lawFirmId, canManageIntegrations } = await getActorContext(req)
+  if (!lawFirmId) return res.status(403).json({ error: 'No firm associated with this account' })
+  if (!canManageIntegrations) {
+    return res.status(403).json({ error: 'Firm administrator permission is required' })
+  }
+  const parsed = ESignConnectSchema.safeParse(req.body)
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid payload', details: parsed.error.flatten() })
+  }
+  try {
+    const connection = await upsertDropboxSignConnection({
+      lawFirmId,
+      apiKey: parsed.data.apiKey,
+      createdByUserId: req.user?.id,
+    })
+    return res.json({
+      mode: 'connected',
+      connection: {
+        id: connection.id,
+        provider: connection.provider,
+        status: connection.status,
+        externalAccountEmail: connection.externalAccountEmail,
+        hasFirmKey: true,
+      },
+    })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'connect_failed'
+    logger.error('Dropbox Sign connect failed', { error })
+    return res.status(400).json({ error: message })
+  }
+})
+
+router.delete('/esign/connections/:id', authMiddleware, async (req: AuthRequest, res) => {
+  const { lawFirmId, canManageIntegrations } = await getActorContext(req)
+  if (!canManageIntegrations) {
+    return res.status(403).json({ error: 'Firm administrator permission is required' })
+  }
+  if (!lawFirmId) return res.status(403).json({ error: 'No firm associated with this account' })
+  try {
+    await disconnectESignConnection(lawFirmId, req.params.id)
+    return res.json({ ok: true })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'disconnect_failed'
+    return res.status(404).json({ error: message })
   }
 })
 

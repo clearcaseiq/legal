@@ -1,12 +1,14 @@
 /**
- * Dropbox Sign (formerly HelloSign) adapter — the recommended default.
+ * Dropbox Sign (formerly HelloSign) adapter.
  *
- * API-first, supports embedded/email signing, and offers a BAA so it can carry
- * HIPAA authorizations. Uses the v3 REST API with HTTP Basic auth (API key as
- * the username, empty password).
+ * ClearCaseIQ Sign is the platform default. Dropbox remains available when a
+ * firm connects its own API key (BYO) or when the host still has
+ * DROPBOX_SIGN_API_KEY set. Uses the v3 REST API with HTTP Basic auth (API key
+ * as the username, empty password).
  *
  * Docs: https://developers.hellosign.com/api/reference/
  */
+import { AsyncLocalStorage } from 'async_hooks'
 import { readFile } from 'fs/promises'
 import { basename } from 'path'
 import crypto from 'crypto'
@@ -24,8 +26,40 @@ import {
 
 const API_BASE = 'https://api.hellosign.com/v3'
 
+type DropboxKeyContext = {
+  /** Single key for outbound API calls (create / poll / void / remind). */
+  apiKey?: string
+  /** Candidate keys for webhook HMAC verification (platform + firm keys). */
+  candidates?: string[]
+}
+
+const dropboxKeyStore = new AsyncLocalStorage<DropboxKeyContext>()
+
+/** Run Dropbox Sign API work under a specific API key (firm BYO or resolved). */
+export function withDropboxApiKey<T>(apiKey: string, fn: () => Promise<T> | T): Promise<T> {
+  return Promise.resolve(dropboxKeyStore.run({ apiKey }, fn))
+}
+
+/** Try multiple API keys when verifying an inbound Dropbox Sign webhook HMAC. */
+export function withDropboxApiKeyCandidates<T>(
+  candidates: string[],
+  fn: () => Promise<T> | T,
+): Promise<T> {
+  return Promise.resolve(dropboxKeyStore.run({ candidates }, fn))
+}
+
 function apiKey(): string | null {
+  const ctx = dropboxKeyStore.getStore()
+  if (ctx?.apiKey) return ctx.apiKey
   return process.env.DROPBOX_SIGN_API_KEY || null
+}
+
+function hmacCandidateKeys(): string[] {
+  const ctx = dropboxKeyStore.getStore()
+  if (ctx?.candidates?.length) return ctx.candidates
+  if (ctx?.apiKey) return [ctx.apiKey]
+  const env = process.env.DROPBOX_SIGN_API_KEY
+  return env ? [env] : []
 }
 
 function configured(): boolean {
@@ -34,6 +68,30 @@ function configured(): boolean {
 
 function authHeader(): string {
   return `Basic ${Buffer.from(`${apiKey()}:`).toString('base64')}`
+}
+
+/** Validate a firm-supplied API key against Dropbox Sign before storing it. */
+export async function verifyDropboxSignApiKey(
+  key: string,
+): Promise<{ email: string | null; accountId: string | null }> {
+  const res = await fetch(`${API_BASE}/account`, {
+    headers: { Authorization: `Basic ${Buffer.from(`${key}:`).toString('base64')}` },
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(
+      res.status === 401 || res.status === 403
+        ? 'Invalid Dropbox Sign API key'
+        : `Dropbox Sign account check failed (${res.status}): ${text.slice(0, 200)}`,
+    )
+  }
+  const data = (await res.json()) as {
+    account?: { account_id?: number | string; email_address?: string }
+  }
+  return {
+    email: data.account?.email_address || null,
+    accountId: data.account?.account_id != null ? String(data.account.account_id) : null,
+  }
 }
 
 function isTestMode(): boolean {
@@ -174,7 +232,8 @@ export const dropboxSignProvider: ESignatureProvider = {
       configured: configured(),
       hipaaCapable: true,
       multiDocument: true,
-      notes: 'API-first, embedded/email signing, BAA available for HIPAA authorizations.',
+      notes:
+        "Optional. Connect your firm's Dropbox Sign API key on Integrations so envelopes bill to your Dropbox account. ClearCaseIQ Sign remains the default.",
       docsUrl: 'https://developers.hellosign.com/api/reference/',
     }
   },
@@ -365,8 +424,8 @@ export const dropboxSignProvider: ESignatureProvider = {
   },
 
   parseWebhook(rawBody: string, headers: Record<string, string>): ESignWebhookEvent | null {
-    const key = apiKey()
-    if (!key) return null
+    const keys = hmacCandidateKeys()
+    if (keys.length === 0) return null
 
     const jsonStr = readField(rawBody, headers['content-type'] || '', 'json')
     if (!jsonStr) return null
@@ -385,11 +444,15 @@ export const dropboxSignProvider: ESignatureProvider = {
     if (!ev?.event_time || !ev.event_type || !ev.event_hash) return null
 
     // Verify authenticity: HMAC-SHA256(key = api key, msg = event_time + event_type).
-    const expected = crypto
-      .createHmac('sha256', key)
-      .update(`${ev.event_time}${ev.event_type}`)
-      .digest('hex')
-    if (expected !== ev.event_hash) {
+    // Try platform + firm BYO keys so multi-tenant webhooks verify correctly.
+    const matched = keys.some((key) => {
+      const expected = crypto
+        .createHmac('sha256', key)
+        .update(`${ev.event_time}${ev.event_type}`)
+        .digest('hex')
+      return expected === ev.event_hash
+    })
+    if (!matched) {
       logger.warn('Dropbox Sign webhook failed HMAC verification', { eventType: ev.event_type })
       return null
     }

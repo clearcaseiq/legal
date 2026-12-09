@@ -1565,8 +1565,9 @@ model LawFirm {
   members         FirmMember[]
   cases           Assessment[]
   caseAssignments FirmCaseAssignment[]
-  cmsConnections  CmsConnection[]
-  bookingLinks    FirmBookingLink[]
+  cmsConnections   CmsConnection[]
+  esignConnections ESignConnection[]
+  bookingLinks     FirmBookingLink[]
   templates       FirmTemplate[]
   demandStyles    DemandStyle[]
   workflows       FirmWorkflow[]
@@ -5624,6 +5625,38 @@ model CmsSyncLog {
   @@index([assessmentId])
   @@index([operation, status])
   @@map("cms_sync_logs")
+}
+
+// ---------------------------------------------------------------------------
+// Firm-owned e-signature credentials (BYO Dropbox Sign, etc.).
+// ClearCaseIQ Sign remains the platform default; firms may connect their own
+// Dropbox Sign API key so signature traffic bills to their Dropbox account.
+// API keys are encrypted at rest with the same AES-256-GCM helper as CMS tokens.
+// ---------------------------------------------------------------------------
+model ESignConnection {
+  id              String  @id @default(cuid())
+  lawFirmId       String
+  lawFirm         LawFirm @relation(fields: [lawFirmId], references: [id], onDelete: Cascade)
+  createdByUserId String?
+
+  provider String // dropbox_sign (extensible)
+
+  // Dropbox Sign API key — encrypted at rest (AES-256-GCM).
+  apiKeyEncrypted String? @db.Text
+
+  externalAccountId    String?
+  externalAccountEmail String?
+
+  status    String  @default("disconnected") // disconnected, connected, error
+  lastError String? @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([lawFirmId, provider])
+  @@index([lawFirmId])
+  @@index([provider, status])
+  @@map("esign_connections")
 }
 
 // ---------------------------------------------------------------------------

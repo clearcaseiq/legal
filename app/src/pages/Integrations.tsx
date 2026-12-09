@@ -19,14 +19,18 @@ import {
 import {
   createDataExport,
   connectCmsProvider,
+  connectDropboxSign,
   disconnectCmsConnection,
+  disconnectESignConnection,
   downloadDataExport,
   getCmsConnectionLogs,
   getCmsConnections,
+  getESignConnections,
   getIntegrationAccess,
   getCmsProviders,
   listDataExports,
   type DataExportView,
+  type ESignConnectionView,
   type IntegrationAccess,
   type CmsConnectionView,
   type CmsProviderMeta,
@@ -54,6 +58,10 @@ const AUTH_LABEL: Record<string, string> = {
 export default function Integrations() {
   const [providers, setProviders] = useState<CmsProviderMeta[]>([])
   const [connections, setConnections] = useState<CmsConnectionView[]>([])
+  const [esignConnections, setEsignConnections] = useState<ESignConnectionView[]>([])
+  const [dropboxModalOpen, setDropboxModalOpen] = useState(false)
+  const [dropboxApiKey, setDropboxApiKey] = useState('')
+  const [dropboxBusy, setDropboxBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [banner, setBanner] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
   const [credModal, setCredModal] = useState<CmsProviderMeta | null>(null)
@@ -72,15 +80,17 @@ export default function Integrations() {
     try {
       const resolvedAccess = await getIntegrationAccess()
       setAccess(resolvedAccess)
-      const [p, c, pr, k, exportRuns] = await Promise.all([
+      const [p, c, esign, pr, k, exportRuns] = await Promise.all([
         getCmsProviders(),
         getCmsConnections(),
+        getESignConnections().catch(() => []),
         listReconciliationProposals().catch(() => []),
         resolvedAccess.canManageIntegrations ? listSyncKeys() : Promise.resolve([]),
         resolvedAccess.canManageIntegrations ? listDataExports() : Promise.resolve([]),
       ])
       setProviders(p)
       setConnections(c)
+      setEsignConnections(esign)
       setProposals(pr)
       setSyncKeys(k)
       setExports(exportRuns)
@@ -157,6 +167,46 @@ export default function Integrations() {
       await refresh()
     } catch {
       setBanner({ kind: 'error', text: 'Failed to disconnect.' })
+    }
+  }
+
+  const dropboxConn = useMemo(
+    () => esignConnections.find((c) => c.provider === 'dropbox_sign' && c.status === 'connected'),
+    [esignConnections],
+  )
+
+  const handleConnectDropbox = async () => {
+    if (!dropboxApiKey.trim()) {
+      setBanner({ kind: 'error', text: 'Enter your Dropbox Sign API key.' })
+      return
+    }
+    setDropboxBusy(true)
+    try {
+      await connectDropboxSign(dropboxApiKey.trim())
+      setDropboxModalOpen(false)
+      setDropboxApiKey('')
+      setBanner({
+        kind: 'success',
+        text: "Dropbox Sign connected. Your firm's key will be used when Dropbox is selected; ClearCaseIQ Sign remains the default.",
+      })
+      await refresh()
+    } catch (e: any) {
+      setBanner({ kind: 'error', text: e?.response?.data?.error || 'Could not connect Dropbox Sign.' })
+    } finally {
+      setDropboxBusy(false)
+    }
+  }
+
+  const handleDisconnectDropbox = async (id: string) => {
+    if (!window.confirm('Disconnect your Dropbox Sign account? ClearCaseIQ Sign remains available as the default.')) {
+      return
+    }
+    try {
+      await disconnectESignConnection(id)
+      await refresh()
+      setBanner({ kind: 'success', text: 'Dropbox Sign disconnected.' })
+    } catch {
+      setBanner({ kind: 'error', text: 'Failed to disconnect Dropbox Sign.' })
     }
   }
 
@@ -349,6 +399,79 @@ export default function Integrations() {
           )
         })}
         {loading && <p className="text-sm text-gray-400">Loading…</p>}
+      </section>
+
+      {/* --- E-signature (BYO Dropbox) -------------------------------------- */}
+      <section className="space-y-4">
+        <div className="flex items-center gap-3">
+          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-50 text-brand-600">
+            <KeyRound className="h-4 w-4" />
+          </span>
+          <div>
+            <h2 className="text-lg font-semibold text-gray-900">E-signature</h2>
+            <p className="text-sm text-gray-500">
+              ClearCaseIQ Sign is the default for retainers and HIPAA. Optionally connect your own Dropbox Sign
+              account if you want envelopes billed to your Dropbox plan.
+            </p>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-base font-semibold text-gray-900">Dropbox Sign</h3>
+                {dropboxConn ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Connected
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-500">
+                    Optional
+                  </span>
+                )}
+              </div>
+              <p className="mt-2 text-sm text-gray-500">
+                Paste an API key from your Dropbox Sign account. Signature requests created with Dropbox will use
+                this key so Dropbox bills your firm, not ClearCaseIQ.
+              </p>
+              {dropboxConn?.externalAccountEmail && (
+                <p className="mt-1 text-xs text-gray-400">Account: {dropboxConn.externalAccountEmail}</p>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {dropboxConn ? (
+                access?.canManageIntegrations ? (
+                  <button
+                    onClick={() => handleDisconnectDropbox(dropboxConn.id)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 px-3 py-1.5 text-sm font-medium text-red-600 hover:bg-red-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Disconnect
+                  </button>
+                ) : (
+                  <span className="text-xs text-gray-400">Firm admin required</span>
+                )
+              ) : access?.canManageIntegrations ? (
+                <button
+                  onClick={() => setDropboxModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-700"
+                >
+                  Connect Dropbox Sign
+                </button>
+              ) : (
+                <span className="text-xs text-gray-400">Firm admin required</span>
+              )}
+              <a
+                href="https://developers.hellosign.com/api/reference/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs text-gray-400 hover:text-gray-600"
+              >
+                Docs <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+          </div>
+        </div>
       </section>
 
       {/* --- Reconciliation inbox ------------------------------------------- */}
@@ -587,6 +710,58 @@ export default function Integrations() {
           }}
           onError={(text) => setBanner({ kind: 'error', text })}
         />
+      )}
+
+      {dropboxModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={(e) => e.target === e.currentTarget && !dropboxBusy && setDropboxModalOpen(false)}
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-gray-900">Connect Dropbox Sign</h3>
+              <button
+                onClick={() => !dropboxBusy && setDropboxModalOpen(false)}
+                aria-label="Close"
+                disabled={dropboxBusy}
+              >
+                <X className="h-5 w-5 text-gray-400" />
+              </button>
+            </div>
+            <p className="mb-4 text-sm text-gray-500">
+              Use an API key from your Dropbox Sign account. ClearCaseIQ Sign stays the default; Dropbox is only used
+              when you choose it for a send. Your Dropbox plan is billed for those envelopes.
+            </p>
+            <label className="block">
+              <span className="mb-1 block text-sm font-medium text-gray-700">API key</span>
+              <input
+                type="password"
+                autoComplete="off"
+                value={dropboxApiKey}
+                onChange={(e) => setDropboxApiKey(e.target.value)}
+                placeholder="Dropbox Sign API key"
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
+              />
+            </label>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                onClick={() => setDropboxModalOpen(false)}
+                disabled={dropboxBusy}
+                className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => void handleConnectDropbox()}
+                disabled={dropboxBusy || !dropboxApiKey.trim()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-50"
+              >
+                {dropboxBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                {dropboxBusy ? 'Connecting…' : 'Connect'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {logsFor && (

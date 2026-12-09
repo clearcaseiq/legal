@@ -45,6 +45,16 @@ vi.mock('./index', () => ({
   }),
 }))
 
+vi.mock('./connections', () => ({
+  listDropboxSignApiKeysForWebhookVerification: vi.fn(async () => ['test-key']),
+  resolveDropboxApiKeyForFirm: vi.fn(async () => 'test-key'),
+}))
+
+vi.mock('./dropbox-sign', () => ({
+  withDropboxApiKey: (_key: string, fn: () => unknown) => Promise.resolve(fn()),
+  withDropboxApiKeyCandidates: (_keys: string[], fn: () => unknown) => Promise.resolve(fn()),
+}))
+
 vi.mock('../logger', () => ({
   logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
 }))

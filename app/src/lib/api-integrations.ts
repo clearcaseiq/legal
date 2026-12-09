@@ -186,3 +186,31 @@ export const exportCaseToCms = async (
   const res = await api.post('/v1/integrations/export', { assessmentId, connectionId })
   return res.data
 }
+
+/** Firm-owned Dropbox Sign (BYO) — ClearCaseIQ Sign remains the default. */
+export interface ESignConnectionView {
+  id: string
+  provider: string
+  status: string
+  externalAccountEmail?: string | null
+  lastError?: string | null
+  createdAt: string
+  updatedAt?: string
+  hasFirmKey: boolean
+}
+
+export const getESignConnections = async (): Promise<ESignConnectionView[]> => {
+  const res = await api.get('/v1/integrations/esign/connections')
+  return res.data.connections
+}
+
+export const connectDropboxSign = async (
+  apiKey: string
+): Promise<{ mode: 'connected'; connection: ESignConnectionView }> => {
+  const res = await api.post('/v1/integrations/esign/connect/dropbox_sign', { apiKey })
+  return res.data
+}
+
+export const disconnectESignConnection = async (id: string): Promise<void> => {
+  await api.delete(`/v1/integrations/esign/connections/${id}`)
+}
