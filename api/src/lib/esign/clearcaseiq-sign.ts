@@ -33,11 +33,15 @@ import { appendSignatureEvent } from './signature-events'
 
 const WORKSTREAM_A_DOC_TYPES = new Set(['retainer', 'fee_agreement', 'other'])
 
-async function configuredForInput(input?: CreateEnvelopeInput): Promise<boolean> {
+async function configuredForInput(
+  input?: CreateEnvelopeInput,
+  lawFirmId?: string | null,
+): Promise<boolean> {
+  // Firm-scoped pilots must win over disabled globals (QA / single-firm enablement).
   if (input && isWorkstreamBDocumentType(input.documentType)) {
-    return isClearCaseIqSignHipaaEnabled(null)
+    return isClearCaseIqSignHipaaEnabled(lawFirmId)
   }
-  return isClearCaseIqSignRetainersEnabled(null)
+  return isClearCaseIqSignRetainersEnabled(lawFirmId)
 }
 
 export function assertClearCaseIqSignDocumentAllowed(documentType: string): void {
@@ -458,7 +462,16 @@ export const clearcaseiqSignProvider: ESignatureProvider = {
 
   async createEnvelope(input: CreateEnvelopeInput): Promise<CreateEnvelopeResult> {
     assertClearCaseIqSignDocumentAllowed(input.documentType)
-    if (!(await configuredForInput(input))) {
+    let lawFirmId: string | null = null
+    const attorneyId = input.metadata?.attorneyId
+    if (attorneyId) {
+      const attorney = await prisma.attorney.findUnique({
+        where: { id: attorneyId },
+        select: { lawFirmId: true },
+      })
+      lawFirmId = attorney?.lawFirmId || null
+    }
+    if (!(await configuredForInput(input, lawFirmId))) {
       throw new ESignNotConfiguredError('clearcaseiq_sign')
     }
     return createFromProviderInput(input)
