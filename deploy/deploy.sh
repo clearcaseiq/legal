@@ -174,6 +174,12 @@ aws ecr get-login-password --region "$AWS_REGION" \
   | docker login --username AWS --password-stdin "$REGISTRY"
 
 set_tag "$TAG"
+# Compose also auto-loads a project `.env` when present. An empty API_IMAGE /
+# WEB_IMAGE there can win over `.env.${ENVIRONMENT}` during interpolation and
+# fail with "required variable API_IMAGE is missing" even after set_tag. Export
+# so the shell environment always wins for this process.
+export API_IMAGE="${REGISTRY}/clearcaseiq-api:${TAG}"
+export WEB_IMAGE="${REGISTRY}/clearcaseiq-web:${TAG}"
 
 # Reclaim before pulling, not only after succeeding.
 #
