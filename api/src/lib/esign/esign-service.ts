@@ -12,7 +12,11 @@ import { recordHipaaConsent } from '../hipaa-consent'
 import { logger } from '../logger'
 import { webUrl } from '../app-url'
 import { ensureReferenceCode } from '../case-reference'
-import { getESignatureProvider, isProviderHipaaCapableForFirm } from './index'
+import {
+  getESignatureProvider,
+  isProviderHipaaCapableForFirm,
+  resolvePreferredProviderIdForFirm,
+} from './index'
 import { renderHipaaAuthorizationPdf } from './hipaa-authorization'
 import { renderPoliceReportAuthorizationPdf } from './police-report-authorization'
 import { renderRetainerAgreementPdf } from './retainer-agreement'
@@ -187,15 +191,22 @@ export async function ensureSignedFile(envelopeId: string): Promise<string | nul
  * returned envelope id + signing URL.
  */
 export async function createEnvelopeForLead(params: CreateEnvelopeParams) {
-  const provider = getESignatureProvider(params.providerId)
+  const sender = await prisma.attorney.findUnique({
+    where: { id: params.attorneyId },
+    select: { lawFirmId: true },
+  })
+  const requireHipaa = isWorkstreamBDocumentType(params.documentType)
+  const resolvedProviderId =
+    params.providerId ||
+    (await resolvePreferredProviderIdForFirm(sender?.lawFirmId || null, {
+      requireHipaaCapable: requireHipaa,
+    })) ||
+    undefined
+  const provider = getESignatureProvider(resolvedProviderId)
 
   // Workstream B authorizations (HIPAA + police) are sensitive and may include PHI.
   // Firm-scoped ClearCaseIQ Sign HIPAA must be on; Dropbox/Documenso stay env/BAA gated via meta.
-  if (isWorkstreamBDocumentType(params.documentType)) {
-    const sender = await prisma.attorney.findUnique({
-      where: { id: params.attorneyId },
-      select: { lawFirmId: true },
-    })
+  if (requireHipaa) {
     const hipaaOk = await isProviderHipaaCapableForFirm(provider.id, sender?.lawFirmId || null)
     if (!hipaaOk) {
       throw new Error(
@@ -995,13 +1006,19 @@ export interface OnboardingPacketParams {
  * from us once, about both.
  */
 export async function createOnboardingPacket(params: OnboardingPacketParams) {
-  const provider = getESignatureProvider(params.providerId)
-  // Checked before anything is sent, so a non-HIPAA provider cannot leave a
-  // retainer out with the client and the authorization missing.
   const sender = await prisma.attorney.findUnique({
     where: { id: params.attorneyId },
     select: { lawFirmId: true },
   })
+  const resolvedProviderId =
+    params.providerId ||
+    (await resolvePreferredProviderIdForFirm(sender?.lawFirmId || null, {
+      requireHipaaCapable: true,
+    })) ||
+    undefined
+  const provider = getESignatureProvider(resolvedProviderId)
+  // Checked before anything is sent, so a non-HIPAA provider cannot leave a
+  // retainer out with the client and the authorization missing.
   const hipaaOk = await isProviderHipaaCapableForFirm(provider.id, sender?.lawFirmId || null)
   if (!hipaaOk) {
     throw new Error(
@@ -1020,7 +1037,7 @@ export async function createOnboardingPacket(params: OnboardingPacketParams) {
     costsResponsibility: params.costsResponsibility,
     scope: params.scope,
     caseRef: params.caseRef,
-    providerId: params.providerId,
+    providerId: provider.id,
     countersigner: params.countersigner || null,
     notify: false,
   })
@@ -1035,7 +1052,7 @@ export async function createOnboardingPacket(params: OnboardingPacketParams) {
       recordsCustodian: params.recordsCustodian,
       recordsDateRange: params.recordsDateRange,
       caseRef: params.caseRef,
-      providerId: params.providerId,
+      providerId: provider.id,
       notify: false,
     })
     notifyPlaintiffSignatureRequestedSafe([retainer.id, hipaa.id])

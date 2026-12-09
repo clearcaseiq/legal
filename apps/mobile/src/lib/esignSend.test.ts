@@ -28,6 +28,20 @@ describe('esignSend', () => {
     expect(availableProviders(providers, 'retainer').map((p) => p.id)).toEqual(['a', 'b'])
   })
 
+  it('prefers ClearCaseIQ Sign first for retainers and HIPAA when configured', () => {
+    const providers = [
+      { id: 'dropbox_sign', configured: true, hipaaCapable: true },
+      { id: 'clearcaseiq_sign', configured: true, hipaaCapable: true },
+    ]
+    expect(availableProviders(providers, 'retainer').map((p) => p.id)).toEqual([
+      'clearcaseiq_sign',
+      'dropbox_sign',
+    ])
+    expect(availableProviders(providers, 'hipaa_authorization').map((p) => p.id)[0]).toBe(
+      'clearcaseiq_sign',
+    )
+  })
+
   it('filters firm templates by document type and resolves the send type', () => {
     const templates = [
       { id: '1', name: 'Contingency Agreement', suggestedDocumentType: 'other' },

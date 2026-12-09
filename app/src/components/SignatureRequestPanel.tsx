@@ -479,9 +479,8 @@ export default function SignatureRequestPanel({
   const needsHipaaCapable = isHipaa || isPoliceAuth
   const available = useMemo(() => {
     const filtered = providers.filter((p) => p.configured && (!needsHipaaCapable || p.hipaaCapable))
-    if (!needsHipaaCapable) return filtered
-    // Prefer ClearCaseIQ Sign when dual-run and HIPAA-capable.
-    const cciq = filtered.find((p) => p.id === 'clearcaseiq_sign' && p.hipaaCapable)
+    // Prefer ClearCaseIQ Sign for retainers and HIPAA when the firm has it enabled.
+    const cciq = filtered.find((p) => p.id === 'clearcaseiq_sign')
     if (!cciq) return filtered
     return [cciq, ...filtered.filter((p) => p.id !== 'clearcaseiq_sign')]
   }, [providers, needsHipaaCapable])

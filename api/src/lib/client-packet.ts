@@ -16,7 +16,7 @@ import { isSmsSuppressed } from './sms-opt-out'
 import { canReceiveInboundMedia, sendSms } from './sms'
 import { deliverDirectNotification } from './platform-notifications'
 import { notifyPlaintiffInApp } from './case-notifications'
-import { listESignatureProvidersForFirm } from './esign'
+import { preferClearCaseIqSignProviders, listESignatureProvidersForFirm } from './esign'
 import { createHipaaAuthorizationEnvelope, createRetainerAgreementEnvelope } from './esign/esign-service'
 import { sendFirmTemplateForLead } from './esign/send-firm-template'
 import { resolveDefaultContingency } from './esign/essential-fields'
@@ -111,9 +111,12 @@ export function clientPacketMessage(params: {
   return lines.join('\n')
 }
 
-async function hipaaProviderId(lawFirmId?: string | null): Promise<string | null> {
+async function preferredProviderId(
+  lawFirmId: string | null | undefined,
+  opts?: { requireHipaaCapable?: boolean },
+): Promise<string | null> {
   const providers = await listESignatureProvidersForFirm(lawFirmId)
-  return providers.find((p) => p.configured && p.hipaaCapable)?.id || null
+  return preferClearCaseIqSignProviders(providers, opts)[0]?.id || null
 }
 
 export async function sendClientPacket(params: SendClientPacketParams): Promise<SendClientPacketResult> {
@@ -182,9 +185,11 @@ export async function sendClientPacket(params: SendClientPacketParams): Promise<
   const failed: Array<{ type: PacketSignType; error: string }> = []
   for (const item of sign) {
     try {
-      const providerId =
-        item.type === 'hipaa_authorization' ? await hipaaProviderId(params.attorney.lawFirmId) : null
-      if (item.type === 'hipaa_authorization' && !providerId) {
+      const requireHipaa = item.type === 'hipaa_authorization'
+      const providerId = await preferredProviderId(params.attorney.lawFirmId, {
+        requireHipaaCapable: requireHipaa,
+      })
+      if (requireHipaa && !providerId) {
         throw new Error(
           'HIPAA authorizations need a HIPAA-capable e-signature provider for this firm, and none is enabled.',
         )
@@ -214,6 +219,7 @@ export async function sendClientPacket(params: SendClientPacketParams): Promise<
           attorneyName: params.attorney.name || undefined,
           contingencyPercent: await resolveDefaultContingency(params.attorney.lawFirmId),
           caseRef: params.leadId,
+          providerId: providerId || undefined,
           countersigner,
           packetRequestId,
         })

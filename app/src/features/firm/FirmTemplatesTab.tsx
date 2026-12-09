@@ -434,7 +434,11 @@ function SendModal({
   providers: FirmTemplatesResponse['providers']
   onClose: () => void
 }) {
-  const configured = providers.filter((p) => p.configured)
+  const configured = (() => {
+    const list = providers.filter((p) => p.configured)
+    const cciq = list.find((p) => p.id === 'clearcaseiq_sign')
+    return cciq ? [cciq, ...list.filter((p) => p.id !== 'clearcaseiq_sign')] : list
+  })()
   const [leadId, setLeadId] = useState('')
   const [signerName, setSignerName] = useState('')
   const [signerEmail, setSignerEmail] = useState('')

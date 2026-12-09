@@ -13,7 +13,7 @@ import {
   getWelcomePacketContents,
   markSendRetainerTaskDone,
 } from '../intake-acquire'
-import { listESignatureProvidersForFirm } from './index'
+import { listESignatureProvidersForFirm, preferClearCaseIqSignProviders } from './index'
 import {
   createHipaaAuthorizationEnvelope,
   createOnboardingPacket,
@@ -77,12 +77,10 @@ export async function sendWelcomePacketForLead(params: {
     )
   }
 
-  const configured = (await listESignatureProvidersForFirm(attorney.lawFirmId)).filter((p) => p.configured)
+  const providers = await listESignatureProvidersForFirm(attorney.lawFirmId)
   // Prefer ClearCaseIQ Sign when firm-enabled (and HIPAA-capable if the packet includes HIPAA).
-  const cciq = configured.find((p) => p.id === 'clearcaseiq_sign')
-  const provider = contents.hipaa
-    ? (cciq?.hipaaCapable ? cciq : configured.find((p) => p.hipaaCapable)) || null
-    : cciq || configured[0] || null
+  const provider =
+    preferClearCaseIqSignProviders(providers, { requireHipaaCapable: contents.hipaa })[0] || null
   if (!provider) {
     throw contents.hipaa
       ? new WelcomePacketError(
