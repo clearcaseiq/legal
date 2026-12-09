@@ -4,10 +4,12 @@ export type EnvelopeStatus =
   | 'draft'
   | 'sent'
   | 'viewed'
+  | 'sealing'
   | 'signed'
   | 'declined'
   | 'voided'
   | 'expired'
+  | 'failed'
 
 export interface EsignProviderMeta {
   id: string
@@ -33,6 +35,9 @@ export interface DocumentEnvelope {
   viewedAt?: string | null
   signedAt?: string | null
   declinedAt?: string | null
+  /** Guest-provided decline reason (ClearCaseIQ Sign). */
+  declineReason?: string | null
+  expiresAt?: string | null
   createdAt: string
   updatedAt?: string
   /** Attorney who countersigns after the client (retainers). */
@@ -41,6 +46,13 @@ export interface DocumentEnvelope {
   countersignUrl?: string | null
   /** The client has signed; a countersignature may still be pending. */
   clientSignedAt?: string | null
+  /** ClearCaseIQ Sign retainer row (FR-021 confirm-engagement). */
+  retainerAgreement?: {
+    id: string
+    retainerStatus: string
+    engagementConfirmedAt: string | null
+    signStatus?: string
+  } | null
 }
 
 export type Countersigner = { name: string; email: string }
@@ -169,6 +181,43 @@ export const downloadSignedEnvelope = async (envelopeId: string, fileName: strin
   URL.revokeObjectURL(url)
 }
 
+export type DocumentEnvelopeSignEvent = {
+  id: string
+  eventType: string
+  actorType: string | null
+  actorId: string | null
+  recipientId: string | null
+  documentHash: string | null
+  previousEventHash: string | null
+  eventHash: string
+  metadata: unknown
+  createdAt: string
+}
+
+/** ClearCaseIQ Sign audit trail for a bridged DocumentEnvelope. */
+export const listEnvelopeSignEvents = async (
+  leadId: string,
+  envelopeId: string,
+): Promise<{ events: DocumentEnvelopeSignEvent[] }> => {
+  const { data } = await api.get(`/v1/documents/leads/${leadId}/envelopes/${envelopeId}/events`)
+  return data
+}
+
+/** ClearCaseIQ Sign Certificate of Completion (bridged DocumentEnvelope id). */
+export const downloadEnvelopeCertificate = async (envelopeId: string, fileName: string): Promise<void> => {
+  const { data } = await api.get<Blob>(`/v1/documents/envelopes/${envelopeId}/certificate`, {
+    responseType: 'blob',
+  })
+  const url = URL.createObjectURL(data)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileName || 'certificate-coc.pdf'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+}
+
 export type PacketSignType = 'retainer' | 'hipaa_authorization'
 
 export interface SendClientPacketPayload {
@@ -288,6 +337,24 @@ export const correctSignerEmail = async (
     signerName,
   })
   return res.data.envelope
+}
+
+/** Retry ClearCaseIQ Sign PDF seal after FINALIZATION_FAILED → DocumentEnvelope failed. */
+export const retryEnvelopeFinalization = async (
+  leadId: string,
+  envelopeId: string,
+): Promise<{ ok: true; result: 'succeeded' | 'failed' | 'dead'; envelope: DocumentEnvelope }> => {
+  const res = await api.post(`/v1/documents/leads/${leadId}/envelopes/${envelopeId}/retry-finalization`)
+  return res.data
+}
+
+/** Explicit confirm-engagement for ClearCaseIQ Sign retainers (FR-021). */
+export const confirmEnvelopeEngagement = async (
+  leadId: string,
+  envelopeId: string,
+): Promise<{ ok: true; retained: boolean; envelope: DocumentEnvelope }> => {
+  const res = await api.post(`/v1/documents/leads/${leadId}/envelopes/${envelopeId}/confirm-engagement`)
+  return res.data
 }
 
 export interface PreviewDocumentPayload {
@@ -416,7 +483,7 @@ export const sendCaseFirmTemplate = async (
   return res.data.envelope
 }
 
-export type EssentialDocType = 'retainer' | 'hipaa_authorization'
+export type EssentialDocType = 'retainer' | 'hipaa_authorization' | 'police_report_authorization'
 export type EssentialValues = Record<string, string>
 export interface EssentialField {
   key: string

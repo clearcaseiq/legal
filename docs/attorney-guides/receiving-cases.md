@@ -4,7 +4,7 @@
 
 Review new matches, understand the case scores and the response window, run the conflict check, and accept or decline with confidence.
 
-_Last updated: 2026-10-12 · About 6 min read_
+_Last updated: 2026-12-08 · About 6 min read_
 
 ## Contents
 

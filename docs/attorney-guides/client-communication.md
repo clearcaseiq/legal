@@ -4,7 +4,7 @@
 
 Message clients in the app, by text or by email, keep up with the Messages hub, and request documents and follow up until they arrive.
 
-_Last updated: 2026-10-12 · About 5 min read_
+_Last updated: 2026-12-08 · About 5 min read_
 
 ## Contents
 

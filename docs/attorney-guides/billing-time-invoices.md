@@ -4,7 +4,7 @@
 
 Track time on each case, set firm billing rates and approve time, invoice clients and record payments, and manage your own ClearCaseIQ account billing.
 
-_Last updated: 2026-10-12 · About 6 min read_
+_Last updated: 2026-12-08 · About 6 min read_
 
 ## Contents
 

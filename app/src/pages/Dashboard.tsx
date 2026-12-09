@@ -42,6 +42,7 @@ import { evidenceUploadHref, plaintiffDashboardReturnTo, rememberEvidenceReturnT
 import DraggableFab from '../components/DraggableFab'
 import CaseDetailsQuickEdit, { type CaseDetailsQuickEditMode } from '../components/CaseDetailsQuickEdit'
 import { evidenceTargetForRequestKey } from '../lib/documentRequestUpload'
+import { PlaintiffSignEnvelopes } from '../features/sign/PlaintiffSignEnvelopes'
 
 type TabId = 'dashboard' | 'tasks' | 'documents' | 'attorney' | 'value' | 'journal' | 'cases' | 'profile'
 
@@ -2086,6 +2087,12 @@ export default function Dashboard() {
             </div>
           </div>
         )}
+
+        {activeAssessment?.id ? (
+          <div className="mb-4">
+            <PlaintiffSignEnvelopes assessmentId={activeAssessment.id} />
+          </div>
+        ) : null}
 
         <header className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.05),0_10px_30px_-16px_rgba(15,23,42,0.16)] transition-colors dark:border-slate-700/80 dark:bg-slate-900 dark:shadow-none sm:p-5">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">

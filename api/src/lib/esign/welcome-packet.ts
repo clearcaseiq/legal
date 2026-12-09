@@ -78,7 +78,11 @@ export async function sendWelcomePacketForLead(params: {
   }
 
   const configured = listESignatureProviders().filter((p) => p.configured)
-  const provider = contents.hipaa ? configured.find((p) => p.hipaaCapable) : configured[0]
+  // Prefer ClearCaseIQ Sign when configured (and HIPAA-capable if the packet includes HIPAA).
+  const cciq = configured.find((p) => p.id === 'clearcaseiq_sign')
+  const provider = contents.hipaa
+    ? (cciq?.hipaaCapable ? cciq : configured.find((p) => p.hipaaCapable)) || null
+    : cciq || configured[0] || null
   if (!provider) {
     throw contents.hipaa
       ? new WelcomePacketError(

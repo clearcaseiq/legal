@@ -223,6 +223,7 @@ function AttorneyCaseDocumentsRedirect() {
   )
 }
 const DocumentPortal = lazy(() => import('./pages/DocumentPortal'))
+const SignSessionPage = lazy(() => import('./features/sign/SignSessionPage'))
 const EvidenceDashboard = lazy(() => import('./pages/EvidenceDashboard'))
 const Demand = lazy(() => import('./pages/Demand'))
 const Drafts = lazy(() => import('./pages/Drafts'))
@@ -1569,6 +1570,7 @@ function App() {
               <Route path="/medical-providers" element={<MedicalProviders />} />
             </Route>
             <Route path="/respond/documents/:token" element={<DocumentPortal />} />
+            <Route path="/sign/session/:token" element={<SignSessionPage />} />
             <Route path="/evidence-upload/:assessmentId" element={<EvidenceUploadRedirect />} />
             <Route path="/evidence-upload" element={<EvidenceUploadRedirect />} />
             <Route path="/evidence-dashboard/:assessmentId" element={<EvidenceDashboard />} />

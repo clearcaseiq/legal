@@ -4,11 +4,12 @@
 
 Build a library of firm documents, place signature fields on them, send them from a case for e-signature, and automate the retainer and welcome packet.
 
-_Last updated: 2026-10-12 · About 6 min read_
+_Last updated: 2026-12-08 · About 6 min read_
 
 ## Contents
 
 - [Before you start: connect an e-signature provider](#before-you-start-connect-an-e-signature-provider)
+- [ClearCaseIQ Sign](#clearcaseiq-sign)
 - [The Firm Templates library](#the-firm-templates-library)
 - [Placing signature fields](#placing-signature-fields)
 - [Sending from a case](#sending-from-a-case)
@@ -18,9 +19,19 @@ _Last updated: 2026-10-12 · About 6 min read_
 
 ## Before you start: connect an e-signature provider
 
-Sending documents for signature needs a connected e-signature provider. A firm admin can connect Dropbox Sign or Documenso under Firm Settings → Integrations. Until one is connected, the "Send for signature" buttons are disabled and explain why.
+Sending documents for signature needs a connected e-signature provider. A firm admin can connect Dropbox Sign or Documenso under Firm Settings → Integrations, or enable ClearCaseIQ Sign (retainers, and HIPAA/police authorizations when HIPAA Sign is turned on). Until a provider is available, the "Send for signature" buttons are disabled and explain why.
 
 Where in the app: **Open Firm Settings** (`/firm-settings`)
+
+## ClearCaseIQ Sign
+
+ClearCaseIQ Sign is the built-in e-signature option: guests sign in the browser, attorneys countersign retainers, and sealed PDFs plus certificates of completion stay on the case. Each envelope is one PDF (welcome packets send multiple envelopes). Admins enable retainers and optional HIPAA Sign under Feature toggles; production HIPAA also needs legal/BAA clearance.
+
+> **Tip:** Template fields support plaintiff and attorney roles only (countersign on retainers and fee agreements).
+
+> **Tip:** Unsigned requests get an automatic email reminder after a few days; you can also Remind or Text from the case Sign list.
+
+> **Tip:** If sealing fails, use Retry seal from Documents & E-sign or Admin Sign ops health.
 
 ## The Firm Templates library
 
@@ -38,17 +49,17 @@ Where in the app: **Open the Firm Dashboard** (`/firm-dashboard`)
 
 ## Placing signature fields
 
-Open the field editor on a PDF template to place fields exactly where they belong. There are five field types: Signature, Date signed, Initials, Text and Checkbox. Each field is assigned to either the Client or the Attorney.
+Open the field editor on a PDF template to place fields exactly where they belong. Field types include Signature, Date signed, Initials, Text, Checkbox, Radio and Dropdown. On ClearCaseIQ Sign templates, each field is assigned to the Plaintiff or the Attorney.
 
-1. Pick a field type and choose who fills it in: Client or Attorney.
+1. Pick a field type and choose who fills it in: Plaintiff/Client or Attorney.
 2. Click on the page to place the field, then drag to move it or resize it.
 3. Repeat for every field, then save.
 
-> **Tip:** Every template needs at least one client signature field.
+> **Tip:** Every template needs at least one plaintiff/client signature field.
 
 > **Tip:** Retainers and fee agreements must also have an attorney signature field (California Business and Professions Code §6147).
 
-> **Tip:** Only retainers and fee agreements are countersigned. On any other document type, attorney fields must be reassigned to the client.
+> **Tip:** Only retainers and fee agreements are countersigned. On any other document type, attorney fields must be reassigned to the plaintiff/client.
 
 > **Tip:** Checkboxes are optional by default; the other field types are required.
 

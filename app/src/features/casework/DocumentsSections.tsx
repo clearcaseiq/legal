@@ -1005,6 +1005,7 @@ export function RequestsOverview({
       onUpdated={(next) => setEnvelopes((prev) => (prev || []).map((e) => (e.id === next.id ? next : e)))}
       onReload={() => void reloadEnvelopes()}
       onMessage={(tone, text) => setBanner({ tone, text })}
+      onSendAgain={onSign ? (e) => onSign(e.documentType || 'retainer') : undefined}
     />
   )
 

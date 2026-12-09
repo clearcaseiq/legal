@@ -94,6 +94,23 @@ function requestToRow(r: AttorneyDocumentRequest): FeedRow {
 }
 
 function envelopeToRow(e: AttorneyDocumentEnvelope): FeedRow {
+  const retainer = e.retainerAgreement
+  const needsConfirm =
+    e.status === 'signed' &&
+    e.provider === 'clearcaseiq_sign' &&
+    Boolean(retainer) &&
+    !retainer?.engagementConfirmedAt &&
+    (e.documentType === 'retainer' || e.documentType === 'fee_agreement')
+  const confirmed = Boolean(retainer?.engagementConfirmedAt)
+  const detail = needsConfirm
+    ? 'Confirm engagement needed'
+    : confirmed
+      ? 'Engagement confirmed'
+      : e.status === 'declined' && e.declineReason
+        ? `Declined: ${e.declineReason.length > 60 ? `${e.declineReason.slice(0, 57)}…` : e.declineReason}`
+        : e.hasSignedFile
+          ? 'Signed PDF'
+          : titleCase(e.provider)
   return {
     id: `env_${e.id}`,
     kind: 'esign',
@@ -103,7 +120,7 @@ function envelopeToRow(e: AttorneyDocumentEnvelope): FeedRow {
     recipient: e.signerName || e.signerEmail || '—',
     status: e.status || 'draft',
     createdAt: e.createdAt,
-    detail: e.hasSignedFile ? 'Signed PDF' : titleCase(e.provider),
+    detail,
   }
 }
 

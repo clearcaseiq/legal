@@ -16,6 +16,12 @@ import { runRoutingStallSweep } from './lib/routing-stall-sweep'
 import { runCaseReminderSweep } from './lib/case-reminder-sweep'
 import { runSolExpirySweep } from './lib/sol-expiry-sweep'
 import { runEsignEnvelopeSweep } from './lib/esign-envelope-sweep'
+import {
+  runSignFinalizationSweep,
+  runSignExpirySweep,
+  runSignAutoReminderSweep,
+} from './lib/esign/sign-envelope-service'
+import { runSignatureNotificationSweep } from './lib/esign/signature-notification-outbox'
 import { runAiCaseManagerSweep, isAiCaseManagerEnabled } from './lib/ai-case-manager-sweep'
 import { runActivityCanarySweep, isActivityCanaryEnabled } from './lib/activity-canary-sweep'
 import { sweepRawUsageEvents } from './lib/attorney-usage'
@@ -53,6 +59,10 @@ let routingStallTimer: NodeJS.Timeout | null = null
 let caseReminderTimer: NodeJS.Timeout | null = null
 let solExpiryTimer: NodeJS.Timeout | null = null
 let esignEnvelopeTimer: NodeJS.Timeout | null = null
+let signFinalizationTimer: NodeJS.Timeout | null = null
+let signExpiryTimer: NodeJS.Timeout | null = null
+let signAutoReminderTimer: NodeJS.Timeout | null = null
+let signNotificationTimer: NodeJS.Timeout | null = null
 let aiCaseManagerTimer: NodeJS.Timeout | null = null
 let activityCanaryTimer: NodeJS.Timeout | null = null
 let usageRetentionTimer: NodeJS.Timeout | null = null
@@ -363,6 +373,126 @@ function startEsignEnvelopeLoop() {
   void runEsignEnvelopeLoop('startup')
   esignEnvelopeTimer = setInterval(() => {
     void runEsignEnvelopeLoop('interval')
+  }, intervalMs)
+}
+
+async function runSignFinalizationLoop(trigger: 'startup' | 'interval') {
+  const sweep = beginSweep('sign-finalization')
+  try {
+    const result = await runSignFinalizationSweep()
+    sweep.succeed()
+    if (result.finalized > 0 || result.failed > 0 || result.dead > 0 || trigger === 'startup') {
+      logger.info('ClearCaseIQ Sign finalization sweep completed', { trigger, ...result })
+    }
+  } catch (error) {
+    sweep.fail(error)
+    logger.error('ClearCaseIQ Sign finalization sweep failed', {
+      trigger,
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+}
+
+function startSignFinalizationLoop() {
+  const intervalMs = 60 * 1000
+  registerSweep('sign-finalization', {
+    label: 'ClearCaseIQ Sign PDF seal / certificate of completion',
+    enabled: true,
+    intervalMs,
+  })
+  void runSignFinalizationLoop('startup')
+  signFinalizationTimer = setInterval(() => {
+    void runSignFinalizationLoop('interval')
+  }, intervalMs)
+}
+
+async function runSignExpiryLoop(trigger: 'startup' | 'interval') {
+  const sweep = beginSweep('sign-expiry')
+  try {
+    const result = await runSignExpirySweep()
+    sweep.succeed()
+    if (result.expired > 0 || trigger === 'startup') {
+      logger.info('ClearCaseIQ Sign expiry sweep completed', { trigger, ...result })
+    }
+  } catch (error) {
+    sweep.fail(error)
+    logger.error('ClearCaseIQ Sign expiry sweep failed', {
+      trigger,
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+}
+
+function startSignExpiryLoop() {
+  const intervalMs = 15 * 60 * 1000
+  registerSweep('sign-expiry', {
+    label: 'ClearCaseIQ Sign envelope expiry',
+    enabled: true,
+    intervalMs,
+  })
+  void runSignExpiryLoop('startup')
+  signExpiryTimer = setInterval(() => {
+    void runSignExpiryLoop('interval')
+  }, intervalMs)
+}
+
+async function runSignAutoReminderLoop(trigger: 'startup' | 'interval') {
+  const sweep = beginSweep('sign-auto-reminder')
+  try {
+    const result = await runSignAutoReminderSweep()
+    sweep.succeed()
+    if (result.reminded > 0 || trigger === 'startup') {
+      logger.info('ClearCaseIQ Sign auto-reminder sweep completed', { trigger, ...result })
+    }
+  } catch (error) {
+    sweep.fail(error)
+    logger.error('ClearCaseIQ Sign auto-reminder sweep failed', {
+      trigger,
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+}
+
+function startSignAutoReminderLoop() {
+  const intervalMs = 60 * 60 * 1000
+  registerSweep('sign-auto-reminder', {
+    label: 'ClearCaseIQ Sign unsigned plaintiff auto reminders',
+    enabled: true,
+    intervalMs,
+  })
+  void runSignAutoReminderLoop('startup')
+  signAutoReminderTimer = setInterval(() => {
+    void runSignAutoReminderLoop('interval')
+  }, intervalMs)
+}
+
+async function runSignNotificationLoop(trigger: 'startup' | 'interval') {
+  const sweep = beginSweep('sign-notifications')
+  try {
+    const result = await runSignatureNotificationSweep()
+    sweep.succeed()
+    if (result.sent > 0 || result.failed > 0 || trigger === 'startup') {
+      logger.info('ClearCaseIQ Sign notification sweep completed', { trigger, ...result })
+    }
+  } catch (error) {
+    sweep.fail(error)
+    logger.error('ClearCaseIQ Sign notification sweep failed', {
+      trigger,
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+}
+
+function startSignNotificationLoop() {
+  const intervalMs = 5 * 60 * 1000
+  registerSweep('sign-notifications', {
+    label: 'ClearCaseIQ Sign notification outbox',
+    enabled: true,
+    intervalMs,
+  })
+  void runSignNotificationLoop('startup')
+  signNotificationTimer = setInterval(() => {
+    void runSignNotificationLoop('interval')
   }, intervalMs)
 }
 
@@ -744,6 +874,10 @@ function startBackgroundLoops() {
   startRoutingStallLoop()
   startSolExpiryLoop()
   startEsignEnvelopeLoop()
+  startSignFinalizationLoop()
+  startSignExpiryLoop()
+  startSignAutoReminderLoop()
+  startSignNotificationLoop()
   startCaseReminderLoop()
   startAiCaseManagerLoop()
   startActivityCanaryLoop()
@@ -792,6 +926,10 @@ function stopBackgroundLoops() {
   if (routingStallTimer) clearInterval(routingStallTimer)
   if (solExpiryTimer) clearInterval(solExpiryTimer)
   if (esignEnvelopeTimer) clearInterval(esignEnvelopeTimer)
+  if (signFinalizationTimer) clearInterval(signFinalizationTimer)
+  if (signExpiryTimer) clearInterval(signExpiryTimer)
+  if (signAutoReminderTimer) clearInterval(signAutoReminderTimer)
+  if (signNotificationTimer) clearInterval(signNotificationTimer)
   if (caseReminderTimer) clearInterval(caseReminderTimer)
   if (aiCaseManagerTimer) clearInterval(aiCaseManagerTimer)
   if (activityCanaryTimer) clearInterval(activityCanaryTimer)
@@ -817,6 +955,10 @@ function stopBackgroundLoops() {
   routingStallTimer = null
   solExpiryTimer = null
   esignEnvelopeTimer = null
+  signFinalizationTimer = null
+  signExpiryTimer = null
+  signAutoReminderTimer = null
+  signNotificationTimer = null
   caseReminderTimer = null
   aiCaseManagerTimer = null
   activityCanaryTimer = null

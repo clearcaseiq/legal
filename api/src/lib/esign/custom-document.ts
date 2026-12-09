@@ -66,6 +66,7 @@ export function isSupportedTemplateFile(mime?: string | null, fileName?: string 
 const DOC_TITLES: Record<EssentialDocType, string> = {
   retainer: 'Retainer agreement',
   hipaa_authorization: 'HIPAA authorization',
+  police_report_authorization: 'Police / incident report authorization',
 }
 
 function pdfkitToBuffer(draw: (doc: InstanceType<typeof PDFDocument>) => void): Promise<Buffer> {

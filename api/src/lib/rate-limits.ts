@@ -100,3 +100,13 @@ export const syncLimiter = build(
   600,
   'Too many sync requests. Please retry after the rate-limit window.',
 )
+
+/**
+ * ClearCaseIQ Sign guest session endpoints (token in URL). Bounded so a stolen
+ * or guessed link cannot be hammered across IPs without tripping 429s.
+ */
+export const signSessionLimiter = build(
+  'sign_session',
+  60,
+  'Too many signing attempts. Please wait a few minutes and try again.',
+)

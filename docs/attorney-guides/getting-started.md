@@ -4,7 +4,7 @@
 
 Create your attorney account, verify your bar license, add a payment method, set up your profile and bring your team into the Firm Dashboard.
 
-_Last updated: 2026-10-12 · About 6 min read_
+_Last updated: 2026-12-08 · About 6 min read_
 
 ## Contents
 

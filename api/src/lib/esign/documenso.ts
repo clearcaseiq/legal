@@ -218,6 +218,52 @@ export const documensoProvider: ESignatureProvider = {
     }
   },
 
+  async updateSignerEmail(externalEnvelopeId: string, email: string, name?: string): Promise<void> {
+    if (!configured()) throw new ESignNotConfiguredError('documenso')
+    const base = baseUrl() as string
+    const normalized = String(email || '').trim().toLowerCase()
+    if (!normalized || !normalized.includes('@')) throw new Error('Valid signer email is required')
+
+    const getRes = await fetch(`${base}/envelope/${externalEnvelopeId}`, {
+      headers: authHeaders(),
+    })
+    if (!getRes.ok) {
+      const text = await getRes.text().catch(() => '')
+      throw new Error(`Documenso envelope lookup failed (${getRes.status}): ${text.slice(0, 300)}`)
+    }
+    const envelope = (await getRes.json()) as {
+      recipients?: Array<{ id?: string | number; email?: string; role?: string }>
+    }
+    const recipient =
+      envelope.recipients?.find((r) => /signer|recipient|client/i.test(String(r.role || ''))) ||
+      envelope.recipients?.[0]
+    if (!recipient?.id) throw new Error('Documenso update failed: no recipient on envelope')
+
+    const patchRes = await fetch(`${base}/envelope/${externalEnvelopeId}/recipient/${recipient.id}`, {
+      method: 'PATCH',
+      headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: normalized,
+        ...(name ? { name } : {}),
+      }),
+    })
+    if (!patchRes.ok) {
+      const text = await patchRes.text().catch(() => '')
+      throw new Error(`Documenso recipient update failed (${patchRes.status}): ${text.slice(0, 300)}`)
+    }
+
+    // Re-distribute so the corrected address receives the signing email.
+    const distributeRes = await fetch(`${base}/envelope/distribute`, {
+      method: 'POST',
+      headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ envelopeId: externalEnvelopeId }),
+    })
+    if (!distributeRes.ok) {
+      const text = await distributeRes.text().catch(() => '')
+      throw new Error(`Documenso redistribute after email update failed (${distributeRes.status}): ${text.slice(0, 300)}`)
+    }
+  },
+
   parseWebhook(rawBody: string, headers: Record<string, string>): ESignWebhookEvent | null {
     // Documenso posts JSON. If a webhook secret is configured, require it to
     // match the header Documenso sends before trusting the event.

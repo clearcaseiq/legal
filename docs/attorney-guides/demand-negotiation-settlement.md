@@ -4,7 +4,7 @@
 
 Know when a case is demand-ready, draft and finalize the demand letter, log negotiations and get the client’s decision, and model the settlement through to disbursement.
 
-_Last updated: 2026-10-12 · About 6 min read_
+_Last updated: 2026-12-08 · About 6 min read_
 
 ## Contents
 

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { parseStoredFields, requiresCountersign, textTag, toAbsoluteFields, validatePlacedFields, type PlacedField } from './signature-fields'
+import {
+  inferFieldsFromTextTags,
+  parseStoredFields,
+  requiresCountersign,
+  textTag,
+  toAbsoluteFields,
+  validatePlacedFields,
+  type PlacedField,
+} from './signature-fields'
 
 const field = (over: Partial<PlacedField> = {}): PlacedField => ({
   id: 'f1',
@@ -99,5 +107,23 @@ describe('toAbsoluteFields', () => {
 
   it('drops fields on pages the sent PDF does not have', () => {
     expect(toAbsoluteFields([field({ page: 3 })], [letter])).toEqual([])
+  })
+})
+
+describe('inferFieldsFromTextTags', () => {
+  it('infers plaintiff and attorney fields from embedded Dropbox tags', () => {
+    const pdfish = Buffer.from(
+      'obj [sig|req|signer1|Signature|client_sig] [date|req|signer1|Date|client_date] [sig|req|signer2|Attorney|atty_sig]',
+      'latin1',
+    )
+    const fields = inferFieldsFromTextTags(pdfish, { pageCount: 2, hasCountersigner: true })
+    expect(fields.some((f) => f.signer === 0 && f.fieldType === 'signature')).toBe(true)
+    expect(fields.some((f) => f.signer === 0 && f.fieldType === 'date_signed')).toBe(true)
+    expect(fields.some((f) => f.signer === 1 && f.fieldType === 'signature')).toBe(true)
+    expect(fields.every((f) => f.page === 1)).toBe(true)
+  })
+
+  it('returns empty when no tags are present', () => {
+    expect(inferFieldsFromTextTags(Buffer.from('%PDF-1.4 no tags'), { pageCount: 1 })).toEqual([])
   })
 })

@@ -378,35 +378,70 @@ export async function textEnvelopeToClient(params: {
 }): Promise<TextClientResult> {
   const envelope = await prisma.documentEnvelope.findFirst({
     where: { id: params.envelopeId, leadId: params.leadId },
-    select: { id: true, title: true, status: true, clientSignedAt: true, packetRequestId: true },
+    select: {
+      id: true,
+      title: true,
+      status: true,
+      clientSignedAt: true,
+      packetRequestId: true,
+      signingUrl: true,
+      provider: true,
+    },
   })
   if (!envelope) return { ok: false, status: 404, error: 'Signature request not found.' }
   if (!['sent', 'viewed'].includes(envelope.status) || envelope.clientSignedAt) {
     return { ok: false, status: 409, error: 'This document is not waiting on the client’s signature.' }
   }
 
-  let token: string | null = null
-  if (envelope.packetRequestId) {
-    const existing = await prisma.documentRequest.findUnique({
-      where: { id: envelope.packetRequestId },
-      select: { secureToken: true },
-    })
-    token = existing?.secureToken || null
+  // For ClearCaseIQ Sign reminders, remint a fresh session so SMS is not a dead link.
+  let openUrl = envelope.signingUrl || null
+  if (params.reminder && envelope.provider === 'clearcaseiq_sign') {
+    try {
+      const bridge = await prisma.documentEnvelope.findUnique({
+        where: { id: envelope.id },
+        select: { externalEnvelopeId: true, signingUrl: true },
+      })
+      if (bridge?.externalEnvelopeId) {
+        const { getESignatureProvider } = await import('./esign')
+        const provider = getESignatureProvider('clearcaseiq_sign')
+        if (provider.sendReminder) {
+          await provider.sendReminder(bridge.externalEnvelopeId)
+          const refreshed = await prisma.documentEnvelope.findUnique({
+            where: { id: envelope.id },
+            select: { signingUrl: true },
+          })
+          openUrl = refreshed?.signingUrl || bridge.signingUrl || openUrl
+        }
+      }
+    } catch {
+      /* fall through to existing signingUrl / portal link */
+    }
   }
-  if (!token) {
-    const created = await createAndNotifyPlaintiffDocumentRequest({
-      leadId: params.leadId,
-      assessmentId: params.assessmentId,
-      attorney: params.attorney,
-      requestedDocs: [],
-      sendUploadLinkOnly: true,
-      notify: false,
-    })
-    await prisma.documentEnvelope.update({
-      where: { id: envelope.id },
-      data: { packetRequestId: created.docRequest.id },
-    })
-    token = created.docRequest.secureToken
+  if (!openUrl) {
+    let token: string | null = null
+    if (envelope.packetRequestId) {
+      const existing = await prisma.documentRequest.findUnique({
+        where: { id: envelope.packetRequestId },
+        select: { secureToken: true },
+      })
+      token = existing?.secureToken || null
+    }
+    if (!token) {
+      const created = await createAndNotifyPlaintiffDocumentRequest({
+        leadId: params.leadId,
+        assessmentId: params.assessmentId,
+        attorney: params.attorney,
+        requestedDocs: [],
+        sendUploadLinkOnly: true,
+        notify: false,
+      })
+      await prisma.documentEnvelope.update({
+        where: { id: envelope.id },
+        data: { packetRequestId: created.docRequest.id },
+      })
+      token = created.docRequest.secureToken
+    }
+    openUrl = claimantPortalUrl(token)
   }
 
   const contact = await readClaimantContact(params.assessmentId)
@@ -416,13 +451,30 @@ export async function textEnvelopeToClient(params: {
   const ask = params.reminder
     ? `a reminder that your ${title} is still waiting for your signature.`
     : `please sign your ${title}.`
-  const message = `${sender}: ${greeting}, ${ask} Open: ${claimantPortalUrl(token)} (no login needed). Reply STOP to opt out.`
+  const message = `${sender}: ${greeting}, ${ask} Open: ${openUrl} (no login needed). Reply STOP to opt out.`
 
   const result = await textClient(params.assessmentId, message)
   if (result.ok) {
     await prisma.leadSubmission
       .update({ where: { id: params.leadId }, data: { lastContactAt: new Date() } })
       .catch(() => undefined)
+    if (params.reminder) {
+      const sign = await prisma.signatureEnvelope.findFirst({
+        where: { documentEnvelopeId: envelope.id },
+        select: { id: true },
+      })
+      if (sign) {
+        const { recordSignatureNotification } = await import('./esign/signature-notification-outbox')
+        await recordSignatureNotification({
+          envelopeId: sign.id,
+          channel: 'sms',
+          kind: 'reminder',
+          status: 'sent',
+          providerRef: result.deliveredTo || null,
+          dedupeKey: `reminder:${sign.id}:sms:documents:${new Date().toISOString().slice(0, 13)}`,
+        })
+      }
+    }
   }
   return result
 }

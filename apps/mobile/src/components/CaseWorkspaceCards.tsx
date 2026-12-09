@@ -13,6 +13,7 @@ import {
   Modal,
   Platform,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -42,13 +43,19 @@ import {
   getLeadNotes,
   getZoomStatus,
   markDemandLetterSent,
+  confirmEnvelopeEngagement,
+  correctSignerEmail,
+  listEnvelopeSignEvents,
   remindEnvelope,
   reopenCase,
   resendCountersignEmail,
+  retryEnvelopeFinalization,
   sendClientInvite,
+  shareEnvelopePdf,
   startCaseVideoCall,
   textEnvelope,
   voidEnvelope,
+  type DocumentEnvelopeSignEvent,
   updateCaseName,
   updateClientContact,
   updateWorkflowStep,
@@ -1194,10 +1201,25 @@ export function InsurancePoliciesCard({ leadId }: { leadId: string }) {
 
 const OPEN_ENVELOPE = new Set(['draft', 'sent', 'viewed'])
 
+function esignDocTypeLabel(documentType?: string | null) {
+  if (documentType === 'hipaa_authorization') return 'HIPAA'
+  if (documentType === 'police_report_authorization') return 'Police auth'
+  if (documentType === 'retainer' || documentType === 'fee_agreement') return 'Retainer'
+  return null
+}
+
+const FIX_EMAIL_FIELDS: FormField[] = [
+  { key: 'signerEmail', label: 'Client email', kind: 'email', placeholder: 'corrected@example.com' },
+]
+
 export function ESignCard({ leadId, userEmail }: { leadId: string; userEmail?: string | null }) {
   const load = useCallback(() => getCaseEnvelopes(leadId), [leadId])
   const { data, error, loading, reload } = useCaseData<DocumentEnvelope[]>(load)
   const [busy, setBusy] = useState<string | null>(null)
+  const [fixEmailEnv, setFixEmailEnv] = useState<DocumentEnvelope | null>(null)
+  const [auditFor, setAuditFor] = useState<string | null>(null)
+  const [auditEvents, setAuditEvents] = useState<DocumentEnvelopeSignEvent[]>([])
+  const [auditLoading, setAuditLoading] = useState(false)
   const me = (userEmail || '').toLowerCase()
 
   async function run(key: string, fn: () => Promise<void>, done: string) {
@@ -1213,96 +1235,287 @@ export function ESignCard({ leadId, userEmail }: { leadId: string; userEmail?: s
     }
   }
 
+  async function toggleAudit(env: DocumentEnvelope) {
+    if (auditFor === env.id) {
+      setAuditFor(null)
+      setAuditEvents([])
+      return
+    }
+    setAuditFor(env.id)
+    setAuditLoading(true)
+    try {
+      const result = await listEnvelopeSignEvents(leadId, env.id)
+      setAuditEvents(result.events)
+    } catch (err) {
+      Alert.alert('Could not load audit', getApiErrorMessage(err))
+      setAuditEvents([])
+    } finally {
+      setAuditLoading(false)
+    }
+  }
+
   return (
-    <CardShell
-      title="E-signatures"
-      badge={data ? String(data.length) : null}
-      leadId={leadId}
-      webSection="documents"
-      loading={loading}
-      error={error}
-      onRetry={() => void reload()}
-    >
-      {data && data.length === 0 ? <Empty text="No documents sent for signature on this case." /> : null}
-      {data?.map((env) => {
-        const open = OPEN_ENVELOPE.has(env.status)
-        const awaitingMe =
-          open && Boolean(env.clientSignedAt) && Boolean(me) && (env.countersignerEmail || '').toLowerCase() === me
-        return (
-          <View key={env.id} style={styles.listItemColumn}>
-            <Text style={styles.listItemTitle}>{env.title}</Text>
-            <Text style={styles.listItemMeta}>
-              {[
-                awaitingMe ? 'Waiting on your countersignature' : titleCase(env.status),
-                env.signerName,
-                env.signedAt ? `Signed ${shortDate(env.signedAt)}` : env.sentAt ? `Sent ${shortDate(env.sentAt)}` : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </Text>
-            <View style={styles.actionRow}>
-              {awaitingMe && env.countersignUrl ? (
-                <ActionButton label="Countersign" onPress={() => void Linking.openURL(env.countersignUrl as string)} />
+    <>
+      <CardShell
+        title="E-signatures"
+        badge={data ? String(data.length) : null}
+        leadId={leadId}
+        webSection="documents"
+        loading={loading}
+        error={error}
+        onRetry={() => void reload()}
+      >
+        {data && data.length === 0 ? <Empty text="No documents sent for signature on this case." /> : null}
+        {data?.map((env) => {
+          const open = OPEN_ENVELOPE.has(env.status)
+          const canVoid = open || env.status === 'failed' || env.status === 'sealing'
+          const canFixEmail = open && !env.clientSignedAt
+          const awaitingMe =
+            open && Boolean(env.clientSignedAt) && Boolean(me) && (env.countersignerEmail || '').toLowerCase() === me
+          const typeLabel = esignDocTypeLabel(env.documentType)
+          return (
+            <View key={env.id} style={styles.listItemColumn}>
+              <Text style={styles.listItemTitle}>{env.title}</Text>
+              <Text style={styles.listItemMeta}>
+                {[
+                  typeLabel,
+                  awaitingMe
+                    ? 'Waiting on your countersignature'
+                    : env.status === 'sealing'
+                      ? 'Sealing signed PDF'
+                      : env.status === 'failed'
+                      ? 'Seal failed'
+                      : titleCase(env.status),
+                  env.signerName,
+                  env.signerEmail,
+                  env.signedAt ? `Signed ${shortDate(env.signedAt)}` : env.sentAt ? `Sent ${shortDate(env.sentAt)}` : null,
+                  open && env.expiresAt ? `Expires ${shortDate(env.expiresAt)}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </Text>
+              {env.status === 'declined' && env.declineReason ? (
+                <Text style={styles.listItemMeta}>Reason: {env.declineReason}</Text>
               ) : null}
-              {awaitingMe && !env.countersignUrl ? (
-                <ActionButton
-                  label="Resend my signing email"
-                  busy={busy === `cs:${env.id}`}
-                  onPress={() => void run(`cs:${env.id}`, () => resendCountersignEmail(env.id), 'Signing email sent')}
-                />
-              ) : null}
-              {open && !env.clientSignedAt ? (
-                <ActionButton
-                  ghost
-                  label="Remind signer"
-                  busy={busy === `rm:${env.id}`}
-                  onPress={() => void run(`rm:${env.id}`, () => remindEnvelope(leadId, env.id), 'Reminder sent')}
-                />
-              ) : null}
-              {open && !env.clientSignedAt ? (
-                <ActionButton
-                  ghost
-                  label="Text link"
-                  busy={busy === `tx:${env.id}`}
-                  onPress={() =>
-                    void run(
-                      `tx:${env.id}`,
-                      async () => {
-                        await textEnvelope(leadId, env.id, { reminder: Boolean(env.sentAt) })
-                      },
-                      'Signing link texted'
-                    )
-                  }
-                />
-              ) : null}
-              {open ? (
-                <ActionButton
-                  ghost
-                  label="Void"
-                  busy={busy === `vd:${env.id}`}
-                  onPress={() =>
-                    Alert.alert('Void this request?', `${env.title} can no longer be signed.`, [
-                      { text: 'Keep', style: 'cancel' },
-                      {
-                        text: 'Void',
-                        style: 'destructive',
-                        onPress: () => void run(`vd:${env.id}`, () => voidEnvelope(leadId, env.id), 'Request voided'),
-                      },
-                    ])
-                  }
-                />
+              <View style={styles.actionRow}>
+                {awaitingMe && env.countersignUrl ? (
+                  <ActionButton label="Countersign" onPress={() => void Linking.openURL(env.countersignUrl as string)} />
+                ) : null}
+                {awaitingMe && !env.countersignUrl ? (
+                  <ActionButton
+                    label="Resend my signing email"
+                    busy={busy === `cs:${env.id}`}
+                    onPress={() => void run(`cs:${env.id}`, () => resendCountersignEmail(env.id), 'Signing email sent')}
+                  />
+                ) : null}
+                {open && !env.clientSignedAt && env.signingUrl ? (
+                  <ActionButton
+                    ghost
+                    label="Open link"
+                    onPress={() => void Linking.openURL(env.signingUrl as string)}
+                  />
+                ) : null}
+                {open && !env.clientSignedAt && env.signingUrl ? (
+                  <ActionButton
+                    ghost
+                    label="Share link"
+                    onPress={() =>
+                      void Share.share({
+                        message: env.signingUrl as string,
+                        title: env.title || 'Signing link',
+                      }).catch(() => undefined)
+                    }
+                  />
+                ) : null}
+                {awaitingMe && env.countersignUrl ? (
+                  <ActionButton
+                    ghost
+                    label="Share countersign"
+                    onPress={() =>
+                      void Share.share({
+                        message: env.countersignUrl as string,
+                        title: env.title || 'Countersign link',
+                      }).catch(() => undefined)
+                    }
+                  />
+                ) : null}
+                {canFixEmail ? (
+                  <ActionButton ghost label="Fix email" onPress={() => setFixEmailEnv(env)} />
+                ) : null}
+                {open && !env.clientSignedAt ? (
+                  <ActionButton
+                    ghost
+                    label="Remind signer"
+                    busy={busy === `rm:${env.id}`}
+                    onPress={() => void run(`rm:${env.id}`, () => remindEnvelope(leadId, env.id), 'Reminder sent')}
+                  />
+                ) : null}
+                {open && !env.clientSignedAt ? (
+                  <ActionButton
+                    ghost
+                    label="Text link"
+                    busy={busy === `tx:${env.id}`}
+                    onPress={() =>
+                      void run(
+                        `tx:${env.id}`,
+                        async () => {
+                          await textEnvelope(leadId, env.id, { reminder: Boolean(env.sentAt) })
+                        },
+                        'Signing link texted'
+                      )
+                    }
+                  />
+                ) : null}
+                {env.status === 'failed' && env.provider === 'clearcaseiq_sign' ? (
+                  <ActionButton
+                    label="Retry seal"
+                    busy={busy === `rz:${env.id}`}
+                    onPress={() =>
+                      void run(
+                        `rz:${env.id}`,
+                        async () => {
+                          const result = await retryEnvelopeFinalization(leadId, env.id)
+                          if (result.result !== 'succeeded') {
+                            throw Object.assign(new Error('Finalization still failing — try again or void and re-send.'), {
+                              response: { data: { error: 'Finalization still failing — try again or void and re-send.' } },
+                            })
+                          }
+                        },
+                        'Seal completed'
+                      )
+                    }
+                  />
+                ) : null}
+                {env.status === 'signed' &&
+                env.provider === 'clearcaseiq_sign' &&
+                env.retainerAgreement &&
+                !env.retainerAgreement.engagementConfirmedAt &&
+                (env.documentType === 'retainer' || env.documentType === 'fee_agreement') ? (
+                  <ActionButton
+                    label="Confirm engagement"
+                    busy={busy === `ce:${env.id}`}
+                    onPress={() =>
+                      void run(
+                        `ce:${env.id}`,
+                        async () => {
+                          const result = await confirmEnvelopeEngagement(leadId, env.id)
+                          if (!result.ok) throw new Error('Confirm engagement failed')
+                        },
+                        'Engagement confirmed'
+                      )
+                    }
+                  />
+                ) : null}
+                {env.status === 'signed' && env.retainerAgreement?.engagementConfirmedAt ? (
+                  <Text style={styles.listItemMeta}>Engagement confirmed</Text>
+                ) : null}
+                {env.status === 'signed' ? (
+                  <ActionButton
+                    ghost
+                    label="PDF"
+                    busy={busy === `pdf:${env.id}`}
+                    onPress={() =>
+                      void run(`pdf:${env.id}`, () => shareEnvelopePdf(env.id, 'signed', env.title), 'Ready to share')
+                    }
+                  />
+                ) : null}
+                {env.status === 'signed' && env.provider === 'clearcaseiq_sign' ? (
+                  <ActionButton
+                    ghost
+                    label="CoC"
+                    busy={busy === `coc:${env.id}`}
+                    onPress={() =>
+                      void run(
+                        `coc:${env.id}`,
+                        () => shareEnvelopePdf(env.id, 'certificate', env.title),
+                        'Ready to share'
+                      )
+                    }
+                  />
+                ) : null}
+                {env.status === 'declined' || env.status === 'expired' ? (
+                  <ActionButton
+                    label="Send again"
+                    onPress={() =>
+                      router.push({
+                        pathname: '/(app)/send-signature',
+                        params: { leadId, doc: env.documentType || 'retainer' },
+                      })
+                    }
+                  />
+                ) : null}
+                {env.provider === 'clearcaseiq_sign' ? (
+                  <ActionButton
+                    ghost
+                    label={auditFor === env.id ? 'Hide audit' : 'Audit'}
+                    busy={auditLoading && auditFor === env.id}
+                    onPress={() => void toggleAudit(env)}
+                  />
+                ) : null}
+                {canVoid ? (
+                  <ActionButton
+                    ghost
+                    label="Void"
+                    busy={busy === `vd:${env.id}`}
+                    onPress={() =>
+                      Alert.alert('Void this request?', `${env.title} can no longer be signed.`, [
+                        { text: 'Keep', style: 'cancel' },
+                        {
+                          text: 'Void',
+                          style: 'destructive',
+                          onPress: () => void run(`vd:${env.id}`, () => voidEnvelope(leadId, env.id), 'Request voided'),
+                        },
+                      ])
+                    }
+                  />
+                ) : null}
+              </View>
+              {auditFor === env.id ? (
+                <View style={{ marginTop: 8, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#e2e8f0' }}>
+                  {auditLoading ? (
+                    <Text style={styles.listItemMeta}>Loading audit events…</Text>
+                  ) : auditEvents.length === 0 ? (
+                    <Text style={styles.listItemMeta}>No audit events recorded yet.</Text>
+                  ) : (
+                    auditEvents.map((ev) => (
+                      <Text key={ev.id} style={styles.listItemMeta}>
+                        {new Date(ev.createdAt).toLocaleString()} · {ev.eventType}
+                      </Text>
+                    ))
+                  )}
+                </View>
               ) : null}
             </View>
-          </View>
-        )
-      })}
-      {data ? (
-        <AddLink
-          label="Send for signature"
-          onPress={() => router.push({ pathname: '/(app)/send-signature', params: { leadId } })}
-        />
-      ) : null}
-    </CardShell>
+          )
+        })}
+        {data ? (
+          <AddLink
+            label="Send for signature"
+            onPress={() => router.push({ pathname: '/(app)/send-signature', params: { leadId } })}
+          />
+        ) : null}
+      </CardShell>
+      <FormSheet
+        visible={Boolean(fixEmailEnv)}
+        title="Fix client email"
+        fields={FIX_EMAIL_FIELDS}
+        initial={{ signerEmail: fixEmailEnv?.signerEmail || '' }}
+        submitLabel="Re-send"
+        validate={(values) => {
+          const email = String(values.signerEmail || '').trim()
+          if (!email || !/^\S+@\S+\.\S+$/.test(email)) return 'Enter a valid client email.'
+          return null
+        }}
+        onSubmit={async (values) => {
+          if (!fixEmailEnv) return
+          await correctSignerEmail(leadId, fixEmailEnv.id, String(values.signerEmail).trim())
+          setFixEmailEnv(null)
+          Alert.alert('Re-sent', 'Signing request sent to the updated email.')
+          await reload()
+        }}
+        onClose={() => setFixEmailEnv(null)}
+      />
+    </>
   )
 }
 

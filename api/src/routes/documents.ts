@@ -22,12 +22,15 @@ import {
   createRetainerAgreementEnvelope,
   createMedicalRecordsRequest,
   createOnboardingPacket,
+  confirmDocumentEnvelopeEngagement,
   correctSignerEmail,
   refreshLeadEnvelopes,
   remindEnvelope,
+  retryEnvelopeFinalization,
   voidEnvelope,
   deleteEnvelope,
   HipaaAuthorizationRequiredError,
+  listDocumentEnvelopeSignEvents,
   listEnvelopesForLead,
   ensureSignedFile,
 } from '../lib/esign/esign-service'
@@ -553,6 +556,50 @@ router.get('/envelopes/:envelopeId/signed', authMiddleware, async (req: AuthRequ
       message: error instanceof Error ? error.message : String(error),
     })
     res.status(500).json({ error: 'Failed to download signed document' })
+  }
+})
+
+// Certificate of Completion for ClearCaseIQ Sign envelopes (bridged DocumentEnvelope id).
+router.get('/envelopes/:envelopeId/certificate', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const env = await prisma.documentEnvelope.findUnique({
+      where: { id: req.params.envelopeId },
+      select: {
+        attorneyId: true,
+        status: true,
+        title: true,
+        leadId: true,
+        provider: true,
+        lead: { select: { assessment: { select: { userId: true } } } },
+      },
+    })
+    if (!env) return res.status(404).json({ error: 'Envelope not found' })
+    if (env.provider !== 'clearcaseiq_sign') {
+      return res.status(404).json({ error: 'Certificate of Completion is only available for ClearCaseIQ Sign' })
+    }
+
+    const attorney = await resolveAttorney(req, { leadId: env.leadId })
+    const isAttorneyOwner = Boolean(attorney)
+    const isPlaintiffOwner = Boolean(req.user?.id && env.lead?.assessment?.userId === req.user.id)
+    if (!isAttorneyOwner && !isPlaintiffOwner) {
+      return res.status(403).json({ error: 'Not authorized to download this certificate' })
+    }
+
+    const { getSignCertificateByDocumentEnvelopeId } = await import('../lib/esign/sign-envelope-service')
+    const cert = await getSignCertificateByDocumentEnvelopeId(req.params.envelopeId)
+    if (!cert) {
+      return res.status(404).json({ error: 'No certificate of completion is available for this envelope yet' })
+    }
+
+    const safeName = `${(env.title || 'certificate').replace(/[^\w.-]+/g, '_')}-coc.pdf`
+    res.setHeader('Content-Type', cert.mime)
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`)
+    fs.createReadStream(cert.filePath).pipe(res)
+  } catch (error) {
+    logger.error('Certificate download failed', {
+      message: error instanceof Error ? error.message : String(error),
+    })
+    res.status(500).json({ error: 'Failed to download certificate' })
   }
 })
 
@@ -1128,6 +1175,69 @@ router.post('/leads/:leadId/envelopes/:envelopeId/correct-email', authMiddleware
     const message = error instanceof Error ? error.message : String(error)
     logger.error('Correct signer email failed', { message })
     res.status(400).json({ error: message })
+  }
+})
+
+// Retry ClearCaseIQ Sign seal/finalization after FINALIZATION_FAILED → DocumentEnvelope failed.
+router.post('/leads/:leadId/envelopes/:envelopeId/retry-finalization', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const attorney = await resolveAttorney(req, { staffWrite: true })
+    if (!attorney) return res.status(403).json({ error: NO_CASE_ACCESS })
+
+    const result = await retryEnvelopeFinalization(req.params.envelopeId, req.params.leadId, attorney.id)
+    res.json(result)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    const status =
+      error && typeof error === 'object' && 'status' in error && typeof (error as { status: unknown }).status === 'number'
+        ? (error as { status: number }).status
+        : 400
+    logger.error('Retry envelope finalization failed', { message })
+    res.status(status).json({ error: message })
+  }
+})
+
+// ClearCaseIQ Sign audit events for a bridged DocumentEnvelope.
+router.get('/leads/:leadId/envelopes/:envelopeId/events', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const attorney = await resolveAttorney(req, { leadId: req.params.leadId })
+    if (!attorney) return res.status(403).json({ error: NO_CASE_ACCESS })
+
+    const result = await listDocumentEnvelopeSignEvents(
+      req.params.envelopeId,
+      req.params.leadId,
+      attorney.id,
+      req.query.limit ? Number(req.query.limit) : 100,
+    )
+    res.json(result)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    logger.error('List envelope sign events failed', { message })
+    res.status(400).json({ error: message })
+  }
+})
+
+// Explicit confirm-engagement for ClearCaseIQ Sign retainers (FR-021).
+router.post('/leads/:leadId/envelopes/:envelopeId/confirm-engagement', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const attorney = await resolveAttorney(req, { staffWrite: true })
+    if (!attorney) return res.status(403).json({ error: NO_CASE_ACCESS })
+
+    const result = await confirmDocumentEnvelopeEngagement(
+      req.params.envelopeId,
+      req.params.leadId,
+      attorney.id,
+      req.user?.id || attorney.id,
+    )
+    res.json(result)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    const status =
+      error && typeof error === 'object' && 'status' in error && typeof (error as { status: unknown }).status === 'number'
+        ? (error as { status: number }).status
+        : 400
+    logger.error('Confirm envelope engagement failed', { message })
+    res.status(status).json({ error: message })
   }
 })
 

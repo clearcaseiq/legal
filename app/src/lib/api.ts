@@ -2611,10 +2611,18 @@ export type AttorneyDocumentEnvelope = {
   viewedAt?: string | null
   signedAt?: string | null
   declinedAt?: string | null
+  clientSignedAt?: string | null
+  declineReason?: string | null
   expiresAt?: string | null
   createdAt: string
   claimType?: string | null
   clientName?: string | null
+  retainerAgreement?: {
+    id: string
+    retainerStatus: string
+    engagementConfirmedAt: string | null
+    signStatus?: string
+  } | null
 }
 
 export async function getAttorneyDocumentEnvelopes(): Promise<AttorneyDocumentEnvelope[]> {
@@ -7490,6 +7498,179 @@ export async function updateAdminFeatureToggle(id: string, payload: {
   userId?: string
 }) {
   const { data } = await api.patch(`/v1/admin/feature-toggles/${id}`, payload)
+  return data
+}
+
+export type SignPilotReadinessReport = {
+  readyForInternalPilot: boolean
+  productionBlocked: boolean
+  consent: { version: string; text: string; textHash: string }
+  checks: Array<{ id: string; label: string; status: 'pass' | 'warn' | 'fail' | 'manual'; detail: string }>
+  flagKeys: string[]
+}
+
+export async function getAdminSignPilotReadiness(lawFirmId?: string): Promise<SignPilotReadinessReport> {
+  const { data } = await api.get('/v1/admin/sign/pilot-readiness', {
+    params: lawFirmId ? { lawFirmId } : undefined,
+  })
+  return data
+}
+
+export async function enableAdminSignPilotFirm(
+  lawFirmId: string,
+  opts?: { includeHipaa?: boolean },
+): Promise<{
+  lawFirmId: string
+  upserted: string[]
+  includeHipaa: boolean
+  readiness: SignPilotReadinessReport
+}> {
+  const { data } = await api.post('/v1/admin/sign/enable-pilot-firm', {
+    lawFirmId,
+    includeHipaa: Boolean(opts?.includeHipaa),
+  })
+  return data
+}
+
+export type SignProductionReadinessReport = {
+  productionApproved: boolean
+  canEnableProduction: boolean
+  blockers: string[]
+  checks: Array<{ id: string; label: string; status: 'pass' | 'warn' | 'fail' | 'manual'; detail: string }>
+  rollback: string[]
+  flagKeys: string[]
+  consentVersion: string
+  hostAllowFlag?: boolean
+  envHints?: string[]
+}
+
+export async function getAdminSignProductionReadiness(lawFirmId?: string): Promise<SignProductionReadinessReport> {
+  const { data } = await api.get('/v1/admin/sign/production-readiness', {
+    params: lawFirmId ? { lawFirmId } : undefined,
+  })
+  return data
+}
+
+export async function enableAdminSignProduction(): Promise<{
+  upserted: string[]
+  readiness: SignProductionReadinessReport
+}> {
+  const { data } = await api.post('/v1/admin/sign/enable-production', {
+    confirm: 'ENABLE_CLEARCASEIQ_SIGN_PRODUCTION',
+  })
+  return data
+}
+
+export type SignHipaaReadinessReport = {
+  legalCleared: boolean
+  engineeringReady: boolean
+  canTreatAsProductionCleared: boolean
+  b5Status: string
+  blockers: string[]
+  checks: Array<{ id: string; label: string; status: 'pass' | 'warn' | 'fail' | 'manual'; detail: string }>
+  counselChecklist: string[]
+  rollback: string[]
+  flagKeys: string[]
+  envHints: string[]
+  hipaaCapableEnv: boolean
+  hipaaToggleEnabled: boolean
+}
+
+export async function getAdminSignHipaaReadiness(lawFirmId?: string): Promise<SignHipaaReadinessReport> {
+  const { data } = await api.get('/v1/admin/sign/hipaa-readiness', {
+    params: lawFirmId ? { lawFirmId } : undefined,
+  })
+  return data
+}
+
+export async function enableAdminSignHipaa(): Promise<{
+  upserted: string[]
+  readiness: SignProductionReadinessReport
+  hipaaReadiness?: SignHipaaReadinessReport
+}> {
+  const { data } = await api.post('/v1/admin/sign/enable-hipaa', {
+    confirm: 'ENABLE_CLEARCASEIQ_SIGN_HIPAA_PRODUCTION',
+  })
+  return data
+}
+
+export async function disableAdminSignHipaa(): Promise<{
+  disabled: number
+  key: string
+  readiness: SignProductionReadinessReport
+  hipaaReadiness?: SignHipaaReadinessReport
+}> {
+  const { data } = await api.post('/v1/admin/sign/disable-hipaa', {
+    confirm: 'DISABLE_CLEARCASEIQ_SIGN_HIPAA_PRODUCTION',
+  })
+  return data
+}
+
+export type SignOpsHealthReport = {
+  generatedAt: string
+  summary: {
+    finalization: Record<string, number>
+    notifications: Record<string, number>
+    deadJobs: number
+    failedJobs: number
+    failedNotifications: number
+    queuedNotifications: number
+  }
+  deadJobs: Array<{
+    id: string
+    envelopeId: string
+    title: string | null
+    leadId: string | null
+    envelopeStatus: string | null
+    attemptCount: number
+    lastError: string | null
+    updatedAt: string
+  }>
+  failedJobs: Array<{
+    id: string
+    envelopeId: string
+    title: string | null
+    leadId: string | null
+    envelopeStatus: string | null
+    attemptCount: number
+    lastError: string | null
+    availableAt: string
+    updatedAt: string
+  }>
+  failedNotifications: Array<{
+    id: string
+    envelopeId: string
+    title: string | null
+    kind: string
+    channel: string
+    attemptCount: number
+    error: string | null
+    updatedAt: string
+  }>
+}
+
+export async function getAdminSignOpsHealth(limit = 25): Promise<SignOpsHealthReport> {
+  const { data } = await api.get('/v1/admin/sign/ops-health', { params: { limit } })
+  return data
+}
+
+export async function retryAdminSignFinalizationJob(jobId: string): Promise<{
+  ok: true
+  result: 'succeeded' | 'failed' | 'dead'
+  envelopeId: string
+  health?: SignOpsHealthReport
+}> {
+  const { data } = await api.post('/v1/admin/sign/ops-health/retry-finalization', { jobId })
+  return data
+}
+
+export async function requeueAdminSignNotification(notificationId: string): Promise<{
+  ok: true
+  id: string
+  kind: string
+  health?: SignOpsHealthReport
+}> {
+  const { data } = await api.post('/v1/admin/sign/ops-health/requeue-notification', { notificationId })
   return data
 }
 

@@ -24,6 +24,7 @@ export function initialSendDocType(doc?: string | null): SendDocType {
   if (key === 'retainer') return 'retainer'
   if (key === 'fee_agreement') return 'fee_agreement'
   if (key === 'firm_template') return 'firm_template'
+  if (key === 'hipaa' || key === 'hipaa_authorization') return 'hipaa_authorization'
   return 'hipaa_authorization'
 }
 
@@ -31,7 +32,9 @@ type ProviderLike = { id: string; configured: boolean; hipaaCapable: boolean }
 
 /** Configured providers, limited to HIPAA-capable ones for HIPAA authorizations. */
 export function availableProviders<T extends ProviderLike>(providers: T[], docType: SendDocType): T[] {
-  return providers.filter((p) => p.configured && (docType !== 'hipaa_authorization' || p.hipaaCapable))
+  const needsHipaaCapable =
+    docType === 'hipaa_authorization' || docType === 'police_report_authorization'
+  return providers.filter((p) => p.configured && (!needsHipaaCapable || p.hipaaCapable))
 }
 
 type TemplateLike = { id: string; name: string; suggestedDocumentType: string }
@@ -44,17 +47,36 @@ export function selectableTemplates<T extends TemplateLike>(templates: T[], docT
   if (docType === 'hipaa_authorization' && source === 'firm') {
     return templates.filter((t) => t.suggestedDocumentType === 'hipaa_authorization' || /hipaa/i.test(t.name))
   }
+  if (docType === 'police_report_authorization' && source === 'firm') {
+    return templates.filter(
+      (t) =>
+        t.suggestedDocumentType === 'police_report_authorization' ||
+        /police|incident.?report|traffic.?collision/i.test(t.name),
+    )
+  }
   return templates
 }
 
 export function usesFirmTemplate(docType: SendDocType, source: RetainerSource): boolean {
-  return docType === 'firm_template' || ((docType === 'retainer' || docType === 'hipaa_authorization') && source === 'firm')
+  return (
+    docType === 'firm_template' ||
+    ((docType === 'retainer' ||
+      docType === 'hipaa_authorization' ||
+      docType === 'police_report_authorization') &&
+      source === 'firm')
+  )
 }
 
 /** The document type the envelope is created as. */
 export function sendsAsType(docType: SendDocType, source: RetainerSource, template?: TemplateLike | null): string {
   if (!usesFirmTemplate(docType, source)) return docType
-  if (docType === 'retainer' || docType === 'hipaa_authorization') return docType
+  if (
+    docType === 'retainer' ||
+    docType === 'hipaa_authorization' ||
+    docType === 'police_report_authorization'
+  ) {
+    return docType
+  }
   return template?.suggestedDocumentType || 'other'
 }
 

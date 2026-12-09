@@ -4,7 +4,7 @@
 
 Find your way around an accepted case: the case header, the six tabs and their subtabs, and what firm staff see when their role is view-only.
 
-_Last updated: 2026-10-12 · About 5 min read_
+_Last updated: 2026-12-08 · About 5 min read_
 
 ## Contents
 

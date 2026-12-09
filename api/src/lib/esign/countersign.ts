@@ -171,13 +171,28 @@ export async function notifyCountersignerClientSigned(envelopeId: string): Promi
     role: 'attorney',
     metadata: { eventType: ATTORNEY_EVENTS.countersign_needed, leadId: env.leadId, envelopeId: env.id },
   })
+
+  const { recordBridgeSignatureNotification } = await import('./signature-notification-outbox')
+  await recordBridgeSignatureNotification({
+    documentEnvelopeId: env.id,
+    channel: 'email',
+    kind: 'countersign_needed',
+    status: 'sent',
+  })
 }
 
 export function notifyCountersignerClientSignedSafe(envelopeId: string): void {
-  void notifyCountersignerClientSigned(envelopeId).catch((err) =>
-    logger.warn('Countersign notification failed', {
-      envelopeId,
-      error: err instanceof Error ? err.message : String(err),
-    }),
-  )
+  void notifyCountersignerClientSigned(envelopeId).catch(async (err) => {
+    const message = err instanceof Error ? err.message : String(err)
+    logger.warn('Countersign notification failed', { envelopeId, error: message })
+    const { recordBridgeSignatureNotification } = await import('./signature-notification-outbox')
+    await recordBridgeSignatureNotification({
+      documentEnvelopeId: envelopeId,
+      channel: 'email',
+      kind: 'countersign_needed',
+      status: 'queued',
+      error: message,
+      dedupeKey: `countersign_needed:${envelopeId}:email:queued`,
+    })
+  })
 }

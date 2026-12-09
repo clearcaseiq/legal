@@ -277,3 +277,91 @@ export function toAbsoluteFields(
     ]
   })
 }
+
+const TEXT_TAG_RE = /\[(sig|date|initial|text|check)\|(req|noreq)\|signer([12])(?:\|([^|\]]*))?(?:\|([^|\]]*))?\]/gi
+
+const TAG_TO_FIELD_TYPE: Record<string, SignatureFieldType> = {
+  sig: 'signature',
+  date: 'date_signed',
+  initial: 'initials',
+  text: 'text',
+  check: 'checkbox',
+}
+
+export type InferredPlatformField = {
+  fieldKey: string
+  fieldType: SignatureFieldType
+  signer: 0 | 1
+  required: boolean
+  label: string
+  /** Page index from 0. */
+  page: number
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * Infer ClearCaseIQ Sign fields from Dropbox-style text tags embedded in a
+ * platform-rendered PDF. Positions follow `drawSignatureBlock` (last page,
+ * client then attorney rows) so CCIQ does not fall back to a single heuristic
+ * signature box when `placedFields` were omitted.
+ */
+export function inferFieldsFromTextTags(
+  pdfBytes: Buffer | Uint8Array | string,
+  opts: { pageCount: number; hasCountersigner?: boolean } = { pageCount: 1 },
+): InferredPlatformField[] {
+  const raw = typeof pdfBytes === 'string' ? pdfBytes : Buffer.from(pdfBytes).toString('latin1')
+  const found: Array<{ type: SignatureFieldType; signer: 0 | 1; required: boolean; id: string; label: string }> = []
+  const seen = new Set<string>()
+  TEXT_TAG_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = TEXT_TAG_RE.exec(raw)) !== null) {
+    const type = TAG_TO_FIELD_TYPE[String(match[1] || '').toLowerCase()]
+    if (!type) continue
+    const signer = (Number(match[3]) === 2 ? 1 : 0) as 0 | 1
+    if (signer === 1 && opts.hasCountersigner === false) continue
+    const required = String(match[2] || 'req').toLowerCase() !== 'noreq'
+    const label = String(match[4] || '').trim()
+    const id = String(match[5] || match[4] || `${type}_signer${signer + 1}`).trim() || `${type}_${signer}`
+    const key = `${signer}:${type}:${id}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    found.push({ type, signer, required, id, label: label || type.replace(/_/g, ' ') })
+  }
+
+  if (found.length === 0) return []
+
+  const lastPage = Math.max((opts.pageCount || 1) - 1, 0)
+  // Match drawSignatureBlock: signature+date on one row, attorney below.
+  const bySigner = {
+    0: found.filter((f) => f.signer === 0),
+    1: found.filter((f) => f.signer === 1),
+  }
+  const out: InferredPlatformField[] = []
+  let row = 0
+  for (const signer of [0, 1] as const) {
+    const group = bySigner[signer]
+    if (!group.length) continue
+    const baseY = 0.72 + row * 0.1
+    for (const f of group) {
+      const isSig = f.type === 'signature' || f.type === 'initials'
+      const isDate = f.type === 'date_signed'
+      out.push({
+        fieldKey: f.id,
+        fieldType: f.type,
+        signer,
+        required: f.required,
+        label: f.label,
+        page: lastPage,
+        x: isDate ? 0.52 : 0.12,
+        y: isDate ? baseY + 0.01 : baseY,
+        width: isSig ? 0.32 : isDate ? 0.22 : 0.28,
+        height: isSig ? 0.055 : 0.04,
+      })
+    }
+    row += 1
+  }
+  return out
+}

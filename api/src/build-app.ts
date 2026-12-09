@@ -64,6 +64,8 @@ import cases from './routes/cases'
 import sync from './routes/sync'
 import documentPortal from './routes/document-portal'
 import documents from './routes/documents'
+import signTemplates from './routes/sign-templates'
+import signEnvelopes from './routes/sign-envelopes'
 import esignWebhook from './routes/esign-webhook'
 import zoomWebhook from './routes/zoom-webhook'
 import scheduling from './routes/scheduling'
@@ -154,6 +156,8 @@ export function buildApp(): Express {
   app.use('/v1/scheduling', scheduling)
   app.use('/v1/calendar-events', calendarEvents)
   app.use('/v1/documents', documents)
+  app.use('/v1/sign/templates', signTemplates)
+  app.use('/v1/sign', signEnvelopes)
   // Recorded calls: the webhook must mount before the auth-guarded /v1/calls
   // router so SNS can POST /v1/calls/connect/events without a token.
   app.use('/v1/calls/connect', connectWebhook)
