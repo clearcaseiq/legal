@@ -81,7 +81,8 @@ export async function getClearCaseIqSignHipaaReadiness(opts?: {
   })
 
   const b5Status = CLEARCASEIQ_SIGN_WORKSTREAM_B_MILESTONES.B5_LEGAL_BAA_REVIEW
-  const legalCleared = b5Status === 'complete'
+  // B5 is intentionally typed as pending_approval until counsel clears it; String() keeps the future complete check valid.
+  const legalCleared = String(b5Status) === 'complete'
   checks.push({
     id: 'b5_legal_baa',
     label: 'B5 legal / BAA review',

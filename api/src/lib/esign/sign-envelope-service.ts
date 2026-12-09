@@ -1601,6 +1601,7 @@ export async function notifySignEnvelopeLifecycle(params: {
   }
 
   const { recordSignatureNotification } = await import('./signature-notification-outbox')
+  const envelopeId = envelope.id
 
   async function deliverLifecycleChannel(opts: {
     channel: 'email' | 'sms'
@@ -1610,7 +1611,7 @@ export async function notifySignEnvelopeLifecycle(params: {
     try {
       await opts.send()
       await recordSignatureNotification({
-        envelopeId: envelope.id,
+        envelopeId,
         channel: opts.channel,
         kind: params.kind,
         status: 'sent',
@@ -1619,7 +1620,7 @@ export async function notifySignEnvelopeLifecycle(params: {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       await recordSignatureNotification({
-        envelopeId: envelope.id,
+        envelopeId,
         channel: opts.channel,
         kind: params.kind,
         status: 'queued',
@@ -1922,6 +1923,9 @@ export async function correctSignSignerEmail(params: {
     throw new SignEnvelopeError('Envelope has not been sent yet', 409)
   }
   const { clearcaseiqSignProvider } = await import('./clearcaseiq-sign')
+  if (!clearcaseiqSignProvider.updateSignerEmail) {
+    throw new SignEnvelopeError('Provider does not support updating signer email', 501)
+  }
   await clearcaseiqSignProvider.updateSignerEmail(bridge.externalEnvelopeId, params.email, params.name)
   const refreshed = await prisma.documentEnvelope.findUnique({
     where: { id: envelope.documentEnvelopeId },
