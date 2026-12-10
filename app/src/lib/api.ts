@@ -8482,8 +8482,10 @@ export interface FirmTemplateInput {
   letterDefault?: boolean
 }
 
-export async function getFirmTemplates(): Promise<FirmTemplatesResponse> {
-  const { data } = await api.get('/v1/firm-dashboard/templates')
+export async function getFirmTemplates(opts?: { lite?: boolean }): Promise<FirmTemplatesResponse> {
+  const { data } = await api.get('/v1/firm-dashboard/templates', {
+    params: opts?.lite ? { lite: 1 } : undefined,
+  })
   return data
 }
 

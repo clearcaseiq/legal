@@ -4,6 +4,7 @@
  */
 import fs from 'fs'
 import { prisma } from '../prisma'
+import { ensureLocalCopy } from '../object-storage'
 import { createEnvelopeForLead } from './esign-service'
 import { fillTemplateTokens, renderTemplateBodyPdf, resolveTemplateTokens } from './firm-template-doc'
 import type { SignableDocumentType } from './types'
@@ -114,6 +115,11 @@ export async function renderFirmTemplateForLead(params: {
   })
   if (!template) throw statusError('Template not found', 404)
 
+  // Multi-host: file may only exist on the box that uploaded it (or in S3).
+  // Hydrate local disk from object storage before deciding the template has no PDF.
+  if (template.filePath) {
+    await ensureLocalCopy(template.filePath).catch(() => false)
+  }
   const hasPdf =
     Boolean(template.filePath) && template.fileMime === 'application/pdf' && fs.existsSync(template.filePath)
   const hasDocx = Boolean(template.filePath) && isDocx(template.fileMime, template.fileName)

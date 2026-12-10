@@ -1528,7 +1528,7 @@ export function DocumentTemplatesSection({ leadId, clientName }: { leadId: strin
 
       {editor ? (
         <ModalPortal>
-          <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/40 p-4" onClick={() => setEditor(null)}>
+          <div className="fixed inset-0 z-[70] overflow-y-auto bg-slate-900/40 p-4" onClick={() => setEditor(null)}>
             <div className="flex min-h-full items-center justify-center">
               <div
                 className="flex max-h-[calc(100vh-2rem)] w-full max-w-2xl flex-col overflow-y-auto rounded-2xl bg-white shadow-xl"

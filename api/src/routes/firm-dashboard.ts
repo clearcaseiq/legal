@@ -3533,13 +3533,15 @@ function canManageTemplates(context: Awaited<ReturnType<typeof getFirmContext>>)
 
 // GET /v1/firm-dashboard/templates — the firm's template library + metadata
 // the create/send UI needs (categories, e-sign providers, signable clients).
+// ?lite=1 skips recipients + providers (case "New template" only needs canManage).
 router.get('/templates', authMiddleware as any, async (req: any, res: Response) => {
   try {
     const context = await getFirmContext(req)
     if (!context) return res.status(404).json({ error: 'No law firm associated with this user' })
 
+    const lite = String(req.query.lite || '') === '1'
     const canManage = canManageTemplates(context)
-    const canViewCases = requireFirmPermission(context, 'view_all_cases')
+    const canViewCases = !lite && requireFirmPermission(context, 'view_all_cases')
 
     const templates = await (prisma as any).firmTemplate.findMany({
       where: { lawFirmId: context.lawFirmId },
@@ -3592,7 +3594,7 @@ router.get('/templates', authMiddleware as any, async (req: any, res: Response) 
     res.json({
       canManage,
       categories: TEMPLATE_CATEGORIES,
-      providers: await listESignatureProvidersForFirm(context.lawFirmId),
+      providers: lite ? [] : await listESignatureProvidersForFirm(context.lawFirmId),
       recipients,
       templates: templates.map(serializeTemplate),
     })

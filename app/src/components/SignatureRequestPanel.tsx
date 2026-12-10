@@ -112,6 +112,16 @@ function TemplateSourcePicker({
   )
 }
 
+/** Same buckets as Firm Dashboard → Templates (used when the heavy meta call is skipped). */
+const DEFAULT_TEMPLATE_CATEGORIES: Array<{ key: string; label: string }> = [
+  { key: 'onboarding', label: 'Client onboarding' },
+  { key: 'medical', label: 'Medical' },
+  { key: 'insurance', label: 'Insurance & liability' },
+  { key: 'disclosure', label: 'Disclosures & compliance' },
+  { key: 'closing', label: 'Case closing' },
+  { key: 'other', label: 'Other' },
+]
+
 function FirmTemplatePicker({
   templates,
   value,
@@ -131,41 +141,50 @@ function FirmTemplatePicker({
   emptyHint: string
 }) {
   const [editor, setEditor] = useState<'new' | FirmTemplate | null>(null)
-  const [categories, setCategories] = useState<Array<{ key: string; label: string }>>([])
-  const [canManage, setCanManage] = useState(false)
-  const [manageChecked, setManageChecked] = useState(false)
+  const [categories, setCategories] = useState(DEFAULT_TEMPLATE_CATEGORIES)
   const [opening, setOpening] = useState(false)
   const [openError, setOpenError] = useState<string | null>(null)
 
   const selected = templates.find((t) => t.id === value) || templates[0] || null
 
-  const ensureManageMeta = async () => {
-    if (manageChecked && categories.length) return { canManage, categories }
-    const data = await getFirmTemplates()
-    setCanManage(Boolean(data.canManage))
-    setCategories(data.categories || [])
-    setManageChecked(true)
-    return { canManage: Boolean(data.canManage), categories: data.categories || [] }
-  }
-
   const openEditor = async (mode: 'edit' | 'new') => {
     setOpenError(null)
+    // New template used to await the full Firm Dashboard templates payload
+    // (recipients + providers). That call often lagged behind the parent
+    // "Send for signature" modal, so the button looked dead and the nested
+    // editor never appeared. Open immediately; save still enforces canManage.
+    if (mode === 'new') {
+      setEditor('new')
+      void getFirmTemplates({ lite: true })
+        .then((data) => {
+          if (data.categories?.length) setCategories(data.categories)
+          if (data.canManage === false) {
+            setEditor(null)
+            setOpenError(
+              'Your firm role cannot edit templates. Ask a firm admin, or open Firm Dashboard → Templates.',
+            )
+          }
+        })
+        .catch(() => {
+          /* keep the editor open; createFirmTemplate will surface auth errors */
+        })
+      return
+    }
+
     setOpening(true)
     try {
-      const meta = await ensureManageMeta()
-      if (!meta.canManage) {
-        setOpenError('Your firm role cannot edit templates. Ask a firm admin, or open Firm Dashboard → Templates.')
-        return
-      }
-      if (mode === 'new') {
-        setEditor('new')
-        return
-      }
       if (!selected) {
         setOpenError('Choose a template to edit.')
         return
       }
-      const data = await getFirmTemplates()
+      const data = await getFirmTemplates({ lite: true })
+      if (data.categories?.length) setCategories(data.categories)
+      if (!data.canManage) {
+        setOpenError(
+          'Your firm role cannot edit templates. Ask a firm admin, or open Firm Dashboard → Templates.',
+        )
+        return
+      }
       const full = data.templates.find((t) => t.id === selected.id)
       if (!full) {
         setOpenError('Template not found in the firm library. It may have been deleted.')
@@ -195,8 +214,7 @@ function FirmTemplatePicker({
       <button
         type="button"
         onClick={() => openEditor('new')}
-        disabled={opening}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
       >
         <Plus className="h-3.5 w-3.5" />
         New template
@@ -246,7 +264,7 @@ function FirmTemplatePicker({
       {editor && (
         <ModalPortal>
           <div
-            className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/40 p-4"
+            className="fixed inset-0 z-[70] overflow-y-auto bg-slate-900/40 p-4"
             onClick={() => setEditor(null)}
           >
             <div className="flex min-h-full items-center justify-center">
@@ -485,36 +503,43 @@ export default function SignatureRequestPanel({
     return [cciq, ...filtered.filter((p) => p.id !== 'clearcaseiq_sign')]
   }, [providers, needsHipaaCapable])
   const load = useCallback(async () => {
-    try {
-      const [prov, envs, defaults, firmTpl] = await Promise.all([
-        getEsignProviders(),
-        listEnvelopes(leadId),
-        getSigningDefaults(leadId).catch(() => null),
-        listCaseFirmTemplates(leadId).catch(() => ({ templates: [] as CaseFirmTemplate[], lawFirmId: null })),
-      ])
-      setProviders(prov)
-      setEnvelopes(envs)
-      setFirmTemplates(Array.isArray(firmTpl?.templates) ? firmTpl.templates : [])
-      if (defaults) {
-        if (defaults.firmName) setFirmName((v) => v || defaults.firmName || '')
-        if (defaults.attorneyName) setAttorneyName((v) => v || defaults.attorneyName || '')
-        if (defaults.attorneyName) setCountersignerName((v) => v || defaults.attorneyName || '')
-        if (defaults.attorneyEmail) setCountersignerEmail((v) => v || defaults.attorneyEmail || '')
-        if (typeof defaults.contingencyPercent === 'number') {
-          setContingencyPercent((v) => (v && v !== '33.33' ? v : String(defaults.contingencyPercent)))
-        }
-      }
-    } catch (err) {
-      console.error('Failed to load e-signature data', err)
-      // Providers and envelopes are fetched together, so one failing call left
-      // the whole panel empty with nothing on screen to say why.
+    // Isolate each call so a slow/hung providers request cannot leave firm
+    // templates blank forever (which also made "New template" look broken).
+    const [provResult, envsResult, defaults, firmTpl] = await Promise.all([
+      getEsignProviders()
+        .then((prov) => ({ ok: true as const, prov }))
+        .catch((err) => ({ ok: false as const, err })),
+      listEnvelopes(leadId)
+        .then((envs) => ({ ok: true as const, envs }))
+        .catch((err) => ({ ok: false as const, err })),
+      getSigningDefaults(leadId).catch(() => null),
+      listCaseFirmTemplates(leadId).catch(() => ({ templates: [] as CaseFirmTemplate[], lawFirmId: null })),
+    ])
+    if (provResult.ok) {
+      setProviders(provResult.prov)
+    } else {
+      console.error('Failed to load e-signature providers', provResult.err)
       setError(
-        (err as any)?.response?.data?.error ||
+        (provResult.err as any)?.response?.data?.error ||
           'Could not load the signature tools for this case. Refresh to try again.',
       )
-    } finally {
-      setLoading(false)
     }
+    if (envsResult.ok) {
+      setEnvelopes(envsResult.envs)
+    } else {
+      console.error('Failed to load envelopes', envsResult.err)
+    }
+    setFirmTemplates(Array.isArray(firmTpl?.templates) ? firmTpl.templates : [])
+    if (defaults) {
+      if (defaults.firmName) setFirmName((v) => v || defaults.firmName || '')
+      if (defaults.attorneyName) setAttorneyName((v) => v || defaults.attorneyName || '')
+      if (defaults.attorneyName) setCountersignerName((v) => v || defaults.attorneyName || '')
+      if (defaults.attorneyEmail) setCountersignerEmail((v) => v || defaults.attorneyEmail || '')
+      if (typeof defaults.contingencyPercent === 'number') {
+        setContingencyPercent((v) => (v && v !== '33.33' ? v : String(defaults.contingencyPercent)))
+      }
+    }
+    setLoading(false)
   }, [leadId])
 
   const refreshFirmTemplates = useCallback(
