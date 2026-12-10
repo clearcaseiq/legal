@@ -151,6 +151,7 @@ import {
   validateMedicalStatus,
 } from '../lib/claimForms'
 import { webLink } from '../lib/legalLinks'
+import { openSignUrl } from '../lib/openSignUrl'
 import { DemandLetterEditor } from './DemandLetterEditor'
 import { FormSheet, type FormField, type FormValues } from './FormSheet'
 import { colors, radii, shadows, space } from '../theme/tokens'
@@ -1299,7 +1300,10 @@ export function ESignCard({ leadId, userEmail }: { leadId: string; userEmail?: s
               ) : null}
               <View style={styles.actionRow}>
                 {awaitingMe && env.countersignUrl ? (
-                  <ActionButton label="Countersign" onPress={() => void Linking.openURL(env.countersignUrl as string)} />
+                  <ActionButton
+                    label="Countersign"
+                    onPress={() => openSignUrl(env.countersignUrl, { title: env.title })}
+                  />
                 ) : null}
                 {awaitingMe && !env.countersignUrl ? (
                   <ActionButton
@@ -1312,7 +1316,7 @@ export function ESignCard({ leadId, userEmail }: { leadId: string; userEmail?: s
                   <ActionButton
                     ghost
                     label="Open link"
-                    onPress={() => void Linking.openURL(env.signingUrl as string)}
+                    onPress={() => openSignUrl(env.signingUrl, { title: env.title })}
                   />
                 ) : null}
                 {open && !env.clientSignedAt && env.signingUrl ? (

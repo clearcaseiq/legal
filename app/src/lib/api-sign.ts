@@ -374,10 +374,30 @@ export type SignSessionPayload = {
     frozenValue: string | null
     recipientId: string | null
     configJson?: string | null
+    /** Prior signer completed this field (shown as ink on the page). */
+    completed?: boolean
+    submittedValueText?: string | null
+    /** Token-scoped PNG path for signature/initials already on file. */
+    imageUrl?: string | null
+    completedByRole?: string | null
   }>
   document: { id?: string; pageCount?: number | null; available: boolean }
   /** Soft reopen after the guest already finished or the link was closed out. */
   terminal?: SignSessionTerminal | null
+}
+
+/** Absolute or same-origin URL for a completed signature/initials image. */
+export function signSessionFieldImageSrc(imageUrl: string | null | undefined): string | null {
+  if (!imageUrl) return null
+  if (/^https?:\/\//i.test(imageUrl)) return imageUrl
+  const origin = (typeof window !== 'undefined' && process.env.NEXT_PUBLIC_API_URL
+    ? process.env.NEXT_PUBLIC_API_URL
+    : ''
+  )
+    .trim()
+    .replace(/\/+$/, '')
+  if (origin) return `${origin}${imageUrl.startsWith('/') ? imageUrl : `/${imageUrl}`}`
+  return imageUrl.startsWith('/') ? imageUrl : `/${imageUrl}`
 }
 
 /** Public session APIs — token is the credential (no auth header). */

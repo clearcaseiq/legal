@@ -206,6 +206,7 @@ export default function AppLayout() {
           {[
             { name: 'team/[userId]', title: 'Team chat' },
             { name: 'signatures', title: 'Signatures' },
+            { name: 'sign-session', title: 'Sign document' },
             { name: 'send-signature', title: 'Send for signature' },
             { name: 'letter', title: 'Letter' },
             { name: 'deadlines', title: 'Deadlines' },

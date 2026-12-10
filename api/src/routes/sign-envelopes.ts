@@ -20,6 +20,8 @@ import {
   getSessionArtifactDownload,
   getSessionArtifactStatus,
   getSessionByRawToken,
+  buildSessionFieldPayload,
+  getSessionFieldImage,
   getSessionViewByRawToken,
   getSignEnvelopeDownload,
   listFirmSignEnvelopes,
@@ -331,24 +333,28 @@ router.get('/sessions/:token', signSessionLimiter as any, async (req: any, res: 
         accepted: hasConsent,
         requiresRenewal: !hasConsent && hadPriorConsent,
       },
-      fields: session.envelope.fields
-        .filter((f) => f.recipientId === session.recipientId || f.readOnly)
-        .map((f) => ({
-          id: f.id,
-          fieldType: f.fieldType,
-          page: f.page,
-          x: f.x,
-          y: f.y,
-          width: f.width,
-          height: f.height,
-          required: f.required,
-          readOnly: f.readOnly,
-          label: f.label,
-          frozenValue: f.frozenValue,
-          recipientId: f.recipientId,
-          configJson: f.configJson || null,
-        })),
+      fields: buildSessionFieldPayload({
+        rawToken: String(req.params.token || ''),
+        recipientId: session.recipientId,
+        fields: session.envelope.fields,
+        recipients: session.envelope.recipients,
+      }),
     })
+  } catch (err) {
+    respond(res, err)
+  }
+})
+
+router.get('/sessions/:token/fields/:fieldId/image', signSessionLimiter as any, async (req: any, res: Response) => {
+  try {
+    if (!(await gateExternalSigning(res))) return
+    const file = await getSessionFieldImage({
+      rawToken: String(req.params.token || ''),
+      fieldId: String(req.params.fieldId || ''),
+    })
+    res.setHeader('Content-Type', file.mime)
+    res.setHeader('Cache-Control', 'private, max-age=300')
+    fs.createReadStream(file.filePath).pipe(res)
   } catch (err) {
     respond(res, err)
   }

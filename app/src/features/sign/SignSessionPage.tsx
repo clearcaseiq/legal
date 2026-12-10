@@ -13,6 +13,7 @@ import {
   getSignSession,
   getSignSessionArtifactStatus,
   getSignSessionPdfObjectUrl,
+  signSessionFieldImageSrc,
   type SignSessionPayload,
 } from '../../lib/api-sign'
 
@@ -509,21 +510,53 @@ export default function SignSessionPage() {
                 <img src={page.url} alt={`Page ${idx + 1}`} className="block w-full" />
                 {session?.fields
                   .filter((f) => f.page === idx)
-                  .map((f) => (
-                    <div
-                      key={f.id}
-                      className="absolute border border-indigo-400/70 bg-indigo-50/40 px-1 text-[10px] text-indigo-900"
-                      style={{
-                        left: `${f.x * 100}%`,
-                        top: `${f.y * 100}%`,
-                        width: `${f.width * 100}%`,
-                        height: `${f.height * 100}%`,
-                      }}
-                    >
-                      {f.label || f.fieldType}
-                      {f.frozenValue ? `: ${f.frozenValue}` : ''}
-                    </div>
-                  ))}
+                  .map((f) => {
+                    const completed = Boolean(f.completed)
+                    const imageSrc = completed ? signSessionFieldImageSrc(f.imageUrl) : null
+                    const displayText =
+                      completed
+                        ? f.submittedValueText || f.frozenValue || ''
+                        : f.frozenValue || ''
+                    return (
+                      <div
+                        key={f.id}
+                        className={
+                          completed
+                            ? 'absolute overflow-hidden border border-emerald-500/50 bg-white/80 px-0.5 text-[10px] text-slate-800'
+                            : 'absolute border border-indigo-400/70 bg-indigo-50/40 px-1 text-[10px] text-indigo-900'
+                        }
+                        style={{
+                          left: `${f.x * 100}%`,
+                          top: `${f.y * 100}%`,
+                          width: `${f.width * 100}%`,
+                          height: `${f.height * 100}%`,
+                        }}
+                        title={
+                          completed
+                            ? `${f.label || f.fieldType}${f.completedByRole ? ` (${f.completedByRole})` : ''} — signed`
+                            : f.label || f.fieldType
+                        }
+                      >
+                        {imageSrc ? (
+                          <img
+                            src={imageSrc}
+                            alt={f.label || f.fieldType}
+                            className="h-full w-full object-contain object-left"
+                            draggable={false}
+                          />
+                        ) : completed ? (
+                          <span className="block truncate px-0.5 leading-tight">
+                            {displayText || f.label || f.fieldType}
+                          </span>
+                        ) : (
+                          <>
+                            {f.label || f.fieldType}
+                            {f.frozenValue ? `: ${f.frozenValue}` : ''}
+                          </>
+                        )}
+                      </div>
+                    )
+                  })}
               </div>
             ))}
             {pages.length === 0 && (

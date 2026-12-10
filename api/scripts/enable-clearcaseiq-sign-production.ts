@@ -34,7 +34,7 @@ async function main() {
         productionApproved: result.readiness.productionApproved,
         canEnableProduction: result.readiness.canEnableProduction,
         envHints: result.readiness.envHints,
-        note: 'Set CLEARCASEIQ_SIGN_CONFIGURED=true on API hosts. HIPAA remains on Dropbox/Documenso.',
+        note: 'Set CLEARCASEIQ_SIGN_CONFIGURED=true on API hosts. HIPAA still needs CLEARCASEIQ_SIGN_HIPAA_CAPABLE=true + enable-clearcaseiq-sign-hipaa.ts (or Admin → Enable HIPAA).',
       },
       null,
       2,

@@ -3,7 +3,7 @@
  * waiting on your countersignature first, then every envelope across your cases.
  */
 import { useCallback, useState } from 'react'
-import { Alert, Linking, RefreshControl, ScrollView, Share, StyleSheet, Text, TouchableOpacity, View, ActivityIndicator } from 'react-native'
+import { Alert, RefreshControl, ScrollView, Share, StyleSheet, Text, TouchableOpacity, View, ActivityIndicator } from 'react-native'
 import { router, useFocusEffect } from 'expo-router'
 import { Ionicons } from '@expo/vector-icons'
 import {
@@ -23,6 +23,7 @@ import {
   type DocumentEnvelopeSignEvent,
   type FirmEnvelope,
 } from '../../src/lib/api'
+import { openSignUrl } from '../../src/lib/openSignUrl'
 import { formatClaimType } from '../../src/lib/formatLead'
 import { DomainBreadcrumb } from '../../src/components/DomainBreadcrumb'
 import { FormSheet, type FormField } from '../../src/components/FormSheet'
@@ -245,7 +246,10 @@ export default function SignaturesScreen() {
             </Text>
             <View style={styles.actions}>
               {item.countersignUrl ? (
-                <TouchableOpacity style={styles.primary} onPress={() => void Linking.openURL(item.countersignUrl as string)}>
+                <TouchableOpacity
+                  style={styles.primary}
+                  onPress={() => openSignUrl(item.countersignUrl, { title: item.title })}
+                >
                   <Text style={styles.primaryText}>Countersign</Text>
                 </TouchableOpacity>
               ) : (
@@ -357,7 +361,10 @@ export default function SignaturesScreen() {
             {showActions ? (
               <View style={styles.actions}>
                 {canOpenLink ? (
-                  <TouchableOpacity style={styles.ghost} onPress={() => void Linking.openURL(env.signingUrl as string)}>
+                  <TouchableOpacity
+                    style={styles.ghost}
+                    onPress={() => openSignUrl(env.signingUrl, { title: env.title })}
+                  >
                     <Text style={styles.ghostText}>Open link</Text>
                   </TouchableOpacity>
                 ) : null}

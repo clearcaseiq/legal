@@ -185,6 +185,11 @@ export function mobileTargetForWebPath(link: string | null | undefined): MobileT
     return { pathname: '/(app)/attorney-billing', ...(status ? { params: { status } } : {}) }
   }
 
+  // ClearCaseIQ Sign guest/attorney session (countersign + client preview).
+  if (seg[0] === 'sign' && seg[1] === 'session' && seg[2]) {
+    return { pathname: '/(app)/sign-session', params: { token: seg[2] } }
+  }
+
   const hub = HUB_ROUTES[path]
   return hub ? { pathname: hub } : null
 }
@@ -255,8 +260,14 @@ export function mobileTargetForNotification(n: {
     if (CONVERSATION_TYPES.has(type)) {
       return { pathname: '/(app)/lead/[id]', params: { id: n.leadId, action: 'message' } }
     }
+    // Countersign emails often carry the /sign/session/:token link — open it in-app.
+    if (type === 'attorney.countersign_needed') {
+      const signTarget = mobileTargetForWebPath(n.link)
+      if (signTarget?.pathname === '/(app)/sign-session') return signTarget
+    }
     const fromLink = mobileTargetForWebPath(n.link)
     if (fromLink?.pathname === '/(app)/lead/[id]' && fromLink.params?.id === n.leadId) return fromLink
+    if (fromLink?.pathname === '/(app)/sign-session') return fromLink
     return caseTarget(n.leadId, CASE_SECTION_BY_TYPE[type] ?? 'overview')
   }
   return mobileTargetForWebPath(n.link)

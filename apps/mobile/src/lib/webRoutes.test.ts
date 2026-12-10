@@ -38,6 +38,17 @@ describe('mobileTargetForWebPath', () => {
     expect(mobileTargetForWebPath('/attorney-dashboard/cases/L1/whatever')).toEqual(lead('L1', 'overview'))
   })
 
+  it('opens ClearCaseIQ Sign sessions in-app', () => {
+    expect(mobileTargetForWebPath('/sign/session/tokABC')).toEqual({
+      pathname: '/(app)/sign-session',
+      params: { token: 'tokABC' },
+    })
+    expect(mobileTargetForWebPath('https://www.clearcaseiq.com/sign/session/tokXYZ')).toEqual({
+      pathname: '/(app)/sign-session',
+      params: { token: 'tokXYZ' },
+    })
+  })
+
   it('maps single-case action pages and hubs', () => {
     expect(mobileTargetForWebPath('/attorney-dashboard/request-docs/L1')).toEqual({
       pathname: '/(app)/request-docs',
@@ -111,6 +122,13 @@ describe('mobileTargetForNotification', () => {
     expect(mobileTargetForNotification({ type: 'x', link: '/attorney-dashboard/cases/calendar' })).toEqual({
       pathname: '/(app)/(tabs)/calendar',
     })
+    expect(
+      mobileTargetForNotification({
+        type: 'attorney.countersign_needed',
+        leadId: 'L1',
+        link: 'https://www.clearcaseiq.com/sign/session/tokCS',
+      })
+    ).toEqual({ pathname: '/(app)/sign-session', params: { token: 'tokCS' } })
   })
 })
 

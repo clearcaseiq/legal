@@ -396,7 +396,10 @@ const SESSION_INCLUDE = {
   envelope: {
     include: {
       documents: true,
-      fields: { orderBy: { sortOrder: 'asc' as const } },
+      fields: {
+        orderBy: { sortOrder: 'asc' as const },
+        include: { values: { orderBy: { submittedAt: 'desc' as const }, take: 1 } },
+      },
       recipients: { orderBy: { routingOrder: 'asc' as const } },
       consents: true,
       template: { select: { documentType: true } },
@@ -404,6 +407,123 @@ const SESSION_INCLUDE = {
   },
   recipient: true,
 } as const
+
+export type SessionFieldPayload = {
+  id: string
+  fieldType: string
+  page: number
+  x: number
+  y: number
+  width: number
+  height: number
+  required: boolean
+  readOnly: boolean
+  label: string | null
+  frozenValue: string | null
+  recipientId: string | null
+  configJson: string | null
+  /** Prior signer finished this field — show as ink on the page, not editable. */
+  completed: boolean
+  submittedValueText: string | null
+  /** Token-scoped image path for signature/initials PNGs already on file. */
+  imageUrl: string | null
+  completedByRole: string | null
+}
+
+/**
+ * Fields visible on a live signing session: the current recipient's targets,
+ * read-only prefilled fields, and every field already completed by an earlier
+ * signer (so countersigners see the plaintiff's signature on the page).
+ */
+export function buildSessionFieldPayload(params: {
+  rawToken: string
+  recipientId: string
+  fields: Array<{
+    id: string
+    fieldType: string
+    page: number
+    x: number
+    y: number
+    width: number
+    height: number
+    required: boolean
+    readOnly: boolean
+    label: string | null
+    frozenValue: string | null
+    recipientId: string | null
+    configJson: string | null
+    values: Array<{ valueType: string; valueText: string | null; valuePath: string | null }>
+  }>
+  recipients: Array<{ id: string; role: string; status: string }>
+}): SessionFieldPayload[] {
+  const signedById = new Map(
+    params.recipients.filter((r) => r.status === 'SIGNED').map((r) => [r.id, r] as const),
+  )
+  const tokenPath = encodeURIComponent(params.rawToken)
+  return params.fields
+    .filter((f) => {
+      if (f.recipientId === params.recipientId) return true
+      if (f.readOnly) return true
+      return Boolean(f.recipientId && signedById.has(f.recipientId))
+    })
+    .map((f) => {
+      const prior = f.recipientId ? signedById.get(f.recipientId) : undefined
+      const value = f.values[0] || null
+      const completed = Boolean(prior && value)
+      const isImage =
+        completed &&
+        value &&
+        (f.fieldType === 'signature' || f.fieldType === 'initials') &&
+        Boolean(value.valuePath)
+      return {
+        id: f.id,
+        fieldType: f.fieldType,
+        page: f.page,
+        x: f.x,
+        y: f.y,
+        width: f.width,
+        height: f.height,
+        required: f.required,
+        readOnly: completed ? true : f.readOnly,
+        label: f.label,
+        frozenValue: f.frozenValue,
+        recipientId: f.recipientId,
+        configJson: f.configJson || null,
+        completed,
+        submittedValueText: completed
+          ? value?.valueText || f.frozenValue || null
+          : null,
+        imageUrl: isImage
+          ? `/v1/sign/sessions/${tokenPath}/fields/${encodeURIComponent(f.id)}/image`
+          : null,
+        completedByRole: prior?.role || null,
+      }
+    })
+}
+
+/** Stream a prior signer's signature/initials PNG for a valid session token. */
+export async function getSessionFieldImage(params: {
+  rawToken: string
+  fieldId: string
+}): Promise<{ filePath: string; mime: string }> {
+  const session = await getSessionByRawToken(params.rawToken)
+  const field = session.envelope.fields.find((f) => f.id === params.fieldId)
+  if (!field) throw new SignEnvelopeError('Field not found', 404)
+  const signedIds = new Set(
+    session.envelope.recipients.filter((r) => r.status === 'SIGNED').map((r) => r.id),
+  )
+  if (!field.recipientId || !signedIds.has(field.recipientId)) {
+    throw new SignEnvelopeError('Signature image is not available yet', 404)
+  }
+  const value = field.values?.[0]
+  if (!value?.valuePath) throw new SignEnvelopeError('Signature image is not available', 404)
+  if (!fs.existsSync(value.valuePath)) {
+    if (!(await ensureLocalCopy(value.valuePath))) {
+      throw new SignEnvelopeError('Signature image is not available', 404)
+    }
+  }
+  return { filePath: value.valuePath, mime: 'image/png' }
+}
 
 export type SessionTerminalKind = 'signed' | 'declined' | 'voided' | 'expired' | 'revoked'
 
