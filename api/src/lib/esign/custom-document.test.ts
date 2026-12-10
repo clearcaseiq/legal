@@ -77,6 +77,53 @@ describe('buildCustomDocument', () => {
     expect(built.mode).toBe('key_terms_page')
     const out = await PDFDocument.load(fs.readFileSync(built.filePath))
     expect(out.getPageCount()).toBe(2)
+    // Cover signature boxes are returned as placed fields so CCIQ Sign does not
+    // invent last-page coordinates from text tags alone.
+    expect(built.fieldMode).toBe('placed')
+    expect(built.placedFields.length).toBeGreaterThan(0)
+    expect(built.placedFields.some((f) => f.type === 'signature' && f.signer === 0)).toBe(true)
+    expect(built.placedFields.every((f) => f.page === 1)).toBe(true)
+  })
+
+  it('skips cover signature boxes when the firm PDF already has placed fields', async () => {
+    const src = await writePdf('placed.pdf', false)
+    const built = await buildCustomDocument({
+      leadId: 'lead1',
+      docType: 'retainer',
+      title: 'Retainer',
+      values: retainerValues,
+      source: { kind: 'file', filePath: src, mime: 'application/pdf' },
+      placedFields: [
+        {
+          id: 'client_sig',
+          page: 0,
+          x: 0.1,
+          y: 0.7,
+          width: 0.3,
+          height: 0.05,
+          type: 'signature',
+          signer: 'client',
+          required: true,
+        },
+        {
+          id: 'attorney_sig',
+          page: 0,
+          x: 0.1,
+          y: 0.8,
+          width: 0.3,
+          height: 0.05,
+          type: 'signature',
+          signer: 'attorney',
+          required: true,
+        },
+      ],
+    })
+    written.push(built.filePath)
+    expect(built.mode).toBe('key_terms_page')
+    expect(built.fieldMode).toBe('placed')
+    expect(built.placedFields.map((f) => f.id).sort()).toEqual(['attorney_sig', 'client_sig'])
+    // Placed fields sit on the firm page after the Key terms cover (page offset 1).
+    expect(built.placedFields.every((f) => f.page === 2)).toBe(true)
   })
 
   it('replaces essential-field and generic tokens in a text template', async () => {
@@ -90,6 +137,9 @@ describe('buildCustomDocument', () => {
     written.push(built.filePath)
     expect(built.mode).toBe('tokens')
     expect(built.filledNames).toEqual(expect.arrayContaining(['client_name', 'firm_name', 'fee_percentage', 'case_ref']))
+    expect(built.fieldMode).toBe('placed')
+    expect(built.placedFields.some((f) => f.type === 'signature' && f.signer === 0)).toBe(true)
+    expect(built.placedFields.some((f) => f.type === 'signature' && f.signer === 1)).toBe(true)
   })
 
   it('adds the key terms page to a text template with no tokens', async () => {
@@ -104,5 +154,7 @@ describe('buildCustomDocument', () => {
     expect(built.mode).toBe('key_terms_page')
     const out = await PDFDocument.load(fs.readFileSync(built.filePath))
     expect(out.getPageCount()).toBeGreaterThanOrEqual(2)
+    expect(built.fieldMode).toBe('placed')
+    expect(built.placedFields.length).toBeGreaterThan(0)
   })
 })

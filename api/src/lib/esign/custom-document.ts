@@ -81,25 +81,33 @@ function pdfkitToBuffer(draw: (doc: InstanceType<typeof PDFDocument>) => void): 
   })
 }
 
-function drawDocSignatures(doc: InstanceType<typeof PDFDocument>, docType: EssentialDocType) {
-  drawSignatureBlock(doc, [
+function drawDocSignatures(
+  doc: InstanceType<typeof PDFDocument>,
+  docType: EssentialDocType,
+): AbsoluteField[] {
+  return drawSignatureBlock(doc, [
     { label: docType === 'hipaa_authorization' ? 'Patient signature' : 'Client signature', role: 'client' },
     ...(docType === 'retainer' ? [{ label: 'Attorney signature', role: 'attorney' as const }] : []),
-  ])
+  ]).fields
 }
 
 /**
  * The filled essential fields as a cover page, grouped as on the send form.
  * Without signature lines when the firm's own pages carry placed fields, so
  * nobody signs the same agreement twice.
+ *
+ * When signatures are drawn, AbsoluteField boxes from drawSignatureBlock are
+ * returned so ClearCaseIQ Sign burns ink on those lines instead of guessing
+ * last-page coordinates from text tags alone.
  */
-function renderKeyTermsPage(
+async function renderKeyTermsPage(
   docType: EssentialDocType,
   title: string,
   values: EssentialValues,
   withSignatures = true,
-): Promise<Buffer> {
-  return pdfkitToBuffer((doc) => {
+): Promise<{ buffer: Buffer; fields: AbsoluteField[] }> {
+  let fields: AbsoluteField[] = []
+  const buffer = await pdfkitToBuffer((doc) => {
     doc.font('Helvetica-Bold').fontSize(16).fillColor('#0b1220').text(title)
     doc
       .moveDown(0.2)
@@ -125,8 +133,9 @@ function renderKeyTermsPage(
         .fillColor('#111827')
         .text(value)
     }
-    if (withSignatures) drawDocSignatures(doc, docType)
+    if (withSignatures) fields = drawDocSignatures(doc, docType)
   })
+  return { buffer, fields }
 }
 
 /** Tokens: essential fields (and aliases) first, then the generic case tokens. */
@@ -175,15 +184,21 @@ function htmlToMarkdown(html: string): string {
     .trim()
 }
 
-async function renderBodyPdf(title: string, body: string, docType: EssentialDocType): Promise<Buffer> {
-  return pdfkitToBuffer((doc) => {
+async function renderBodyPdf(
+  title: string,
+  body: string,
+  docType: EssentialDocType,
+): Promise<{ buffer: Buffer; fields: AbsoluteField[] }> {
+  let fields: AbsoluteField[] = []
+  const buffer = await pdfkitToBuffer((doc) => {
     if (!body.trimStart().startsWith('# ')) {
       doc.font('Helvetica-Bold').fontSize(16).fillColor('#0b1220').text(title)
       doc.moveDown(0.5)
     }
     renderMarkdown(doc, body)
-    drawDocSignatures(doc, docType)
+    fields = drawDocSignatures(doc, docType)
   })
+  return { buffer, fields }
 }
 
 async function prependPage(cover: Buffer, original: Buffer): Promise<Buffer> {
@@ -200,7 +215,7 @@ async function fillPdf(params: {
   title: string
   values: EssentialValues
   hasPlacedFields: boolean
-}): Promise<{ bytes: Buffer; mode: FillMode; filledNames: string[] }> {
+}): Promise<{ bytes: Buffer; mode: FillMode; filledNames: string[]; coverFields: AbsoluteField[] }> {
   let pdf: LibPdf
   try {
     pdf = await LibPdf.load(params.source, { ignoreEncryption: true })
@@ -228,10 +243,17 @@ async function fillPdf(params: {
     logger.warn('PDF form fill failed; using key terms page', { error: err instanceof Error ? err.message : String(err) })
     filledNames.length = 0
   }
-  if (filledNames.length) return { bytes: Buffer.from(await pdf.save()), mode: 'form_fields', filledNames }
+  if (filledNames.length) {
+    return { bytes: Buffer.from(await pdf.save()), mode: 'form_fields', filledNames, coverFields: [] }
+  }
 
   const cover = await renderKeyTermsPage(params.docType, params.title, params.values, !params.hasPlacedFields)
-  return { bytes: await prependPage(cover, params.source), mode: 'key_terms_page', filledNames: [] }
+  return {
+    bytes: await prependPage(cover.buffer, params.source),
+    mode: 'key_terms_page',
+    filledNames: [],
+    coverFields: cover.fields,
+  }
 }
 
 /** Build the filled PDF, write it under uploads/, and return its path + hash. */
@@ -256,24 +278,47 @@ export async function buildCustomDocument(params: {
     const body = fillTokens(text, lookup, filled)
     filledNames = [...filled]
     const rendered = await renderBodyPdf(params.title, body, params.docType)
-    if (filled.size) return { bytes: rendered, mode: 'tokens' as FillMode }
+    if (filled.size) {
+      return {
+        bytes: rendered.buffer,
+        mode: 'tokens' as FillMode,
+        drawnFields: rendered.fields,
+      }
+    }
     const cover = await renderKeyTermsPage(params.docType, params.title, params.values)
-    return { bytes: await prependPage(cover, rendered), mode: 'key_terms_page' as FillMode }
+    return {
+      bytes: await prependPage(cover.buffer, rendered.buffer),
+      mode: 'key_terms_page' as FillMode,
+      drawnFields: cover.fields,
+    }
   }
 
   if (params.source.kind === 'body') {
-    ;({ bytes, mode } = await fromText(params.source.body))
+    const built = await fromText(params.source.body)
+    bytes = built.bytes
+    mode = built.mode
+    if (built.drawnFields.length) {
+      absoluteFields = built.drawnFields
+      fieldMode = 'placed'
+    }
   } else {
     const local = params.source.filePath
     const present = await ensureLocalCopy(local).catch(() => false)
     if (!present && !fs.existsSync(local)) throw new CustomDocumentError('The template file is missing. Upload it again.')
     if (isDocx(params.source.mime, params.source.fileName || local)) {
       const { value: html } = await mammoth.convertToHtml({ path: local })
-      ;({ bytes, mode } = await fromText(htmlToMarkdown(html)))
+      const built = await fromText(htmlToMarkdown(html))
+      bytes = built.bytes
+      mode = built.mode
+      if (built.drawnFields.length) {
+        absoluteFields = built.drawnFields
+        fieldMode = 'placed'
+      }
     } else if (params.source.mime === 'application/pdf' || /\.pdf$/i.test(local)) {
       const source = fs.readFileSync(local)
       const placed = params.placedFields || []
-      ;({ bytes, mode, filledNames } = await fillPdf({
+      let coverFields: AbsoluteField[] = []
+      ;({ bytes, mode, filledNames, coverFields } = await fillPdf({
         source,
         docType: params.docType,
         title: params.title,
@@ -284,6 +329,11 @@ export async function buildCustomDocument(params: {
         const sizes = await pdfPageSizes(bytes)
         const originalPages = (await pdfPageSizes(source)).length
         absoluteFields = toAbsoluteFields(placed, sizes, sizes.length - originalPages)
+        fieldMode = 'placed'
+      } else if (coverFields.length) {
+        // Key terms cover drew signature lines — use those exact boxes so CCIQ
+        // Sign does not invent last-page coordinates from text tags.
+        absoluteFields = coverFields
         fieldMode = 'placed'
       } else if (mode === 'form_fields') {
         fieldMode = null

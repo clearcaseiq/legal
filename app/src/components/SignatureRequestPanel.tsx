@@ -639,6 +639,12 @@ export default function SignatureRequestPanel({
       )
       return
     }
+    if (firmPdfWithoutFields) {
+      setError(
+        'Place signature fields on this firm PDF under Firm Dashboard → Templates before sending.',
+      )
+      return
+    }
     if (isUploadDoc && !feeFile) {
       setError(
         isCustomUpload
@@ -1144,12 +1150,14 @@ export default function SignatureRequestPanel({
         )}
 
         {firmPdfWithoutFields && (
-          <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              No signature fields are placed on this template, so signers get a separate signature page after the
-              document. To have them sign on your signature lines, open the template under Firm Dashboard → Templates
-              and choose “Place signature fields”.
+              This PDF has no signature fields placed yet, so it cannot be sent. Open{' '}
+              <Link to="/firm-dashboard?tab=templates" className="font-semibold underline hover:text-amber-950">
+                Firm Dashboard → Templates
+              </Link>
+              , edit this template, and choose “Place signature fields” on the client and attorney lines.
             </span>
           </div>
         )}
@@ -1240,6 +1248,7 @@ export default function SignatureRequestPanel({
               submitting ||
               available.length === 0 ||
               (usesFirmTemplate && !firmTemplateId) ||
+              firmPdfWithoutFields ||
               (isUploadDoc && !feeFile)
             }
             className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white rounded-lg disabled:opacity-50 ${

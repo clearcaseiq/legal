@@ -100,12 +100,15 @@ export function TemplateFieldEditor({
   documentType,
   onClose,
   onSaved,
+  banner = null,
 }: {
   template: FirmTemplate
   /** The type currently chosen on the form, which may not be saved yet. */
   documentType: string | null
   onClose: () => void
   onSaved: (template: FirmTemplate) => void
+  /** Optional setup hint shown under the title (e.g. after import). */
+  banner?: string | null
 }) {
   const [pages, setPages] = useState<PageImage[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -261,13 +264,18 @@ export function TemplateFieldEditor({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-slate-900/60" role="dialog" aria-modal="true" aria-label="Place signature fields">
+    <div className="fixed inset-0 z-[80] flex flex-col bg-slate-900/60" role="dialog" aria-modal="true" aria-label="Place signature fields">
       <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3">
         <div className="min-w-0">
           <h2 className="truncate text-base font-semibold text-slate-900">Place signature fields · {template.name}</h2>
           <p className="text-xs text-slate-500">
             Pick a field and signer, then click the page where it goes. Drag to move, use the corner to resize, Delete to remove.
           </p>
+          {banner ? (
+            <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              {banner}
+            </p>
+          ) : null}
         </div>
         <div className="flex items-center gap-2">
           <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">

@@ -132,6 +132,15 @@ export async function renderFirmTemplateForLead(params: {
   const title = String(params.title || '').trim() || template.name
   const placed = hasPdf ? placedFieldsForSend(parseStoredFields(template.signatureFields), documentType) : []
 
+  // Firm PDFs without Place-fields layouts used to fall through to Key terms
+  // text tags / last-page guesses, so ink landed off the firm's signature lines.
+  if (hasPdf && placed.length === 0) {
+    throw statusError(
+      'Place signature fields on this PDF under Firm Dashboard → Templates before sending. Open the template and choose “Place signature fields”.',
+      400,
+    )
+  }
+
   if (isEssentialDocType(documentType)) {
     if (!hasPdf && !hasDocx && !hasBody) {
       throw statusError('Attach a PDF or Word file, or add body text, before sending for signature', 400)

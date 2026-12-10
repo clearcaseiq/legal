@@ -68,6 +68,8 @@ export function FirmTemplatesTab() {
   const [dragOver, setDragOver] = useState(false)
   // null until the probe answers, so rows don't flash "not connected" (CP-436).
   const [esignConfigured, setEsignConfigured] = useState<boolean | null>(null)
+  /** After a single PDF import, open Place fields on the edit form. */
+  const [autoOpenPlaceFields, setAutoOpenPlaceFields] = useState(false)
   const importInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
@@ -156,7 +158,10 @@ export function FirmTemplatesTab() {
     }
     load()
     // Single successful import → jump into it to finish setup; bulk → stay in list.
-    if (ok === 1 && files.length === 1 && last) setEditing(last)
+    if (ok === 1 && files.length === 1 && last) {
+      setAutoOpenPlaceFields(Boolean(last.isPdf))
+      setEditing(last)
+    }
   }
 
   const dropEnabled = canManage && !editing && !importing
@@ -234,11 +239,17 @@ export function FirmTemplatesTab() {
             key={editing === 'new' ? 'new' : editing.id}
             value={editing === 'new' ? null : editing}
             categories={categories}
-            onCancel={() => setEditing(null)}
+            autoOpenPlaceFields={autoOpenPlaceFields && editing !== 'new'}
+            onCancel={() => {
+              setAutoOpenPlaceFields(false)
+              setEditing(null)
+            }}
             onSaved={() => {
+              setAutoOpenPlaceFields(false)
               setEditing(null)
               load()
             }}
+            onUpdated={() => load()}
           />
         ) : loading ? (
           <p className="py-6 text-center text-sm text-slate-400">Loading…</p>
@@ -319,15 +330,18 @@ function TemplateRow({
   // a missing feature (CP-438), and sending with no provider connected returned
   // a raw vendor error (CP-436). Say which of those it is, in the row.
   const signable = template.isPdf || Boolean(template.body && template.body.trim())
+  const placedCount = template.signatureFields?.length ?? 0
   const blockedReason = !signable
     ? template.hasFile
       ? 'Only PDF attachments can be sent for signature. Re-upload this template as a PDF or add body text.'
       : 'Add body text or attach a PDF before this template can be sent for signature.'
-    : esignConfigured === false
-      ? 'E-signature isn’t connected yet. A firm admin can connect Dropbox Sign or Documenso under Firm Settings → Integrations.'
-      : !hasRecipients
-        ? 'No accepted cases to send to yet. Accept a case first.'
-        : null
+    : template.isPdf && placedCount === 0
+      ? 'Place signature fields on this PDF (Edit → Place signature fields) before sending.'
+      : esignConfigured === false
+        ? 'E-signature isn’t connected yet. A firm admin can connect Dropbox Sign or Documenso under Firm Settings → Integrations.'
+        : !hasRecipients
+          ? 'No accepted cases to send to yet. Accept a case first.'
+          : null
 
   const view = async () => {
     setViewError(null)

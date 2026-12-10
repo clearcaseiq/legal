@@ -2,7 +2,7 @@
  * Shared create/edit form for firm library templates (body + optional PDF/Word).
  * Used by Firm Dashboard and case Signatures.
  */
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, MousePointerSquareDashed, Upload, X } from 'lucide-react'
 import { TemplateFieldEditor } from './TemplateFieldEditor'
 import {
@@ -13,6 +13,9 @@ import {
   type FirmTemplate,
   type LetterUse,
 } from '../../lib/api'
+
+const PLACE_FIELDS_BANNER =
+  'Place client and attorney signature/date on the lines before sending. Without this, the PDF cannot be sent for signature.'
 
 const btnPrimary =
   'inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-60'
@@ -35,6 +38,7 @@ export function FirmTemplateForm({
   onCancel,
   onSaved,
   onUpdated,
+  autoOpenPlaceFields = false,
 }: {
   value: FirmTemplate | null
   categories: Array<{ key: string; label: string }>
@@ -42,6 +46,8 @@ export function FirmTemplateForm({
   onSaved: (template: FirmTemplate) => void
   /** Fired after attachment replace/remove so callers can refresh sendability hints. */
   onUpdated?: (template: FirmTemplate) => void
+  /** After PDF import, open Place fields immediately with a setup banner. */
+  autoOpenPlaceFields?: boolean
 }) {
   const [name, setName] = useState(value?.name ?? '')
   const [category, setCategory] = useState(value?.category ?? 'other')
@@ -62,8 +68,21 @@ export function FirmTemplateForm({
   /** The template as the server last returned it (file and placed fields). */
   const [latest, setLatest] = useState<FirmTemplate | null>(value)
   const [editingFields, setEditingFields] = useState(false)
+  const [placeFieldsBanner, setPlaceFieldsBanner] = useState<string | null>(null)
   const placedCount = latest?.signatureFields?.length ?? 0
   const canPlaceFields = Boolean(latest?.hasFile && latest?.isPdf)
+
+  useEffect(() => {
+    if (!autoOpenPlaceFields) return
+    if (!latest?.isPdf || !latest.hasFile) return
+    setPlaceFieldsBanner(PLACE_FIELDS_BANNER)
+    setEditingFields(true)
+  }, [autoOpenPlaceFields, latest?.id, latest?.isPdf, latest?.hasFile])
+
+  const openPlaceFields = (banner?: string | null) => {
+    setPlaceFieldsBanner(banner ?? null)
+    setEditingFields(true)
+  }
 
   const save = async () => {
     if (!name.trim()) {
@@ -100,6 +119,7 @@ export function FirmTemplateForm({
       setFile({ fileName: updated.fileName, fileSize: updated.fileSize, hasFile: updated.hasFile })
       setLatest(updated)
       onUpdated?.(updated)
+      if (updated.isPdf) openPlaceFields(PLACE_FIELDS_BANNER)
     } catch (e: any) {
       setError(e?.response?.data?.error || 'Failed to upload file')
     } finally {
@@ -273,14 +293,14 @@ export function FirmTemplateForm({
             </span>
             {canPlaceFields && (
               <div className="mt-1 flex w-full flex-wrap items-center gap-2 border-t border-slate-100 pt-2">
-                <button type="button" className={btnGhost} onClick={() => setEditingFields(true)}>
+                <button type="button" className={btnGhost} onClick={() => openPlaceFields(null)}>
                   <MousePointerSquareDashed className="h-3.5 w-3.5" />
                   {placedCount ? `Edit signature fields (${placedCount})` : 'Place signature fields'}
                 </button>
                 {placedCount === 0 && (
-                  <span className="inline-flex items-center gap-1 text-xs text-amber-700">
+                  <span className="inline-flex items-center gap-1 text-xs text-amber-800">
                     <AlertTriangle className="h-3.5 w-3.5" />
-                    No fields placed yet, so signers get a separate signature page after your document.
+                    Place signature fields on the lines before this PDF can be sent for signature.
                   </span>
                 )}
               </div>
@@ -304,10 +324,15 @@ export function FirmTemplateForm({
         <TemplateFieldEditor
           template={latest}
           documentType={documentType || null}
-          onClose={() => setEditingFields(false)}
+          banner={placeFieldsBanner}
+          onClose={() => {
+            setEditingFields(false)
+            setPlaceFieldsBanner(null)
+          }}
           onSaved={(updated) => {
             setLatest(updated)
             setEditingFields(false)
+            setPlaceFieldsBanner(null)
             onUpdated?.(updated)
           }}
         />

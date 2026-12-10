@@ -221,6 +221,17 @@ export function RequestDocumentsDialog({
         return
       }
     }
+    for (const type of sign) {
+      const templateId = templateFor[type]
+      if (!templateId) continue
+      const chosen = templates.find((t) => t.id === templateId)
+      if (chosen?.isPdf && !chosen.signatureFieldCount) {
+        setError(
+          `“${chosen.name}” has no signature fields placed. Open Firm Dashboard → Templates and place fields before including it in the packet.`,
+        )
+        return
+      }
+    }
     setSending(true)
     try {
       const result = await sendClientPacket(leadId, {
@@ -433,9 +444,10 @@ export function RequestDocumentsDialog({
                             {(() => {
                               const chosen = firmOptions.find((t) => t.id === templateFor[o.id])
                               return chosen?.isPdf && !chosen.signatureFieldCount ? (
-                                <p className="text-xs text-amber-700">
-                                  No signature fields are placed on this template, so the client gets a separate
-                                  signature page after it. Place fields under Firm Dashboard → Templates.
+                                <p className="text-xs text-amber-800">
+                                  This PDF has no signature fields placed yet, so it cannot be sent. Open Firm
+                                  Dashboard → Templates, edit it, and choose “Place signature fields” on the signature
+                                  lines.
                                 </p>
                               ) : null
                             })()}
