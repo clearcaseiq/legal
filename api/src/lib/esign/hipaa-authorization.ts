@@ -13,7 +13,7 @@ import PDFDocument from 'pdfkit'
 import { logger } from '../logger'
 import { persistUpload } from '../object-storage'
 import { CONSENT_TEMPLATES } from '../consent-templates'
-import { drawSignatureBlock } from './signature-fields'
+import { drawSignatureBlock, type AbsoluteField } from './signature-fields'
 
 const OUTPUT_DIR = path.join(process.cwd(), 'uploads', 'signable-documents')
 
@@ -67,12 +67,13 @@ function renderMarkdown(doc: PdfDoc, markdown: string) {
  */
 export async function renderHipaaAuthorizationPdf(
   ctx: HipaaAuthorizationContext
-): Promise<{ filePath: string; title: string; fieldMode: 'text_tags' }> {
+): Promise<{ filePath: string; title: string; fieldMode: 'text_tags'; placedFields: AbsoluteField[] }> {
   ensureDir()
   const tpl = CONSENT_TEMPLATES.hipaa
   const title = `HIPAA authorization — ${ctx.clientName}`
   const filePath = path.join(OUTPUT_DIR, `hipaa-${ctx.leadId}-${Date.now()}.pdf`)
 
+  let placedFields: AbsoluteField[] = []
   await new Promise<void>((resolve, reject) => {
     const doc = new PDFDocument({ size: 'LETTER', margin: 54 })
     const stream = fs.createWriteStream(filePath)
@@ -103,17 +104,18 @@ export async function renderHipaaAuthorizationPdf(
 
     // Records custodians match the authorization to the patient by date of
     // birth, so when intake did not capture one the patient supplies it here.
-    drawSignatureBlock(doc, [
+    const drawn = drawSignatureBlock(doc, [
       ...(ctx.clientDob
         ? []
         : [{ label: 'Patient date of birth', role: 'client' as const, kind: 'text' as const, id: 'patient_dob' }]),
       { label: 'Patient signature', role: 'client', printedName: ctx.clientName },
     ])
+    placedFields = drawn.fields
 
     doc.end()
   })
 
   await persistUpload(filePath)
   logger.info('Rendered HIPAA authorization PDF', { leadId: ctx.leadId, filePath })
-  return { filePath, title, fieldMode: 'text_tags' as const }
+  return { filePath, title, fieldMode: 'text_tags' as const, placedFields }
 }

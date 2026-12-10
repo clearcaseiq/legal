@@ -229,7 +229,10 @@ async function createFromProviderInput(input: CreateEnvelopeInput): Promise<Crea
 
   const placed = input.placedFields || []
   for (const [index, f] of placed.entries()) {
-    const size = pageSizes[f.page] || { width: 612, height: 792 }
+    // AbsoluteField uses 1-based pages (Dropbox); SignatureField / finalization use 0-based.
+    const pageIndex =
+      Number(f.page) >= 1 && Number(f.page) <= pageSizes.length ? Number(f.page) - 1 : Number(f.page) || 0
+    const size = pageSizes[pageIndex] || { width: 612, height: 792 }
     const looksFractional = f.x <= 1 && f.y <= 1 && f.width <= 1 && f.height <= 1
     const x = looksFractional ? f.x : f.x / size.width
     const y = looksFractional ? f.y : f.y / size.height
@@ -242,7 +245,7 @@ async function createFromProviderInput(input: CreateEnvelopeInput): Promise<Crea
         recipientId,
         fieldKey: f.id || `field_${index}`,
         fieldType: f.type,
-        page: f.page,
+        page: pageIndex,
         x,
         y,
         width,

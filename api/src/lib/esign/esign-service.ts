@@ -344,7 +344,7 @@ export interface CreateHipaaAuthorizationParams {
  * anything else.
  */
 export async function createHipaaAuthorizationEnvelope(params: CreateHipaaAuthorizationParams) {
-  const { filePath, title, fieldMode } = await renderHipaaAuthorizationPdf({
+  const { filePath, title, fieldMode, placedFields } = await renderHipaaAuthorizationPdf({
     leadId: params.leadId,
     clientName: params.signerName,
     clientDob: params.clientDob,
@@ -362,6 +362,7 @@ export async function createHipaaAuthorizationEnvelope(params: CreateHipaaAuthor
     signerEmail: params.signerEmail,
     filePath,
     fieldMode,
+    placedFields,
     allowDecline: true,
     providerId: params.providerId,
     packetRequestId: params.packetRequestId,
@@ -389,7 +390,7 @@ export interface CreatePoliceReportAuthorizationParams {
 export async function createPoliceReportAuthorizationEnvelope(
   params: CreatePoliceReportAuthorizationParams,
 ) {
-  const { filePath, title, fieldMode } = await renderPoliceReportAuthorizationPdf({
+  const { filePath, title, fieldMode, placedFields } = await renderPoliceReportAuthorizationPdf({
     leadId: params.leadId,
     clientName: params.signerName,
     clientDob: params.clientDob,
@@ -411,6 +412,7 @@ export async function createPoliceReportAuthorizationEnvelope(
     signerEmail: params.signerEmail,
     filePath,
     fieldMode,
+    placedFields,
     allowDecline: true,
     providerId: params.providerId,
   })
@@ -441,7 +443,7 @@ export interface CreateRetainerAgreementParams {
  * The client signs first, then the attorney.
  */
 export async function createRetainerAgreementEnvelope(params: CreateRetainerAgreementParams) {
-  const { filePath, title, fieldMode } = await renderRetainerAgreementPdf({
+  const { filePath, title, fieldMode, placedFields } = await renderRetainerAgreementPdf({
     leadId: params.leadId,
     clientName: params.signerName,
     firmName: params.firmName,
@@ -461,6 +463,7 @@ export async function createRetainerAgreementEnvelope(params: CreateRetainerAgre
     signerEmail: params.signerEmail,
     filePath,
     fieldMode,
+    placedFields,
     providerId: params.providerId,
     countersigner: params.countersigner || null,
     packetRequestId: params.packetRequestId,

@@ -36,6 +36,20 @@ export const SIGNATURE_FIELD_TYPES: readonly SignatureFieldType[] = [
 /** Index of each role in the provider's signer list. */
 export const SIGNER_INDEX: Record<SignerRole, 0 | 1> = { client: 0, attorney: 1 }
 
+/** Provider-neutral field in absolute coordinates: points, origin top-left, page from 1. */
+export type AbsoluteField = {
+  id: string
+  type: SignatureFieldType
+  signer: 0 | 1
+  required: boolean
+  label?: string
+  page: number
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 const TAG_TYPE: Record<SignatureFieldType, string> = {
   signature: 'sig',
   date_signed: 'date',
@@ -89,18 +103,64 @@ export type SignatureRow = {
 
 const ROW_HEIGHT = 46
 
+function currentPageIndex(doc: PdfDoc): number {
+  const range =
+    typeof (doc as { bufferedPageRange?: () => { start: number; count: number } }).bufferedPageRange === 'function'
+      ? (doc as { bufferedPageRange: () => { start: number; count: number } }).bufferedPageRange()
+      : null
+  if (range && range.count > 0) return Math.max(0, range.start + range.count - 1)
+  return 0
+}
+
+function pushDrawnField(
+  out: AbsoluteField[],
+  params: {
+    doc: PdfDoc
+    id: string
+    type: SignatureFieldType
+    role: SignerRole
+    required?: boolean
+    label?: string
+    x: number
+    /** Top of the field box (pdfkit / top-left origin). */
+    yTop: number
+    width: number
+    height: number
+  },
+) {
+  const pageIndex = currentPageIndex(params.doc)
+  out.push({
+    id: params.id,
+    type: params.type,
+    signer: SIGNER_INDEX[params.role],
+    required: params.required !== false,
+    label: params.label,
+    // AbsoluteField pages are 1-based for Dropbox; ClearCaseIQ Sign converts back.
+    page: pageIndex + 1,
+    x: Math.round(params.x),
+    y: Math.round(params.yTop),
+    width: Math.max(8, Math.round(params.width)),
+    height: Math.max(8, Math.round(params.height)),
+  })
+}
+
 /**
  * Draw the signature block with Dropbox Sign text tags hidden on each line.
- * Returns the tags drawn, for tests and for callers that need to know whether
- * the attorney appears.
+ * Returns the tags drawn plus exact field positions (so ClearCaseIQ Sign can
+ * burn ink on the line above the printed name, not at a hardcoded page bottom).
  */
-export function drawSignatureBlock(doc: PdfDoc, rows: SignatureRow[], opts: { note?: string } = {}): string[] {
+export function drawSignatureBlock(
+  doc: PdfDoc,
+  rows: SignatureRow[],
+  opts: { note?: string } = {},
+): { tags: string[]; fields: AbsoluteField[] } {
   const left = doc.page.margins.left
   const needed = rows.length * ROW_HEIGHT + 40
   if (doc.y + needed > doc.page.height - doc.page.margins.bottom) doc.addPage()
   doc.moveDown(1)
 
   const tags: string[] = []
+  const fields: AbsoluteField[] = []
   for (const row of rows) {
     const top = doc.y + 16
     const lineY = top + 12
@@ -128,6 +188,18 @@ export function drawSignatureBlock(doc: PdfDoc, rows: SignatureRow[], opts: { no
     tags.push(fieldTag)
 
     if (kind === 'signature') {
+      // Box sits on the line (ink above the printed name underneath).
+      pushDrawnField(fields, {
+        doc,
+        id: roleId,
+        type: 'signature',
+        role: row.role,
+        label: row.label,
+        x: fieldX,
+        yTop: lineY - 28,
+        width: fieldWidth,
+        height: 28,
+      })
       const dateX = fieldX + fieldWidth + 52
       const dateWidth = 110
       doc.font('Helvetica').fontSize(10).fillColor('#111827').text('Date', dateX - 34, top, { lineBreak: false })
@@ -136,6 +208,29 @@ export function drawSignatureBlock(doc: PdfDoc, rows: SignatureRow[], opts: { no
       doc.font('Helvetica').fontSize(TAG_FONT_SIZE).fillColor('#ffffff')
         .text(dateTag, dateX + 2, lineY - 13, { lineBreak: false })
       tags.push(dateTag)
+      pushDrawnField(fields, {
+        doc,
+        id: `${row.role}_date`,
+        type: 'date_signed',
+        role: row.role,
+        label: 'Date',
+        x: dateX,
+        yTop: lineY - 16,
+        width: dateWidth,
+        height: 16,
+      })
+    } else {
+      pushDrawnField(fields, {
+        doc,
+        id: roleId,
+        type: 'text',
+        role: row.role,
+        label: row.label,
+        x: fieldX,
+        yTop: lineY - 16,
+        width: fieldWidth,
+        height: 16,
+      })
     }
 
     if (row.printedName) {
@@ -153,7 +248,7 @@ export function drawSignatureBlock(doc: PdfDoc, rows: SignatureRow[], opts: { no
     left,
   )
   doc.font('Helvetica').fontSize(10).fillColor('#1f2937')
-  return tags
+  return { tags, fields }
 }
 
 /* ------------------------------------------------------------------------ */
@@ -232,20 +327,6 @@ export function parseStoredFields(raw: string | null | undefined): PlacedField[]
   } catch {
     return []
   }
-}
-
-/** Provider-neutral field in absolute coordinates: points, origin top-left, page from 1. */
-export type AbsoluteField = {
-  id: string
-  type: SignatureFieldType
-  signer: 0 | 1
-  required: boolean
-  label?: string
-  page: number
-  x: number
-  y: number
-  width: number
-  height: number
 }
 
 /**

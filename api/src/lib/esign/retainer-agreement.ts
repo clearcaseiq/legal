@@ -13,7 +13,7 @@ import path from 'path'
 import PDFDocument from 'pdfkit'
 import { logger } from '../logger'
 import { persistUpload } from '../object-storage'
-import { drawSignatureBlock } from './signature-fields'
+import { drawSignatureBlock, type AbsoluteField } from './signature-fields'
 
 const OUTPUT_DIR = path.join(process.cwd(), 'uploads', 'signable-documents')
 
@@ -113,7 +113,7 @@ The Client has read this Agreement, has had the opportunity to ask questions, an
  */
 export async function renderRetainerAgreementPdf(
   ctx: RetainerAgreementContext
-): Promise<{ filePath: string; title: string; fieldMode: 'text_tags' }> {
+): Promise<{ filePath: string; title: string; fieldMode: 'text_tags'; placedFields: AbsoluteField[] }> {
   ensureDir()
   const title = `Retainer agreement — ${ctx.clientName}`
   const filePath = path.join(OUTPUT_DIR, `retainer-${ctx.leadId}-${Date.now()}.pdf`)
@@ -127,6 +127,7 @@ export async function renderRetainerAgreementPdf(
     'The Firm will advance case costs and expenses, to be reimbursed from any recovery.'
   const scopeText = ctx.scope || 'Representation for the personal injury claim referenced below.'
 
+  let placedFields: AbsoluteField[] = []
   await new Promise<void>((resolve, reject) => {
     const doc = new PDFDocument({ size: 'LETTER', margin: 54 })
     const stream = fs.createWriteStream(filePath)
@@ -165,7 +166,7 @@ export async function renderRetainerAgreementPdf(
     // California B&P §6147 requires both client and attorney to sign a
     // contingency fee agreement, so the attorney's line is always present and
     // every send carries the attorney as the second signer.
-    drawSignatureBlock(doc, [
+    const drawn = drawSignatureBlock(doc, [
       { label: 'Client signature', role: 'client', printedName: ctx.clientName },
       {
         label: 'Attorney signature',
@@ -173,11 +174,12 @@ export async function renderRetainerAgreementPdf(
         printedName: [ctx.attorneyName, ctx.firmName].filter(Boolean).join(', ') || undefined,
       },
     ])
+    placedFields = drawn.fields
 
     doc.end()
   })
 
   await persistUpload(filePath)
   logger.info('Rendered retainer agreement PDF', { leadId: ctx.leadId, filePath })
-  return { filePath, title, fieldMode: 'text_tags' as const }
+  return { filePath, title, fieldMode: 'text_tags' as const, placedFields }
 }

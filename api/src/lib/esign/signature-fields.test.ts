@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import PDFDocument from 'pdfkit'
 import {
+  drawSignatureBlock,
   inferFieldsFromTextTags,
   parseStoredFields,
   requiresCountersign,
@@ -125,5 +127,31 @@ describe('inferFieldsFromTextTags', () => {
 
   it('returns empty when no tags are present', () => {
     expect(inferFieldsFromTextTags(Buffer.from('%PDF-1.4 no tags'), { pageCount: 1 })).toEqual([])
+  })
+})
+
+describe('drawSignatureBlock', () => {
+  it('returns field boxes on the signature lines, not a hardcoded page bottom', async () => {
+    const chunks: Buffer[] = []
+    const doc = new PDFDocument({ size: 'LETTER', margin: 54 })
+    doc.on('data', (c: Buffer) => chunks.push(c))
+    const done = new Promise<void>((resolve) => doc.on('end', () => resolve()))
+
+    // Push content so the signature block lands on page 2 near the top.
+    for (let i = 0; i < 40; i++) doc.text(`Paragraph ${i}: lorem ipsum dolor sit amet.`)
+    const drawn = drawSignatureBlock(doc, [
+      { label: 'Client signature', role: 'client', printedName: 'Neil Bohr' },
+      { label: 'Attorney signature', role: 'attorney', printedName: 'Attorney' },
+    ])
+    doc.end()
+    await done
+
+    expect(drawn.tags.length).toBeGreaterThan(0)
+    expect(drawn.fields.some((f) => f.type === 'signature' && f.signer === 0)).toBe(true)
+    expect(drawn.fields.some((f) => f.type === 'signature' && f.signer === 1)).toBe(true)
+    // Page 2 (1-based) for a long document — not stuck at y≈0.72 of page height.
+    expect(drawn.fields.every((f) => f.page === 2)).toBe(true)
+    const clientSig = drawn.fields.find((f) => f.type === 'signature' && f.signer === 0)!
+    expect(clientSig.y).toBeLessThan(300)
   })
 })
