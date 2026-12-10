@@ -17,7 +17,7 @@ vi.mock('./app-url', () => ({
 import { buildZoomAuthorizeUrl } from './zoom'
 
 describe('buildZoomAuthorizeUrl', () => {
-  it('requests the granular scopes configured on a current Zoom General App', () => {
+  it('uses zoom.us/oauth/authorize without a scope query (Marketplace app owns scopes)', () => {
     const url = new URL(buildZoomAuthorizeUrl('attorney-1'))
 
     expect(url.origin + url.pathname).toBe('https://zoom.us/oauth/authorize')
@@ -25,9 +25,8 @@ describe('buildZoomAuthorizeUrl', () => {
     expect(url.searchParams.get('redirect_uri')).toBe(
       'https://api.clearcaseiq.test/v1/attorney-zoom/callback',
     )
-    expect(url.searchParams.get('scope')?.split(' ').sort()).toEqual(
-      ['meeting:write:meeting', 'user:read:user'].sort(),
-    )
+    // Passing scope= here is what sends users to marketplace.zoom.us/error.
+    expect(url.searchParams.get('scope')).toBeNull()
     expect(url.searchParams.get('state')).toBeTruthy()
   })
 })
