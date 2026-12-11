@@ -22,7 +22,11 @@ import {
   type FirmTemplate,
   type FirmTemplatesResponse,
   type LetterUse,
+  getTemplateTokenCatalog,
+  type TemplateTokenCatalog,
 } from '../../lib/firmApi'
+import { insertToken, replaceToken, tokenScope, unknownTokens } from '../../lib/templateTokens'
+import { FilledPreview, TemplateHistorySheet, TokenPalette, UnknownTokensNotice, WordFileCheck, isWordFile } from './TemplateEditorParts'
 import { getApiErrorMessage, getEsignProviders } from '../../lib/api'
 import { formatClaimType } from '../../lib/formatLead'
 import { webLink } from '../../lib/legalLinks'
@@ -62,7 +66,8 @@ async function importOne(file: PickedFile): Promise<FirmTemplate> {
   const { baseName, isText } = importKind(file.name, file.mimeType)
   if (isText) {
     const text = await (await fetch(file.uri)).text()
-    return createFirmTemplate({ name: baseName, category: 'other', body: text })
+    // Imported text is kept as written; the editor flags its unknown merge fields.
+    return createFirmTemplate({ name: baseName, category: 'other', body: text, allowUnknownTokens: true })
   }
   const created = await createFirmTemplate({ name: baseName, category: 'other' })
   return uploadFirmTemplateFile(created.id, { uri: file.uri, name: file.name, mimeType: file.mimeType || undefined })
@@ -264,11 +269,45 @@ function TemplateFormSheet({
   const [latest, setLatest] = useState<FirmTemplate | null>(value)
   const [fileBusy, setFileBusy] = useState(false)
   const [picker, setPicker] = useState<PickerKind>(null)
+  const [allowUnknown, setAllowUnknown] = useState(false)
+  const [showPreview, setShowPreview] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [selection, setSelection] = useState<{ start: number; end: number } | null>(null)
   const placedCount = latest?.signatureFields?.length ?? 0
   const canPlaceFields = Boolean(latest?.hasFile && latest?.isPdf)
 
+  const [catalog, setCatalog] = useState<TemplateTokenCatalog | null>(null)
+  useEffect(() => {
+    getTemplateTokenCatalog()
+      .then(setCatalog)
+      .catch(() => setCatalog(null))
+  }, [])
+  const scope = useMemo(() => tokenScope(catalog, documentType, letterUse), [catalog, documentType, letterUse])
+  const unknown = useMemo(() => unknownTokens(body, scope), [body, scope])
+  useEffect(() => {
+    if (unknown.length === 0) setAllowUnknown(false)
+  }, [unknown.length])
+
+  const [baseline, setBaseline] = useState(() => JSON.stringify([value?.name ?? '', value?.category ?? 'other', value?.description ?? '', value?.body ?? '', value?.isActive ?? true, value?.documentType ?? '', value?.letterUse ?? '', value?.letterDefault ?? false]))
+  const dirty = JSON.stringify([name, category, description, body, isActive, documentType, letterUse, letterDefault]) !== baseline
+
+  const close = () => {
+    if (!dirty) return onClose()
+    Alert.alert('Discard your changes?', 'Your edits to this template have not been saved.', [
+      { text: 'Keep editing', style: 'cancel' },
+      { text: 'Discard changes', style: 'destructive', onPress: onClose },
+    ])
+  }
+
+  const insert = (key: string) => {
+    const next = insertToken(body, key, selection)
+    setBody(next.text)
+    setSelection({ start: next.cursor, end: next.cursor })
+  }
+
   const save = async () => {
     if (!name.trim()) return setError('A template name is required')
+    if (unknown.length && !allowUnknown) return setError('Fix the unrecognized merge fields, or turn on "Save anyway" to send them as blanks.')
     setSaving(true)
     setError(null)
     try {
@@ -281,6 +320,7 @@ function TemplateFormSheet({
         documentType: documentType || null,
         letterUse: letterUse || null,
         letterDefault: Boolean(letterUse) && letterDefault,
+        allowUnknownTokens: allowUnknown,
       }
       if (value) await updateFirmTemplate(value.id, payload)
       else await createFirmTemplate(payload)
@@ -325,10 +365,22 @@ function TemplateFormSheet({
     <FirmSheet
       visible
       title={value ? 'Edit template' : 'New template'}
-      onClose={onClose}
-      footer={<PrimaryButton label={saving ? 'Saving…' : value ? 'Save changes' : 'Create template'} onPress={() => void save()} busy={saving} />}
+      onClose={close}
+      footer={
+        <PrimaryButton
+          label={saving ? 'Saving…' : value ? 'Save changes' : 'Create template'}
+          onPress={() => void save()}
+          busy={saving}
+          disabled={unknown.length > 0 && !allowUnknown}
+        />
+      }
     >
       {error ? <Notice tone="danger" text={error} /> : null}
+      {value ? (
+        <View style={styles.historyRow}>
+          <TextAction label="History" onPress={() => setHistoryOpen(true)} />
+        </View>
+      ) : null}
       <LabeledInput label="Name" value={name} onChangeText={setName} placeholder="e.g. Contingency Fee Agreement" />
       <PickerField label="Category" value={categories.find((c) => c.key === category)?.label || category} onPress={() => setPicker('category')} />
       <PickerField label="Signs as" value={DOCUMENT_TYPE_OPTIONS.find((o) => o.value === documentType)?.label || 'General document'} onPress={() => setPicker('documentType')} />
@@ -341,23 +393,42 @@ function TemplateFormSheet({
       <ToggleRow label="Active" value={isActive} onChange={setIsActive} />
       <LabeledInput label="Description" value={description} onChangeText={setDescription} placeholder="Short summary of when to use this template" />
       <LabeledInput
-        label="Body (supports {{merge_tokens}})"
+        label="Body (supports {{merge_fields}})"
         value={body}
         onChangeText={setBody}
+        onSelectionChange={(e) => setSelection(e.nativeEvent.selection)}
         multiline
         style={[firmStyles.mono, { minHeight: 220, textAlignVertical: 'top' }]}
-        placeholder="Template text. Use tokens like {{client_name}}, {{firm_name}}, {{date}}…"
+        placeholder="Template text. Use fields like {{client_name}}, {{firm_name}}, {{date}}…"
       />
-      <Text style={firmStyles.small}>
-        Available tokens: <Text style={firmStyles.mono}>{BASE_TEMPLATE_TOKENS}</Text>. On send (text-only templates), these are filled from the case and the body is rendered to a
-        signable PDF.
-      </Text>
-      {letterUse ? (
+      {scope ? (
+        <TokenPalette scope={scope} onInsert={insert} />
+      ) : (
         <Text style={firmStyles.small}>
-          Letter tokens: <Text style={firmStyles.mono}>{letterTokens(letterUse)}</Text>
-          {letterTokenNote(letterUse) ? `. ${letterTokenNote(letterUse)}` : '.'}
+          Available fields: <Text style={firmStyles.mono}>{BASE_TEMPLATE_TOKENS}</Text>
+          {letterUse ? (
+            <>
+              {'. Letter fields: '}
+              <Text style={firmStyles.mono}>{letterTokens(letterUse)}</Text>
+            </>
+          ) : null}
+          .
         </Text>
+      )}
+      {letterUse && letterTokenNote(letterUse) ? <Text style={firmStyles.small}>{letterTokenNote(letterUse)}</Text> : null}
+      <UnknownTokensNotice
+        unknown={unknown}
+        scope={scope}
+        intro={unknown.length === 1 ? 'This merge field is not recognized and would be sent as a blank' : 'These merge fields are not recognized and would be sent as blanks'}
+        onReplace={(from, to) => setBody((b) => replaceToken(b, from, to))}
+      />
+      {unknown.length ? (
+        <ToggleRow label={`Save anyway: send ${unknown.length === 1 ? 'this field' : 'these fields'} as a blank for the signer to fill in`} value={allowUnknown} onChange={setAllowUnknown} />
       ) : null}
+      {body.trim() ? (
+        <TextAction label={showPreview ? 'Hide preview' : 'Preview the filled document'} onPress={() => setShowPreview((v) => !v)} />
+      ) : null}
+      {showPreview && body.trim() ? <FilledPreview body={body} scope={scope} documentType={documentType || null} letterUse={letterUse || null} /> : null}
 
       <View style={styles.fileBox}>
         <Text style={styles.fileLabel}>SOURCE FILE (PDF OR WORD)</Text>
@@ -371,6 +442,15 @@ function TemplateFormSheet({
               <Text style={firmStyles.small}>
                 {latest.fileName} {latest.fileSize ? `· ${formatBytes(latest.fileSize)}` : ''}
               </Text>
+            ) : null}
+            {latest?.hasFile && isWordFile(latest.fileName, latest.fileMime) ? (
+              <WordFileCheck
+                templateId={latest.id}
+                fileKey={`${latest.fileName}|${latest.fileSize}|${latest.updatedAt}`}
+                scope={scope}
+                documentType={documentType || null}
+                letterUse={letterUse || null}
+              />
             ) : null}
             <Text style={firmStyles.small}>
               {documentType
@@ -393,6 +473,30 @@ function TemplateFormSheet({
           <Text style={firmStyles.small}>Save the template first, then re-open it to attach a PDF/Word file.</Text>
         )}
       </View>
+
+      {historyOpen && latest ? (
+        <TemplateHistorySheet
+          template={latest}
+          canRestore
+          onClose={() => setHistoryOpen(false)}
+          onRestored={(restored) => {
+            setHistoryOpen(false)
+            setLatest(restored)
+            setName(restored.name)
+            setCategory(restored.category)
+            setDescription(restored.description ?? '')
+            setBody(restored.body ?? '')
+            setIsActive(restored.isActive)
+            setDocumentType(restored.documentType ?? '')
+            setLetterUse(restored.letterUse ?? '')
+            setLetterDefault(restored.letterDefault ?? false)
+            setBaseline(
+              JSON.stringify([restored.name, restored.category, restored.description ?? '', restored.body ?? '', restored.isActive, restored.documentType ?? '', restored.letterUse ?? '', restored.letterDefault ?? false])
+            )
+            onUpdated()
+          }}
+        />
+      ) : null}
 
       <OptionPickerSheet
         visible={picker !== null}
@@ -820,6 +924,7 @@ function DemandStyleSheet({ value, meta, onClose, onSaved }: { value: DemandStyl
 const styles = StyleSheet.create({
   templateRow: { borderWidth: 1, borderColor: colors.border, borderRadius: radii.md, padding: space.md, marginTop: space.sm, gap: space.xs },
   rowActions: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginTop: space.xs },
+  historyRow: { flexDirection: 'row', justifyContent: 'flex-end' },
   fileBox: { borderWidth: 1, borderStyle: 'dashed', borderColor: colors.border, borderRadius: radii.md, padding: space.md, gap: space.sm, backgroundColor: colors.card },
   fileLabel: { fontSize: 11, fontWeight: '800', color: colors.muted, letterSpacing: 0.6 },
   preview: { borderWidth: 1, borderColor: colors.border, borderRadius: radii.md, padding: space.sm, backgroundColor: colors.surface, marginVertical: space.xs },

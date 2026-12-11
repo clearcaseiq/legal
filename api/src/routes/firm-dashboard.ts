@@ -3655,8 +3655,8 @@ router.get('/templates/token-catalog', authMiddleware as any, (_req: any, res: R
   res.json({ scopes: templateTokenCatalog() })
 })
 
-// GET /v1/firm-dashboard/templates/preview-cases — cases the editor can preview
-// a template against: all of the firm's, or the attorney's own.
+// GET /v1/firm-dashboard/templates/preview-cases?q= — cases the editor can
+// preview a template against: all of the firm's, or the attorney's own.
 router.get('/templates/preview-cases', authMiddleware as any, async (req: any, res: Response) => {
   try {
     const context = await getFirmContext(req)
@@ -3665,6 +3665,7 @@ router.get('/templates/preview-cases', authMiddleware as any, async (req: any, r
       lawFirmId: context.lawFirmId,
       attorneyId: context.attorney?.id || null,
       allCases: requireFirmPermission(context, 'view_all_cases'),
+      query: String(req.query?.q || '').slice(0, 100),
     })
     res.json({ cases })
   } catch (error) {

@@ -8500,8 +8500,9 @@ export interface TemplatePreviewCase {
   claimType: string | null
 }
 
-export async function getTemplatePreviewCases(): Promise<TemplatePreviewCase[]> {
-  const { data } = await api.get('/v1/firm-dashboard/templates/preview-cases')
+/** The firm's most recent cases, or those whose client name or email matches `q`. */
+export async function getTemplatePreviewCases(q?: string): Promise<TemplatePreviewCase[]> {
+  const { data } = await api.get('/v1/firm-dashboard/templates/preview-cases', { params: q ? { q } : undefined })
   return data.cases
 }
 

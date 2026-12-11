@@ -49,18 +49,46 @@ export async function caseTemplateValues(params: {
   return Object.fromEntries(values)
 }
 
-/** Clients on this firm's cases to preview against: every case, or the attorney's own. */
+/**
+ * Clients on this firm's cases to preview against (every case, or the
+ * attorney's own), most recently updated first, optionally matching `query`
+ * against the client's name or email.
+ */
 export async function previewCasesForFirm(params: {
   lawFirmId: string
   attorneyId: string | null
   allCases: boolean
+  query?: string | null
 }): Promise<Array<{ leadId: string; name: string; claimType: string | null }>> {
-  const where = params.allCases
+  const scope = params.allCases
     ? { assignedAttorney: { lawFirmId: params.lawFirmId } }
     : params.attorneyId
       ? { assignedAttorneyId: params.attorneyId }
       : null
-  if (!where) return []
+  if (!scope) return []
+  const words = String(params.query || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 4)
+  const where = words.length
+    ? {
+        AND: [
+          scope,
+          ...words.map((word) => ({
+            assessment: {
+              user: {
+                OR: [
+                  { firstName: { contains: word, mode: 'insensitive' as const } },
+                  { lastName: { contains: word, mode: 'insensitive' as const } },
+                  { email: { contains: word, mode: 'insensitive' as const } },
+                ],
+              },
+            },
+          })),
+        ],
+      }
+    : scope
   const leads = await prisma.leadSubmission.findMany({
     where,
     select: {
@@ -68,7 +96,7 @@ export async function previewCasesForFirm(params: {
       assessment: { select: { claimType: true, user: { select: { firstName: true, lastName: true, email: true } } } },
     },
     orderBy: { updatedAt: 'desc' },
-    take: 100,
+    take: words.length ? 50 : 100,
   })
   return leads
     .map((l) => {

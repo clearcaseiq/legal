@@ -489,6 +489,71 @@ export type FirmTemplateInput = {
   documentType?: string | null
   letterUse?: LetterUse | null
   letterDefault?: boolean
+  /** Save even though the body has merge fields that would be sent as blanks. */
+  allowUnknownTokens?: boolean
+}
+
+export type TemplateTokenDef = { key: string; label: string; group: string; sample: string }
+/** Merge fields by scope key `${documentType}|${letterUse}`, empty string for none. */
+export type TemplateTokenCatalog = Record<string, { tokens: TemplateTokenDef[]; aliases: string[] }>
+
+let tokenCatalogRequest: Promise<TemplateTokenCatalog> | null = null
+
+export function getTemplateTokenCatalog(): Promise<TemplateTokenCatalog> {
+  tokenCatalogRequest ??= api
+    .get('/v1/firm-dashboard/templates/token-catalog')
+    .then(({ data }) => data.scopes as TemplateTokenCatalog)
+    .catch((error) => {
+      tokenCatalogRequest = null
+      throw error
+    })
+  return tokenCatalogRequest
+}
+
+export type TemplatePreviewCase = { leadId: string; name: string; claimType: string | null }
+
+/** The firm's most recent cases, or those whose client name or email matches `q`. */
+export async function getTemplatePreviewCases(q?: string): Promise<TemplatePreviewCase[]> {
+  const { data } = await api.get('/v1/firm-dashboard/templates/preview-cases', { params: q ? { q } : undefined })
+  return data.cases
+}
+
+/** What each merge field would be filled with on a case, keyed by normalized field name. */
+export async function getTemplateCaseValues(params: { leadId: string; documentType?: string | null; letterUse?: string | null }): Promise<Record<string, string>> {
+  const { data } = await api.get('/v1/firm-dashboard/templates/case-values', {
+    params: { leadId: params.leadId, documentType: params.documentType || undefined, letterUse: params.letterUse || undefined },
+  })
+  return data.values
+}
+
+/** An attached Word file's text as it is read when sent, merge fields unfilled. */
+export async function getFirmTemplateWordText(id: string): Promise<string> {
+  const { data } = await api.get(`/v1/firm-dashboard/templates/${id}/word-text`)
+  return data.text
+}
+
+export type FirmTemplateVersion = {
+  id: string
+  version: number
+  /** Signature requests sent while this was the current version. */
+  sentCount: number
+  summary: string
+  createdByName: string | null
+  createdAt: string
+  name: string
+  body: string | null
+  fileName: string | null
+  signatureFieldCount: number
+}
+
+export async function getFirmTemplateVersions(id: string): Promise<FirmTemplateVersion[]> {
+  const { data } = await api.get(`/v1/firm-dashboard/templates/${id}/versions`)
+  return data.versions
+}
+
+export async function restoreFirmTemplateVersion(id: string, versionId: string): Promise<FirmTemplate> {
+  const { data } = await api.post(`/v1/firm-dashboard/templates/${id}/versions/${versionId}/restore`)
+  return data
 }
 
 export async function getFirmTemplates(): Promise<FirmTemplatesResponse> {

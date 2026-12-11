@@ -95,6 +95,7 @@ export function FirmTemplateForm({
   const set = <K extends keyof Draft>(key: K, v: Draft[K]) => setDraft((d) => ({ ...d, [key]: v }))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const [allowUnknown, setAllowUnknown] = useState(false)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -149,6 +150,7 @@ export function FirmTemplateForm({
 
   const cancel = () => {
     if (dirty) setConfirmDiscard(true)
+    else if (created) onSaved(latest ?? created)
     else onCancel()
   }
 
@@ -200,6 +202,17 @@ export function FirmTemplateForm({
           setFinishAfterFields(true)
           setSaving(false)
           openPlaceFields(PLACE_FIELDS_BANNER)
+          return
+        }
+        if (isWordFile(saved.fileName, saved.fileMime)) {
+          // Stay open so the Word file's merge-field check is seen before it is sent.
+          setCreated(saved)
+          setLatest(saved)
+          setBaseline(draftOf(saved))
+          setDraft(draftOf(saved))
+          setSaving(false)
+          setNotice('Template created. Check the Word file below, then close.')
+          onUpdated?.(saved)
           return
         }
       }
@@ -265,6 +278,9 @@ export function FirmTemplateForm({
   return (
     <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
       {error && <div className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700 ring-1 ring-rose-200">{error}</div>}
+      {notice && !error && (
+        <div className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800 ring-1 ring-emerald-200">{notice}</div>
+      )}
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div className="md:col-span-2">
@@ -435,7 +451,7 @@ export function FirmTemplateForm({
           {saving ? 'Saving…' : current ? 'Save changes' : 'Create template'}
         </button>
         <button type="button" className={btnGhost} onClick={cancel}>
-          Cancel
+          {created && !dirty ? 'Close' : 'Cancel'}
         </button>
         {dirty && <span className="text-xs text-slate-400">Unsaved changes</span>}
       </div>

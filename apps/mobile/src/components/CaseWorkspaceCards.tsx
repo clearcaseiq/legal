@@ -1291,6 +1291,7 @@ export function ESignCard({ leadId, userEmail }: { leadId: string; userEmail?: s
                   env.signerEmail,
                   env.signedAt ? `Signed ${shortDate(env.signedAt)}` : env.sentAt ? `Sent ${shortDate(env.sentAt)}` : null,
                   open && env.expiresAt ? `Expires ${shortDate(env.expiresAt)}` : null,
+                  env.templateVersion ? `Template v${env.templateVersion}` : null,
                 ]
                   .filter(Boolean)
                   .join(' · ')}

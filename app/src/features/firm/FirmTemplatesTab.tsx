@@ -120,7 +120,8 @@ export function FirmTemplatesTab() {
     const isText = ext === 'txt' || ext === 'md' || file.type.startsWith('text/')
     if (isText) {
       const text = await file.text()
-      return createFirmTemplate({ name: baseName, category: 'other', body: text })
+      // Imported text is kept as written; the editor flags its unknown merge fields.
+      return createFirmTemplate({ name: baseName, category: 'other', body: text, allowUnknownTokens: true })
     }
     const created = await createFirmTemplate({ name: baseName, category: 'other' })
     return uploadFirmTemplateFile(created.id, file)

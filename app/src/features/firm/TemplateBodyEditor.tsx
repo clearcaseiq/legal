@@ -4,7 +4,7 @@
  * preview of the filled document with sample values or a real case's.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Columns2, Eye, Loader2, PenLine, Search } from 'lucide-react'
+import { AlertTriangle, ChevronDown, Columns2, Eye, Loader2, PenLine, Search } from 'lucide-react'
 import {
   previewBlocks,
   replaceToken,
@@ -102,14 +102,116 @@ function Preview({
   )
 }
 
-let previewCasesRequest: Promise<TemplatePreviewCase[]> | null = null
+/** Pick "Sample client" or one of the firm's cases, searching by client name or email. */
+function CasePicker({
+  value,
+  onChange,
+}: {
+  value: TemplatePreviewCase | null
+  onChange: (next: TemplatePreviewCase | null) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState<TemplatePreviewCase[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const ref = useRef<HTMLDivElement | null>(null)
 
-function loadPreviewCases(): Promise<TemplatePreviewCase[]> {
-  previewCasesRequest ??= getTemplatePreviewCases().catch((error) => {
-    previewCasesRequest = null
-    throw error
-  })
-  return previewCasesRequest
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    const t = setTimeout(
+      () => {
+        getTemplatePreviewCases(query.trim() || undefined)
+          .then((cases) => {
+            if (!cancelled) {
+              setResults(cases)
+              setFailed(false)
+            }
+          })
+          .catch(() => {
+            if (!cancelled) setFailed(true)
+          })
+      },
+      query ? 250 : 0,
+    )
+    return () => {
+      cancelled = true
+      clearTimeout(t)
+    }
+  }, [open, query])
+
+  const pick = (next: TemplatePreviewCase | null) => {
+    onChange(next)
+    setOpen(false)
+  }
+
+  return (
+    <div className="relative" ref={ref}>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        aria-label="Preview with"
+        className="inline-flex max-w-[16rem] items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 hover:border-indigo-300"
+      >
+        <span className="truncate">{value ? value.name : 'Sample client'}</span>
+        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+      </button>
+      {open && (
+        <div className="absolute right-0 z-30 mt-1 w-72 rounded-lg border border-slate-200 bg-white p-2 shadow-lg">
+          <label className="relative block">
+            <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-slate-400" />
+            <input
+              autoFocus
+              className="w-full rounded-md border border-slate-200 py-1.5 pl-7 pr-2 text-xs focus:border-indigo-500 focus:outline-none"
+              placeholder="Search clients by name or email"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </label>
+          <ul className="mt-1 max-h-60 overflow-y-auto text-xs">
+            <li>
+              <button
+                type="button"
+                onClick={() => pick(null)}
+                className={`w-full rounded px-2 py-1.5 text-left hover:bg-slate-50 ${!value ? 'font-semibold text-indigo-700' : 'text-slate-700'}`}
+              >
+                Sample client
+              </button>
+            </li>
+            {failed && <li className="px-2 py-1.5 text-rose-600">Cases could not be loaded.</li>}
+            {!failed && results === null && <li className="px-2 py-1.5 text-slate-400">Loading cases…</li>}
+            {!failed && results?.length === 0 && (
+              <li className="px-2 py-1.5 text-slate-400">{query.trim() ? `No client matches “${query.trim()}”.` : 'No cases to preview with.'}</li>
+            )}
+            {results?.map((c) => (
+              <li key={c.leadId}>
+                <button
+                  type="button"
+                  onClick={() => pick(c)}
+                  className={`w-full rounded px-2 py-1.5 text-left hover:bg-slate-50 ${
+                    value?.leadId === c.leadId ? 'font-semibold text-indigo-700' : 'text-slate-700'
+                  }`}
+                >
+                  {c.name}
+                  {c.claimType ? <span className="text-slate-400"> · {c.claimType.replace(/_/g, ' ')}</span> : null}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  )
 }
 
 /** The filled document, with sample client data or the values from a case the attorney picks. */
@@ -128,18 +230,11 @@ export function TemplatePreviewPane({
   emptyText?: string
   className?: string
 }) {
-  const [cases, setCases] = useState<TemplatePreviewCase[] | null>(null)
-  const [leadId, setLeadId] = useState('')
+  const [picked, setPicked] = useState<TemplatePreviewCase | null>(null)
+  const leadId = picked?.leadId || ''
   const [caseValues, setCaseValues] = useState<Record<string, string> | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-
-  const loadCases = () => {
-    if (cases) return
-    loadPreviewCases()
-      .then(setCases)
-      .catch(() => setCases([]))
-  }
 
   useEffect(() => {
     if (!leadId) {
@@ -169,40 +264,25 @@ export function TemplatePreviewPane({
   }, [leadId, documentType, letterUse])
 
   return (
-    <div className={`min-h-[320px] overflow-auto rounded-lg border border-slate-200 bg-white px-6 py-5 shadow-inner ${className}`}>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <div className={`flex min-h-[320px] flex-col rounded-lg border border-slate-200 bg-white shadow-inner ${className}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-6 pb-2 pt-4">
         <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
           {leadId ? 'Preview with this case' : 'Preview with sample client data'}
         </p>
-        <label className="flex items-center gap-1.5 text-xs text-slate-500">
+        <div className="flex items-center gap-1.5 text-xs text-slate-500">
           {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          <select
-            className="max-w-[14rem] rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 focus:border-indigo-500 focus:outline-none"
-            value={leadId}
-            onFocus={loadCases}
-            onMouseDown={loadCases}
-            onChange={(e) => setLeadId(e.target.value)}
-            aria-label="Preview with"
-          >
-            <option value="">Sample client</option>
-            {cases === null && leadId === '' && <option disabled>Loading cases…</option>}
-            {cases?.length === 0 && <option disabled>No cases to preview with</option>}
-            {cases?.map((c) => (
-              <option key={c.leadId} value={c.leadId}>
-                {c.name}
-                {c.claimType ? ` · ${c.claimType.replace(/_/g, ' ')}` : ''}
-              </option>
-            ))}
-          </select>
-        </label>
+          <CasePicker value={picked} onChange={setPicked} />
+        </div>
       </div>
-      {error && <p className="mb-2 text-xs text-rose-600">{error}</p>}
-      {leadId && caseValues && (
-        <p className="mb-3 text-xs text-slate-400">
-          Fields in a dashed box have no value on this case yet. Letter recipient fields are filled when the letter is written.
-        </p>
-      )}
-      <Preview body={body} scope={scope} caseValues={leadId ? caseValues : null} emptyText={emptyText} />
+      <div className="min-h-0 flex-1 overflow-auto px-6 py-4">
+        {error && <p className="mb-2 text-xs text-rose-600">{error}</p>}
+        {leadId && caseValues && (
+          <p className="mb-3 text-xs text-slate-400">
+            Fields in a dashed box have no value on this case yet. Letter recipient fields are filled when the letter is written.
+          </p>
+        )}
+        <Preview body={body} scope={scope} caseValues={leadId ? caseValues : null} emptyText={emptyText} />
+      </div>
     </div>
   )
 }

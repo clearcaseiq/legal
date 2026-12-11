@@ -2385,6 +2385,8 @@ export type DocumentEnvelope = {
   signedAt?: string | null
   expiresAt?: string | null
   createdAt: string
+  /** Version of the firm template this was sent from, at send time. */
+  templateVersion?: number | null
   countersignerName?: string | null
   countersignerEmail?: string | null
   countersignUrl?: string | null

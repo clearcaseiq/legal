@@ -328,6 +328,7 @@ export default function SignaturesScreen() {
                       typeLabel,
                       env.clientName || env.signerName,
                       env.claimType ? formatClaimType(env.claimType) : null,
+                      env.templateVersion ? `Template v${env.templateVersion}` : null,
                     ]
                       .filter(Boolean)
                       .join(' · ')}

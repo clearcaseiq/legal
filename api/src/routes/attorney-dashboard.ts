@@ -6323,6 +6323,7 @@ router.get('/document-envelopes', authMiddleware, async (req: any, res) => {
         clientSignedAt: true,
         expiresAt: true,
         createdAt: true,
+        templateVersion: true,
         lead: {
           select: {
             id: true,
@@ -6407,6 +6408,7 @@ router.get('/document-envelopes', authMiddleware, async (req: any, res) => {
         clientSignedAt: r.clientSignedAt,
         expiresAt: r.expiresAt,
         createdAt: r.createdAt,
+        templateVersion: r.templateVersion,
         claimType: r.lead?.assessment?.claimType || null,
         clientName,
         retainerAgreement: extras?.retainerAgreement || null,
