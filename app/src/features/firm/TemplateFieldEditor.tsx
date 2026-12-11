@@ -7,7 +7,21 @@
  * is actually sent.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { CalendarCheck, CheckSquare, Loader2, PenLine, Signature, Trash2, Type } from 'lucide-react'
+import {
+  CalendarCheck,
+  CheckSquare,
+  Copy,
+  CopyPlus,
+  Loader2,
+  PenLine,
+  Redo2,
+  Signature,
+  Trash2,
+  Type,
+  Undo2,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react'
 import {
   getFirmTemplateFileObjectUrl,
   saveFirmTemplateSignatureFields,
@@ -56,6 +70,8 @@ const SIGNER_STYLE: Record<TemplateFieldSigner, { box: string; chip: string; lab
 }
 
 const PAGE_WIDTH = 760
+const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2]
+const HISTORY_LIMIT = 100
 
 type PageImage = { url: string; aspect: number }
 
@@ -66,6 +82,35 @@ type Drag = {
   startY: number
   origin: TemplateSignatureField
   pageRect: DOMRect
+  /** The layout before the drag, recorded for undo once the field actually moves. */
+  before: TemplateSignatureField[]
+  moved: boolean
+}
+
+/**
+ * Copies of a field at the same spot on every other page, skipping pages that
+ * already have that field type for that signer there.
+ */
+export function copyToEveryPage(
+  fields: TemplateSignatureField[],
+  source: TemplateSignatureField,
+  pageCount: number,
+  makeId: () => string,
+): TemplateSignatureField[] {
+  const copies: TemplateSignatureField[] = []
+  for (let page = 0; page < pageCount; page++) {
+    if (page === source.page) continue
+    const taken = fields.some(
+      (f) =>
+        f.page === page &&
+        f.type === source.type &&
+        f.signer === source.signer &&
+        Math.abs(f.x - source.x) < 0.02 &&
+        Math.abs(f.y - source.y) < 0.02,
+    )
+    if (!taken) copies.push({ ...source, id: makeId(), page })
+  }
+  return copies
 }
 
 function newId(): string {
@@ -120,8 +165,45 @@ export function TemplateFieldEditor({
   const [show, setShow] = useState<'all' | TemplateFieldSigner>('all')
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [zoom, setZoom] = useState(1)
+  const [confirmClose, setConfirmClose] = useState(false)
+  const [past, setPast] = useState<TemplateSignatureField[][]>([])
+  const [future, setFuture] = useState<TemplateSignatureField[][]>([])
   const dragRef = useRef<Drag | null>(null)
+  const fieldsRef = useRef(fields)
+  fieldsRef.current = fields
   const attorneyAllowed = countersigned(documentType)
+  const pageWidth = PAGE_WIDTH * zoom
+
+  const initialLayout = useMemo(() => JSON.stringify(template.signatureFields ?? []), [template.signatureFields])
+  const dirty = JSON.stringify(fields) !== initialLayout
+
+  /** Replace the layout as one undoable step. */
+  const commit = useCallback((next: TemplateSignatureField[]) => {
+    const before = fieldsRef.current
+    setPast((p) => [...p.slice(-(HISTORY_LIMIT - 1)), before])
+    setFuture([])
+    setFields(next)
+  }, [])
+
+  const undo = useCallback(() => {
+    if (!past.length) return
+    setFuture((f) => [fieldsRef.current, ...f])
+    setFields(past[past.length - 1])
+    setPast(past.slice(0, -1))
+  }, [past])
+
+  const redo = useCallback(() => {
+    if (!future.length) return
+    setPast((p) => [...p, fieldsRef.current])
+    setFields(future[0])
+    setFuture(future.slice(1))
+  }, [future])
+
+  const requestClose = () => {
+    if (dirty) setConfirmClose(true)
+    else onClose()
+  }
 
   useEffect(() => {
     if (!attorneyAllowed && signer === 'attorney') setSigner('client')
@@ -164,28 +246,80 @@ export function TemplateFieldEditor({
   }, [template.id])
 
   const selected = fields.find((f) => f.id === selectedId) || null
+  /** Live change while dragging; the drag records one undo step when it ends. */
   const update = useCallback((id: string, patch: Partial<TemplateSignatureField>) => {
     setFields((prev) => prev.map((f) => (f.id === id ? { ...f, ...patch } : f)))
   }, [])
-  const remove = useCallback((id: string) => {
-    setFields((prev) => prev.filter((f) => f.id !== id))
-    setSelectedId((cur) => (cur === id ? null : cur))
-  }, [])
+  const edit = useCallback(
+    (id: string, patch: Partial<TemplateSignatureField>) =>
+      commit(fieldsRef.current.map((f) => (f.id === id ? { ...f, ...patch } : f))),
+    [commit],
+  )
+  const remove = useCallback(
+    (id: string) => {
+      commit(fieldsRef.current.filter((f) => f.id !== id))
+      setSelectedId((cur) => (cur === id ? null : cur))
+    },
+    [commit],
+  )
+
+  const duplicate = useCallback(
+    (field: TemplateSignatureField) => {
+      const copy = {
+        ...field,
+        id: newId(),
+        x: clamp(field.x + 0.02, 0, 1 - field.width),
+        y: clamp(field.y + field.height + 0.01, 0, 1 - field.height),
+      }
+      commit([...fieldsRef.current, copy])
+      setSelectedId(copy.id)
+    },
+    [commit],
+  )
+
+  const copyEverywhere = (field: TemplateSignatureField) => {
+    const copies = copyToEveryPage(fieldsRef.current, field, pages.length, newId)
+    if (copies.length) commit([...fieldsRef.current, ...copies])
+  }
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
+      const mod = e.ctrlKey || e.metaKey
+      const key = e.key.toLowerCase()
+      if (mod && key === 'z') {
+        e.preventDefault()
+        if (e.shiftKey) redo()
+        else undo()
+      } else if (mod && key === 'y') {
+        e.preventDefault()
+        redo()
+      } else if (mod && key === 'd' && selectedId) {
+        e.preventDefault()
+        const field = fieldsRef.current.find((f) => f.id === selectedId)
+        if (field) duplicate(field)
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
         e.preventDefault()
         remove(selectedId)
+      } else if (e.key.startsWith('Arrow') && selectedId) {
+        const field = fieldsRef.current.find((f) => f.id === selectedId)
+        if (!field) return
+        e.preventDefault()
+        const step = e.shiftKey ? 0.01 : 0.002
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0
+        edit(field.id, {
+          x: clamp(field.x + dx, 0, 1 - field.width),
+          y: clamp(field.y + dy, 0, 1 - field.height),
+        })
       } else if (e.key === 'Escape') {
         setSelectedId(null)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [remove, selectedId])
+  }, [duplicate, edit, redo, remove, selectedId, undo])
 
   const placeAt = (pageIndex: number, e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.target !== e.currentTarget) return
@@ -206,7 +340,7 @@ export function TemplateFieldEditor({
       required: tool !== 'checkbox',
       ...(tool === 'text' ? { label: 'Text' } : {}),
     }
-    setFields((prev) => [...prev, field])
+    commit([...fieldsRef.current, field])
     setSelectedId(field.id)
   }
 
@@ -216,13 +350,24 @@ export function TemplateFieldEditor({
     const pageEl = (e.currentTarget as HTMLElement).closest('[data-page]') as HTMLElement | null
     if (!pageEl) return
     setSelectedId(field.id)
-    dragRef.current = { id: field.id, mode, startX: e.clientX, startY: e.clientY, origin: field, pageRect: pageEl.getBoundingClientRect() }
+    dragRef.current = {
+      id: field.id,
+      mode,
+      startX: e.clientX,
+      startY: e.clientY,
+      origin: field,
+      pageRect: pageEl.getBoundingClientRect(),
+      before: fieldsRef.current,
+      moved: false,
+    }
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
   }
 
   const onDragMove = (e: ReactPointerEvent<HTMLElement>) => {
     const drag = dragRef.current
     if (!drag) return
+    if (!drag.moved && Math.abs(e.clientX - drag.startX) + Math.abs(e.clientY - drag.startY) < 2) return
+    drag.moved = true
     const dx = (e.clientX - drag.startX) / drag.pageRect.width
     const dy = (e.clientY - drag.startY) / drag.pageRect.height
     const o = drag.origin
@@ -234,7 +379,11 @@ export function TemplateFieldEditor({
   }
 
   const endDrag = () => {
+    const drag = dragRef.current
     dragRef.current = null
+    if (!drag?.moved) return
+    setPast((p) => [...p.slice(-(HISTORY_LIMIT - 1)), drag.before])
+    setFuture([])
   }
 
   const problems = useMemo(() => layoutProblems(fields, documentType), [fields, documentType])
@@ -269,7 +418,8 @@ export function TemplateFieldEditor({
         <div className="min-w-0">
           <h2 className="truncate text-base font-semibold text-slate-900">Place signature fields · {template.name}</h2>
           <p className="text-xs text-slate-500">
-            Pick a field and signer, then click the page where it goes. Drag to move, use the corner to resize, Delete to remove.
+            Pick a field and signer, then click the page where it goes. Drag to move, use the corner to resize, arrow keys to
+            nudge, Delete to remove, Ctrl+D to duplicate, Ctrl+Z to undo.
           </p>
           {banner ? (
             <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
@@ -277,8 +427,77 @@ export function TemplateFieldEditor({
             </p>
           ) : null}
         </div>
+        {confirmClose ? (
+          <div className="flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-amber-200">
+            <span>Discard your field changes?</span>
+            <button
+              type="button"
+              onClick={() => setConfirmClose(false)}
+              className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Keep editing
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-md bg-rose-600 px-2.5 py-1 text-sm font-semibold text-white hover:bg-rose-500"
+            >
+              Discard
+            </button>
+          </div>
+        ) : (
         <div className="flex items-center gap-2">
-          <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+          <div className="mr-2 flex items-center gap-1 rounded-lg border border-slate-200 p-0.5">
+            <button
+              type="button"
+              onClick={undo}
+              disabled={!past.length}
+              title="Undo (Ctrl+Z)"
+              aria-label="Undo"
+              className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+            >
+              <Undo2 className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={redo}
+              disabled={!future.length}
+              title="Redo (Ctrl+Shift+Z)"
+              aria-label="Redo"
+              className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+            >
+              <Redo2 className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="mr-2 flex items-center gap-1 rounded-lg border border-slate-200 p-0.5">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => ZOOM_STEPS[Math.max(0, ZOOM_STEPS.indexOf(z) - 1)])}
+              disabled={zoom === ZOOM_STEPS[0]}
+              aria-label="Zoom out"
+              className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+            >
+              <ZoomOut className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom(1)}
+              title="Reset zoom"
+              className="w-12 rounded-md py-1 text-xs font-medium text-slate-600 hover:bg-slate-100"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => ZOOM_STEPS[Math.min(ZOOM_STEPS.length - 1, ZOOM_STEPS.indexOf(z) + 1)])}
+              disabled={zoom === ZOOM_STEPS[ZOOM_STEPS.length - 1]}
+              aria-label="Zoom in"
+              className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+            >
+              <ZoomIn className="h-4 w-4" />
+            </button>
+          </div>
+          <button type="button" onClick={requestClose} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
             Cancel
           </button>
           <button
@@ -291,6 +510,7 @@ export function TemplateFieldEditor({
             Save fields
           </button>
         </div>
+        )}
       </div>
 
       <div className="flex min-h-0 flex-1">
@@ -345,7 +565,7 @@ export function TemplateFieldEditor({
                 <select
                   className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1 text-sm"
                   value={selected.type}
-                  onChange={(e) => update(selected.id, { type: e.target.value as TemplateFieldType })}
+                  onChange={(e) => edit(selected.id, { type: e.target.value as TemplateFieldType })}
                 >
                   {FIELD_TYPES.map((t) => (
                     <option key={t.type} value={t.type}>
@@ -359,7 +579,7 @@ export function TemplateFieldEditor({
                 <select
                   className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1 text-sm"
                   value={selected.signer}
-                  onChange={(e) => update(selected.id, { signer: e.target.value as TemplateFieldSigner })}
+                  onChange={(e) => edit(selected.id, { signer: e.target.value as TemplateFieldSigner })}
                 >
                   <option value="client">Client</option>
                   <option value="attorney" disabled={!attorneyAllowed}>
@@ -374,7 +594,7 @@ export function TemplateFieldEditor({
                     className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1 text-sm"
                     value={selected.label || ''}
                     maxLength={80}
-                    onChange={(e) => update(selected.id, { label: e.target.value })}
+                    onChange={(e) => edit(selected.id, { label: e.target.value })}
                     placeholder="e.g. Date of birth"
                   />
                 </label>
@@ -384,10 +604,29 @@ export function TemplateFieldEditor({
                   type="checkbox"
                   checked={selected.required}
                   disabled={selected.type === 'signature' || selected.type === 'date_signed'}
-                  onChange={(e) => update(selected.id, { required: e.target.checked })}
+                  onChange={(e) => edit(selected.id, { required: e.target.checked })}
                 />
                 Required
               </label>
+              <div className="mb-3 flex flex-col items-start gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => duplicate(selected)}
+                  className="inline-flex items-center gap-1 text-sm font-medium text-slate-700 hover:text-slate-900"
+                >
+                  <Copy className="h-4 w-4" /> Duplicate
+                </button>
+                {pages.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => copyEverywhere(selected)}
+                    className="inline-flex items-center gap-1 text-sm font-medium text-slate-700 hover:text-slate-900"
+                    title="Same position on every page, e.g. initials in the footer"
+                  >
+                    <CopyPlus className="h-4 w-4" /> Copy to every page
+                  </button>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => remove(selected.id)}
@@ -460,14 +699,14 @@ export function TemplateFieldEditor({
           {loadError && (
             <div className="mx-auto max-w-lg rounded-lg bg-white p-4 text-sm text-rose-700 ring-1 ring-rose-200">{loadError}</div>
           )}
-          <div className="mx-auto space-y-6" style={{ width: PAGE_WIDTH }}>
+          <div className="mx-auto space-y-6" style={{ width: pageWidth }}>
             {pages.map((page, pageIndex) => (
               <div key={pageIndex}>
                 <p className="mb-1 text-xs font-medium text-slate-500">Page {pageIndex + 1}</p>
                 <div
                   data-page={pageIndex}
                   className="relative cursor-crosshair bg-white shadow-md"
-                  style={{ width: PAGE_WIDTH, height: PAGE_WIDTH * page.aspect }}
+                  style={{ width: pageWidth, height: pageWidth * page.aspect }}
                   onPointerDown={(e) => placeAt(pageIndex, e)}
                   onClick={(e) => e.stopPropagation()}
                 >

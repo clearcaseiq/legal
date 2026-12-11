@@ -25,6 +25,14 @@ import { respondESignError } from '../lib/esign/http'
 import { resolveTemplateTokens, fillTemplateTokens, renderTemplateBodyPdf } from '../lib/esign/firm-template-doc'
 import { unchangedPdfFields } from '../lib/esign/send-firm-template'
 import { parseLetterUse } from '../lib/letter-templates'
+import { templateTokenCatalog, unknownTemplateTokens } from '../lib/template-token-catalog'
+import {
+  recordTemplateVersion,
+  restoreData,
+  serializeTemplateVersion,
+  templateState,
+  type VersionActor,
+} from '../lib/firm-template-versions'
 import { parseStoredFields, requiresCountersign, validatePlacedFields } from '../lib/esign/signature-fields'
 import { pdfPageSizes } from '../lib/esign/custom-document'
 import {
@@ -3444,7 +3452,9 @@ function parseTemplateBody(body: any) {
     documentType:
       body?.documentType === undefined
         ? undefined
-        : body.documentType === 'retainer' || body.documentType === 'hipaa_authorization'
+        : body.documentType === 'retainer' ||
+            body.documentType === 'hipaa_authorization' ||
+            body.documentType === 'police_report_authorization'
           ? (body.documentType as string)
           : null,
     letterUse: body?.letterUse === undefined ? undefined : parseLetterUse(body.letterUse),
@@ -3531,6 +3541,40 @@ function canManageTemplates(context: Awaited<ReturnType<typeof getFirmContext>>)
   return requireFirmPermission(context, 'manage_documents') || requireFirmPermission(context, 'manage_users')
 }
 
+function templateActor(context: Awaited<ReturnType<typeof getFirmContext>>): VersionActor {
+  const user = context?.user
+  const name = `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || user?.email || null
+  return { id: user?.id || null, name }
+}
+
+/**
+ * A body token the renderers can't resolve is sent as a blank line, so saving
+ * one needs an explicit `allowUnknownTokens`. Returns the response to send, or
+ * null when the body is fine.
+ */
+function rejectUnknownTokens(
+  res: Response,
+  reqBody: any,
+  scope: { body: string | null | undefined; documentType: string | null | undefined; letterUse: string | null | undefined },
+) {
+  if (reqBody?.allowUnknownTokens === true) return null
+  const unknown = unknownTemplateTokens(scope.body, scope)
+  if (!unknown.length) return null
+  return res.status(422).json({
+    error: `Unknown merge field${unknown.length === 1 ? '' : 's'}: ${unknown.map((t) => `{{${t}}}`).join(', ')}. These would be sent as blanks.`,
+    unknownTokens: unknown,
+  })
+}
+
+/** The case must be this firm's before its client details are used. */
+async function leadInFirm(leadId: string, lawFirmId: string): Promise<boolean> {
+  const lead = await prisma.leadSubmission.findUnique({
+    where: { id: leadId },
+    select: { assignedAttorney: { select: { lawFirmId: true } } },
+  })
+  return Boolean(lead?.assignedAttorney && lead.assignedAttorney.lawFirmId === lawFirmId)
+}
+
 // GET /v1/firm-dashboard/templates — the firm's template library + metadata
 // the create/send UI needs (categories, e-sign providers, signable clients).
 // ?lite=1 skips recipients + providers (case "New template" only needs canManage).
@@ -3604,6 +3648,12 @@ router.get('/templates', authMiddleware as any, async (req: any, res: Response) 
   }
 })
 
+// GET /v1/firm-dashboard/templates/token-catalog — the merge tokens a template
+// body can use for each document type and letter, with preview samples.
+router.get('/templates/token-catalog', authMiddleware as any, (_req: any, res: Response) => {
+  res.json({ scopes: templateTokenCatalog() })
+})
+
 // POST /v1/firm-dashboard/templates — create a template.
 router.post('/templates', authMiddleware as any, async (req: any, res: Response) => {
   try {
@@ -3614,11 +3664,13 @@ router.post('/templates', authMiddleware as any, async (req: any, res: Response)
     }
     const data = parseTemplateBody(req.body)
     if (!data.name) return res.status(400).json({ error: 'A template name is required' })
+    if (rejectUnknownTokens(res, req.body, data)) return
 
     const created = await (prisma as any).firmTemplate.create({
       data: { ...data, lawFirmId: context.lawFirmId, createdById: context.user?.id || null },
     })
     if (created.letterDefault) await clearOtherLetterDefaults(context.lawFirmId, created.id, created.letterUse)
+    await recordTemplateVersion({ templateId: created.id, before: null, after: templateState(created), actor: templateActor(context) })
     res.status(201).json(serializeTemplate(created))
   } catch (error) {
     logger.error('Failed to create firm template', { error })
@@ -3678,11 +3730,19 @@ router.patch('/templates/:id', authMiddleware as any, async (req: any, res: Resp
     }
     const existing = await (prisma as any).firmTemplate.findFirst({
       where: { id: req.params.id, lawFirmId: context.lawFirmId },
-      select: { id: true },
     })
     if (!existing) return res.status(404).json({ error: 'Template not found' })
 
     const data = parseTemplateBody(req.body)
+    if (
+      rejectUnknownTokens(res, req.body, {
+        body: data.body,
+        documentType: data.documentType === undefined ? existing.documentType : data.documentType,
+        letterUse: data.letterUse === undefined ? existing.letterUse : data.letterUse,
+      })
+    ) {
+      return
+    }
     const updated = await (prisma as any).firmTemplate.update({
       where: { id: existing.id },
       data: {
@@ -3697,6 +3757,12 @@ router.patch('/templates/:id', authMiddleware as any, async (req: any, res: Resp
       },
     })
     if (updated.letterDefault) await clearOtherLetterDefaults(context.lawFirmId, updated.id, updated.letterUse)
+    await recordTemplateVersion({
+      templateId: updated.id,
+      before: templateState(existing),
+      after: templateState(updated),
+      actor: templateActor(context),
+    })
     res.json(serializeTemplate(updated))
   } catch (error) {
     logger.error('Failed to update firm template', { error })
@@ -3811,7 +3877,6 @@ router.post(
 
       const existing = await (prisma as any).firmTemplate.findFirst({
         where: { id: req.params.id, lawFirmId: context.lawFirmId },
-        select: { id: true, filePath: true },
       })
       if (!existing) return res.status(404).json({ error: 'Template not found' })
       if (existing.filePath) {
@@ -3829,6 +3894,12 @@ router.post(
           fileSize: file.size,
           signatureFields: null,
         },
+      })
+      await recordTemplateVersion({
+        templateId: updated.id,
+        before: templateState(existing),
+        after: templateState(updated),
+        actor: templateActor(context),
       })
       res.json(serializeTemplate(updated))
     } catch (error) {
@@ -3849,7 +3920,6 @@ router.delete('/templates/:id/file', authMiddleware as any, async (req: any, res
     }
     const existing = await (prisma as any).firmTemplate.findFirst({
       where: { id: req.params.id, lawFirmId: context.lawFirmId },
-      select: { id: true, filePath: true },
     })
     if (!existing) return res.status(404).json({ error: 'Template not found' })
     if (existing.filePath) {
@@ -3858,6 +3928,12 @@ router.delete('/templates/:id/file', authMiddleware as any, async (req: any, res
     const updated = await (prisma as any).firmTemplate.update({
       where: { id: existing.id },
       data: { fileName: null, filePath: null, fileMime: null, fileSize: null, signatureFields: null },
+    })
+    await recordTemplateVersion({
+      templateId: updated.id,
+      before: templateState(existing),
+      after: templateState(updated),
+      actor: templateActor(context),
     })
     res.json(serializeTemplate(updated))
   } catch (error) {
@@ -3877,7 +3953,6 @@ router.put('/templates/:id/signature-fields', authMiddleware as any, async (req:
     }
     const template = await (prisma as any).firmTemplate.findFirst({
       where: { id: req.params.id, lawFirmId: context.lawFirmId },
-      select: { id: true, filePath: true, fileMime: true, documentType: true, name: true },
     })
     if (!template) return res.status(404).json({ error: 'Template not found' })
     if (!template.filePath || template.fileMime !== 'application/pdf' || !fs.existsSync(template.filePath)) {
@@ -3892,6 +3967,12 @@ router.put('/templates/:id/signature-fields', authMiddleware as any, async (req:
     const updated = await (prisma as any).firmTemplate.update({
       where: { id: template.id },
       data: { signatureFields: result.fields.length ? JSON.stringify(result.fields) : null },
+    })
+    await recordTemplateVersion({
+      templateId: updated.id,
+      before: templateState(template),
+      after: templateState(updated),
+      actor: templateActor(context),
     })
     res.json(serializeTemplate(updated))
   } catch (error) {
@@ -3935,11 +4016,71 @@ router.get('/templates/:id/preview', authMiddleware as any, async (req: any, res
     const leadId = String(req.query?.leadId || '').trim()
     const body = typeof template.body === 'string' ? template.body : ''
     if (!leadId) return res.json({ body })
+    if (!(await leadInFirm(leadId, context.lawFirmId))) return res.status(404).json({ error: 'Case not found' })
 
     const tokens = await resolveTemplateTokens(leadId)
     res.json({ body: fillTemplateTokens(body, tokens) })
   } catch (error) {
     logger.error('Failed to preview template', { error })
+    res.status(500).json({ error: 'Internal server error' })
+  }
+})
+
+// GET /v1/firm-dashboard/templates/:id/versions — the template's change history, newest first.
+router.get('/templates/:id/versions', authMiddleware as any, async (req: any, res: Response) => {
+  try {
+    const context = await getFirmContext(req)
+    if (!context) return res.status(404).json({ error: 'No law firm associated with this user' })
+    const template = await (prisma as any).firmTemplate.findFirst({
+      where: { id: req.params.id, lawFirmId: context.lawFirmId },
+      select: { id: true },
+    })
+    if (!template) return res.status(404).json({ error: 'Template not found' })
+    const versions = await (prisma as any).firmTemplateVersion.findMany({
+      where: { templateId: template.id },
+      orderBy: { version: 'desc' },
+      take: 100,
+    })
+    res.json({ versions: versions.map(serializeTemplateVersion) })
+  } catch (error) {
+    logger.error('Failed to list template versions', { error })
+    res.status(500).json({ error: 'Internal server error' })
+  }
+})
+
+// POST /v1/firm-dashboard/templates/:id/versions/:versionId/restore — put an
+// earlier version's wording and settings back, recorded as a new version.
+router.post('/templates/:id/versions/:versionId/restore', authMiddleware as any, async (req: any, res: Response) => {
+  try {
+    const context = await getFirmContext(req)
+    if (!context) return res.status(404).json({ error: 'No law firm associated with this user' })
+    if (!canManageTemplates(context)) {
+      return res.status(403).json({ error: 'You do not have permission to manage templates' })
+    }
+    const existing = await (prisma as any).firmTemplate.findFirst({
+      where: { id: req.params.id, lawFirmId: context.lawFirmId },
+    })
+    if (!existing) return res.status(404).json({ error: 'Template not found' })
+    const version = await (prisma as any).firmTemplateVersion.findFirst({
+      where: { id: req.params.versionId, templateId: existing.id },
+    })
+    if (!version) return res.status(404).json({ error: 'Version not found' })
+
+    const updated = await (prisma as any).firmTemplate.update({
+      where: { id: existing.id },
+      data: restoreData(version, existing),
+    })
+    if (updated.letterDefault) await clearOtherLetterDefaults(context.lawFirmId, updated.id, updated.letterUse)
+    await recordTemplateVersion({
+      templateId: updated.id,
+      before: templateState(existing),
+      after: templateState(updated),
+      actor: templateActor(context),
+      summary: `Restored version ${version.version}`,
+    })
+    res.json(serializeTemplate(updated))
+  } catch (error) {
+    logger.error('Failed to restore template version', { error })
     res.status(500).json({ error: 'Internal server error' })
   }
 })

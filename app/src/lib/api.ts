@@ -8471,6 +8471,29 @@ export interface FirmTemplatesResponse {
   templates: FirmTemplate[]
 }
 
+export interface TemplateTokenDef {
+  key: string
+  label: string
+  group: string
+  sample: string
+}
+
+/** Merge tokens by scope key `${documentType}|${letterUse}`, empty string for none. */
+export type TemplateTokenCatalog = Record<string, { tokens: TemplateTokenDef[]; aliases: string[] }>
+
+let tokenCatalogRequest: Promise<TemplateTokenCatalog> | null = null
+
+export function getTemplateTokenCatalog(): Promise<TemplateTokenCatalog> {
+  tokenCatalogRequest ??= api
+    .get('/v1/firm-dashboard/templates/token-catalog')
+    .then(({ data }) => data.scopes as TemplateTokenCatalog)
+    .catch((error) => {
+      tokenCatalogRequest = null
+      throw error
+    })
+  return tokenCatalogRequest
+}
+
 export interface FirmTemplateInput {
   name: string
   category: string
@@ -8480,6 +8503,34 @@ export interface FirmTemplateInput {
   documentType?: string | null
   letterUse?: LetterUse | null
   letterDefault?: boolean
+  /** Save even though the body has merge tokens that would be sent as blanks. */
+  allowUnknownTokens?: boolean
+}
+
+export interface FirmTemplateVersion {
+  id: string
+  version: number
+  summary: string
+  createdByName: string | null
+  createdAt: string
+  name: string
+  category: string
+  description: string | null
+  body: string | null
+  documentType: string | null
+  letterUse: LetterUse | null
+  fileName: string | null
+  signatureFieldCount: number
+}
+
+export async function getFirmTemplateVersions(id: string): Promise<FirmTemplateVersion[]> {
+  const { data } = await api.get(`/v1/firm-dashboard/templates/${id}/versions`)
+  return data.versions
+}
+
+export async function restoreFirmTemplateVersion(id: string, versionId: string): Promise<FirmTemplate> {
+  const { data } = await api.post(`/v1/firm-dashboard/templates/${id}/versions/${versionId}/restore`)
+  return data
 }
 
 export async function getFirmTemplates(opts?: { lite?: boolean }): Promise<FirmTemplatesResponse> {

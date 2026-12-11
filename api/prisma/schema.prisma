@@ -2797,8 +2797,45 @@ model FirmTemplate {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
+  versions FirmTemplateVersion[]
+
   @@index([lawFirmId])
   @@map("firm_templates")
+}
+
+/// One saved state of a firm template, written on every change so a firm can
+/// see who changed a retainer's wording and when, and put an earlier wording
+/// back. Version 1 of a template that predates history is its state before the
+/// first recorded change.
+model FirmTemplateVersion {
+  id         String       @id @default(cuid())
+  templateId String
+  template   FirmTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  version    Int
+
+  name            String
+  category        String
+  description     String? @db.Text
+  body            String? @db.Text
+  documentType    String?
+  letterUse       String?
+  letterDefault   Boolean @default(false)
+  isActive        Boolean @default(true)
+  // Placed fields belong to one file; restore brings them back only while
+  // that same file is still attached.
+  signatureFields String? @db.Text
+  fileName        String?
+  filePath        String?
+
+  /// What changed, in words, e.g. "Edited the body; renamed".
+  summary       String
+  createdById   String?
+  createdByName String?
+  createdAt     DateTime @default(now())
+
+  @@unique([templateId, version])
+  @@index([templateId, createdAt])
+  @@map("firm_template_versions")
 }
 
 // A customizable case-lifecycle workflow (pipeline of stages, each with a
