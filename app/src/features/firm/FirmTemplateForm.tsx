@@ -7,6 +7,7 @@ import { AlertTriangle, History, MousePointerSquareDashed, Upload, X } from 'luc
 import { TemplateFieldEditor } from './TemplateFieldEditor'
 import { TemplateBodyEditor } from './TemplateBodyEditor'
 import { TemplateHistoryDialog } from './TemplateHistoryDialog'
+import { WordTemplatePanel, isWordFile } from './WordTemplatePanel'
 import { tokenScope, unknownTokens } from './templateBody'
 import ConfirmDialog from '../../components/ConfirmDialog'
 import {
@@ -352,7 +353,13 @@ export function FirmTemplateForm({
           />
         </div>
         <div className="md:col-span-2">
-          <TemplateBodyEditor value={draft.body} onChange={(next) => set('body', next)} scope={scope} />
+          <TemplateBodyEditor
+            value={draft.body}
+            onChange={(next) => set('body', next)}
+            scope={scope}
+            documentType={draft.documentType || null}
+            letterUse={draft.letterUse || null}
+          />
           {letterNote && <p className="mt-1 text-xs text-slate-400">{letterNote}</p>}
           {unknown.length > 0 && (
             <label className="mt-2 flex items-center gap-2 text-xs text-slate-600">
@@ -397,6 +404,15 @@ export function FirmTemplateForm({
               ? 'PDF or Word (.docx). Fillable PDF fields named like client_name or fee_percentage, and {{tokens}} in Word files, are filled from the case. A PDF without fillable fields gets a "Key terms" page in front, and your pages are kept unchanged.'
               : 'Only PDF files can be sent for e-signature.'}
           </span>
+          {current && latest?.hasFile && isWordFile(latest.fileName, latest.fileMime) && (
+            <WordTemplatePanel
+              templateId={current.id}
+              fileKey={`${latest.fileName}|${latest.fileSize}|${latest.updatedAt}`}
+              scope={scope}
+              documentType={draft.documentType || null}
+              letterUse={draft.letterUse || null}
+            />
+          )}
           {canPlaceFields && (
             <div className="mt-1 flex w-full flex-wrap items-center gap-2 border-t border-slate-100 pt-2">
               <button type="button" className={btnGhost} onClick={() => openPlaceFields(null)}>

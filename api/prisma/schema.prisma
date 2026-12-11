@@ -4090,6 +4090,8 @@ model DocumentEnvelope {
   // What was sent, frozen at send time: the firm template it came from, the
   // essential-field values filled in, and the SHA-256 of the exact PDF sent.
   templateId     String?
+  // FirmTemplateVersion.version of that template at send time.
+  templateVersion Int?
   fieldValues    String? @db.Text
   sourceFilePath String?
   sourceSha256   String?
@@ -4121,6 +4123,7 @@ model DocumentEnvelope {
   @@index([status])
   @@index([provider, externalEnvelopeId])
   @@index([packetRequestId])
+  @@index([templateId, templateVersion])
   @@map("document_envelopes")
 }
 

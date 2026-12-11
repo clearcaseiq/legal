@@ -45,7 +45,7 @@ export interface LetterRecipient {
   policyNumber?: string | null
 }
 
-async function letterTokens(ctx: LetterContext, r: LetterRecipient): Promise<TemplateTokens> {
+export async function letterTokens(ctx: LetterContext, r: LetterRecipient): Promise<TemplateTokens> {
   const base = await resolveTemplateTokens(ctx.leadId)
   return {
     ...base,

@@ -339,7 +339,11 @@ function docTypeBadgeLabel(documentType: string | null | undefined) {
 
 function envelopeSubtitle(env: DocumentEnvelope): ReactNode {
   const typeLabel = docTypeBadgeLabel(env.documentType)
-  const parts = [typeLabel || 'Signature', providerLabel(env.provider)].filter(Boolean)
+  const parts = [
+    typeLabel || 'Signature',
+    providerLabel(env.provider),
+    env.templateVersion ? `template v${env.templateVersion}` : '',
+  ].filter(Boolean)
   if (env.status === 'signed') {
     const retainer = env.retainerAgreement
     const engagement =

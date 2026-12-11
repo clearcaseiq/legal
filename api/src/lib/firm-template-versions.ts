@@ -111,10 +111,37 @@ export async function recordTemplateVersion(params: {
   })
 }
 
-export function serializeTemplateVersion(v: any) {
+/**
+ * The version number a document sent from this template now carries, or null
+ * when `templateId` is not a firm template (e.g. a ClearCaseIQ Sign template).
+ * A template with no history yet gets its current state recorded first, so
+ * every sent document points at wording that can be looked up.
+ */
+export async function currentTemplateVersion(templateId: string): Promise<number | null> {
+  const last = await db.firmTemplateVersion.findFirst({
+    where: { templateId },
+    orderBy: { version: 'desc' },
+    select: { version: true },
+  })
+  if (last) return last.version
+  const template = await db.firmTemplate.findUnique({ where: { id: templateId } })
+  if (!template) return null
+  try {
+    await db.firmTemplateVersion.create({
+      data: { templateId, version: 1, ...templateState(template), summary: 'Wording when first sent' },
+    })
+  } catch (err: any) {
+    // A concurrent send recorded version 1 first.
+    if (err?.code !== 'P2002') throw err
+  }
+  return 1
+}
+
+export function serializeTemplateVersion(v: any, sentCount = 0) {
   return {
     id: v.id,
     version: v.version,
+    sentCount,
     summary: v.summary,
     createdByName: v.createdByName || null,
     createdAt: v.createdAt,

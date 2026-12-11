@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { lineDiff, previewBlocks, replaceToken, suggestToken, tokenScope, unknownTokens } from './templateBody'
+import { lineDiff, previewBlocks, replaceToken, suggestToken, tokenScope, unknownTokens, usedTokens } from './templateBody'
 import { copyToEveryPage } from './TemplateFieldEditor'
 import type { TemplateSignatureField, TemplateTokenCatalog } from '../../lib/api'
 
@@ -53,6 +53,24 @@ describe('template body', () => {
         { kind: 'blank' },
       ],
     })
+  })
+
+  it('previews with a case: its values, the supported fields it lacks, and blanks for unknown ones', () => {
+    const blocks = previewBlocks('{{client_name}} / {{firm_name}} / {{nope}}', scope, { client_name: 'Dana Smith' })
+    expect(blocks[0]).toEqual({
+      kind: 'para',
+      parts: [
+        { kind: 'token', text: 'Dana Smith' },
+        { kind: 'text', text: ' / ' },
+        { kind: 'missing', text: 'Firm name' },
+        { kind: 'text', text: ' / ' },
+        { kind: 'blank' },
+      ],
+    })
+  })
+
+  it('lists the tokens used, once each', () => {
+    expect(usedTokens('{{Client Name}} {{client_name}} {{fee_percentage}}')).toEqual(['client_name', 'fee_percentage'])
   })
 
   it('diffs by line', () => {

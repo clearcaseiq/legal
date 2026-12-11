@@ -8494,6 +8494,33 @@ export function getTemplateTokenCatalog(): Promise<TemplateTokenCatalog> {
   return tokenCatalogRequest
 }
 
+export interface TemplatePreviewCase {
+  leadId: string
+  name: string
+  claimType: string | null
+}
+
+export async function getTemplatePreviewCases(): Promise<TemplatePreviewCase[]> {
+  const { data } = await api.get('/v1/firm-dashboard/templates/preview-cases')
+  return data.cases
+}
+
+/** What each merge field would be filled with on a case, keyed by normalized field name. */
+export async function getTemplateCaseValues(params: {
+  leadId: string
+  documentType?: string | null
+  letterUse?: string | null
+}): Promise<Record<string, string>> {
+  const { data } = await api.get('/v1/firm-dashboard/templates/case-values', {
+    params: {
+      leadId: params.leadId,
+      documentType: params.documentType || undefined,
+      letterUse: params.letterUse || undefined,
+    },
+  })
+  return data.values
+}
+
 export interface FirmTemplateInput {
   name: string
   category: string
@@ -8510,6 +8537,8 @@ export interface FirmTemplateInput {
 export interface FirmTemplateVersion {
   id: string
   version: number
+  /** Signature requests sent while this was the current version. */
+  sentCount: number
   summary: string
   createdByName: string | null
   createdAt: string
@@ -8613,6 +8642,12 @@ export async function sendFirmTemplateForSignature(
 ) {
   const { data } = await api.post(`/v1/firm-dashboard/templates/${id}/send`, payload)
   return data
+}
+
+/** An attached Word file's text as it is read when sent, merge fields unfilled. */
+export async function getFirmTemplateWordText(id: string): Promise<string> {
+  const { data } = await api.get(`/v1/firm-dashboard/templates/${id}/word-text`)
+  return data.text
 }
 
 /** Template body with merge tokens filled from a case (for a pre-send preview). */

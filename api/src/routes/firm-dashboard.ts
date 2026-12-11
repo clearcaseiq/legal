@@ -26,6 +26,7 @@ import { resolveTemplateTokens, fillTemplateTokens, renderTemplateBodyPdf } from
 import { unchangedPdfFields } from '../lib/esign/send-firm-template'
 import { parseLetterUse } from '../lib/letter-templates'
 import { templateTokenCatalog, unknownTemplateTokens } from '../lib/template-token-catalog'
+import { caseTemplateValues, previewCasesForFirm } from '../lib/template-case-values'
 import {
   recordTemplateVersion,
   restoreData,
@@ -34,7 +35,7 @@ import {
   type VersionActor,
 } from '../lib/firm-template-versions'
 import { parseStoredFields, requiresCountersign, validatePlacedFields } from '../lib/esign/signature-fields'
-import { pdfPageSizes } from '../lib/esign/custom-document'
+import { CustomDocumentError, isDocx, pdfPageSizes, wordTemplateText } from '../lib/esign/custom-document'
 import {
   DEFAULT_SECTION_TITLES,
   DEFAULT_STYLE_CONFIG,
@@ -3654,6 +3655,55 @@ router.get('/templates/token-catalog', authMiddleware as any, (_req: any, res: R
   res.json({ scopes: templateTokenCatalog() })
 })
 
+// GET /v1/firm-dashboard/templates/preview-cases — cases the editor can preview
+// a template against: all of the firm's, or the attorney's own.
+router.get('/templates/preview-cases', authMiddleware as any, async (req: any, res: Response) => {
+  try {
+    const context = await getFirmContext(req)
+    if (!context) return res.status(404).json({ error: 'No law firm associated with this user' })
+    const cases = await previewCasesForFirm({
+      lawFirmId: context.lawFirmId,
+      attorneyId: context.attorney?.id || null,
+      allCases: requireFirmPermission(context, 'view_all_cases'),
+    })
+    res.json({ cases })
+  } catch (error) {
+    logger.error('Failed to list template preview cases', { error })
+    res.status(500).json({ error: 'Internal server error' })
+  }
+})
+
+// GET /v1/firm-dashboard/templates/case-values?leadId=&documentType=&letterUse=
+// — what each merge token would be filled with on that case.
+router.get('/templates/case-values', authMiddleware as any, async (req: any, res: Response) => {
+  try {
+    const context = await getFirmContext(req)
+    if (!context) return res.status(404).json({ error: 'No law firm associated with this user' })
+    const leadId = String(req.query?.leadId || '').trim()
+    if (!leadId) return res.status(400).json({ error: 'leadId is required' })
+    const lead = await prisma.leadSubmission.findUnique({
+      where: { id: leadId },
+      select: { assignedAttorneyId: true, assignedAttorney: { select: { lawFirmId: true } } },
+    })
+    if (!lead?.assignedAttorney || lead.assignedAttorney.lawFirmId !== context.lawFirmId) {
+      return res.status(404).json({ error: 'Case not found' })
+    }
+    if (!requireFirmPermission(context, 'view_all_cases') && lead.assignedAttorneyId !== context.attorney?.id) {
+      return res.status(404).json({ error: 'Case not found' })
+    }
+    const values = await caseTemplateValues({
+      leadId,
+      attorneyId: lead.assignedAttorneyId || context.attorney?.id || '',
+      documentType: String(req.query?.documentType || '') || null,
+      letterUse: String(req.query?.letterUse || '') || null,
+    })
+    res.json({ values })
+  } catch (error) {
+    logger.error('Failed to resolve template case values', { error })
+    res.status(500).json({ error: 'Internal server error' })
+  }
+})
+
 // POST /v1/firm-dashboard/templates — create a template.
 router.post('/templates', authMiddleware as any, async (req: any, res: Response) => {
   try {
@@ -4000,6 +4050,25 @@ router.get('/templates/:id/file', authMiddleware as any, async (req: any, res: R
   }
 })
 
+// GET /v1/firm-dashboard/templates/:id/word-text — an attached Word file's text
+// as it is read when sent, so the editor can preview it and check its merge fields.
+router.get('/templates/:id/word-text', authMiddleware as any, async (req: any, res: Response) => {
+  try {
+    const context = await getFirmContext(req)
+    if (!context) return res.status(404).json({ error: 'No law firm associated with this user' })
+    const t = await (prisma as any).firmTemplate.findFirst({
+      where: { id: req.params.id, lawFirmId: context.lawFirmId },
+      select: { filePath: true, fileName: true, fileMime: true },
+    })
+    if (!t?.filePath || !isDocx(t.fileMime, t.fileName)) return res.status(404).json({ error: 'No Word file attached' })
+    res.json({ text: await wordTemplateText(t.filePath) })
+  } catch (error) {
+    if (error instanceof CustomDocumentError) return res.status(error.status).json({ error: error.message })
+    logger.error('Failed to read Word template', { error })
+    res.status(422).json({ error: 'This Word file could not be read. Re-save it as .docx and upload it again.' })
+  }
+})
+
 // GET /v1/firm-dashboard/templates/:id/preview?leadId= — the template body with
 // merge tokens filled from a specific case, for a pre-send preview.
 router.get('/templates/:id/preview', authMiddleware as any, async (req: any, res: Response) => {
@@ -4036,12 +4105,20 @@ router.get('/templates/:id/versions', authMiddleware as any, async (req: any, re
       select: { id: true },
     })
     if (!template) return res.status(404).json({ error: 'Template not found' })
-    const versions = await (prisma as any).firmTemplateVersion.findMany({
-      where: { templateId: template.id },
-      orderBy: { version: 'desc' },
-      take: 100,
-    })
-    res.json({ versions: versions.map(serializeTemplateVersion) })
+    const [versions, sent] = await Promise.all([
+      (prisma as any).firmTemplateVersion.findMany({
+        where: { templateId: template.id },
+        orderBy: { version: 'desc' },
+        take: 100,
+      }),
+      prisma.documentEnvelope.groupBy({
+        by: ['templateVersion'],
+        where: { templateId: template.id, templateVersion: { not: null } },
+        _count: { _all: true },
+      }),
+    ])
+    const sentByVersion = new Map(sent.map((row: any) => [row.templateVersion as number, row._count._all as number]))
+    res.json({ versions: versions.map((v: any) => serializeTemplateVersion(v, sentByVersion.get(v.version) || 0)) })
   } catch (error) {
     logger.error('Failed to list template versions', { error })
     res.status(500).json({ error: 'Internal server error' })

@@ -184,6 +184,14 @@ function htmlToMarkdown(html: string): string {
     .trim()
 }
 
+/** A Word template's text as the send path reads it, {{tokens}} unfilled. */
+export async function wordTemplateText(filePath: string): Promise<string> {
+  await ensureLocalCopy(filePath).catch(() => false)
+  if (!fs.existsSync(filePath)) throw new CustomDocumentError('The template file is missing. Upload it again.')
+  const { value: html } = await mammoth.convertToHtml({ path: filePath })
+  return htmlToMarkdown(html)
+}
+
 async function renderBodyPdf(
   title: string,
   body: string,

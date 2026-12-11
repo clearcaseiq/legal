@@ -45,6 +45,13 @@ export function unknownTokens(body: string, scope: TokenScope | null): string[] 
   return unknown
 }
 
+/** Every distinct token in the body, normalized, in order of appearance. */
+export function usedTokens(body: string): string[] {
+  const seen = new Set<string>()
+  for (const match of body.matchAll(TOKEN_RE)) seen.add(normalizeTokenName(match[1]))
+  return Array.from(seen)
+}
+
 function editDistance(a: string, b: string): number {
   const row = Array.from({ length: b.length + 1 }, (_, i) => i)
   for (let i = 1; i <= a.length; i++) {
@@ -76,35 +83,64 @@ export function replaceToken(body: string, from: string, to: string): string {
   return body.replace(TOKEN_RE, (whole, raw: string) => (raw === from ? `{{${to}}}` : whole))
 }
 
-export type PreviewPart = { kind: 'text'; text: string } | { kind: 'token'; text: string } | { kind: 'blank' }
+/**
+ * `missing` is a supported field the chosen case has no value for: sent blank
+ * unless it is filled in on the case, or (for letters) from the recipient.
+ */
+export type PreviewPart =
+  | { kind: 'text'; text: string }
+  | { kind: 'token'; text: string }
+  | { kind: 'missing'; text: string }
+  | { kind: 'blank' }
 export type PreviewBlock =
   | { kind: 'h1' | 'h2' | 'h3' | 'bullet' | 'para'; parts: PreviewPart[] }
   | { kind: 'space' }
 
-function fillLine(line: string, samples: Map<string, string>): PreviewPart[] {
+type Fill = (name: string) => PreviewPart
+
+function fillLine(line: string, fill: Fill): PreviewPart[] {
   const parts: PreviewPart[] = []
   let last = 0
   for (const match of line.matchAll(TOKEN_RE)) {
     if (match.index! > last) parts.push({ kind: 'text', text: line.slice(last, match.index) })
-    const sample = samples.get(normalizeTokenName(match[1]))
-    parts.push(sample ? { kind: 'token', text: sample } : { kind: 'blank' })
+    parts.push(fill(normalizeTokenName(match[1])))
     last = match.index! + match[0].length
   }
   if (last < line.length) parts.push({ kind: 'text', text: line.slice(last) })
   return parts
 }
 
-/** The body as the PDF renderer will lay it out, with sample values filled in. */
-export function previewBlocks(body: string, scope: TokenScope | null): PreviewBlock[] {
-  const samples = new Map((scope?.tokens || []).map((t) => [t.key, t.sample]))
+/**
+ * The body as the PDF renderer will lay it out, filled with sample values, or
+ * with one case's values when `caseValues` (normalized token name → value) is given.
+ */
+export function previewBlocks(
+  body: string,
+  scope: TokenScope | null,
+  caseValues: Record<string, string> | null = null,
+): PreviewBlock[] {
+  const tokens = scope?.tokens || []
+  const samples = new Map(tokens.map((t) => [t.key, t.sample]))
+  const labels = new Map(tokens.map((t) => [t.key, t.label]))
+  const fill: Fill = caseValues
+    ? (name) => {
+        const value = caseValues[name]
+        if (value) return { kind: 'token', text: value }
+        if (scope?.accepted.has(name)) return { kind: 'missing', text: labels.get(name) || name }
+        return { kind: 'blank' }
+      }
+    : (name) => {
+        const sample = samples.get(name)
+        return sample ? { kind: 'token', text: sample } : { kind: 'blank' }
+      }
   return body.split('\n').map((raw): PreviewBlock => {
     const line = raw.trimEnd()
     if (line === '') return { kind: 'space' }
-    if (line.startsWith('### ')) return { kind: 'h3', parts: fillLine(line.slice(4), samples) }
-    if (line.startsWith('## ')) return { kind: 'h2', parts: fillLine(line.slice(3), samples) }
-    if (line.startsWith('# ')) return { kind: 'h1', parts: fillLine(line.slice(2), samples) }
-    if (line.startsWith('- ') || line.startsWith('• ')) return { kind: 'bullet', parts: fillLine(line.slice(2), samples) }
-    return { kind: 'para', parts: fillLine(line, samples) }
+    if (line.startsWith('### ')) return { kind: 'h3', parts: fillLine(line.slice(4), fill) }
+    if (line.startsWith('## ')) return { kind: 'h2', parts: fillLine(line.slice(3), fill) }
+    if (line.startsWith('# ')) return { kind: 'h1', parts: fillLine(line.slice(2), fill) }
+    if (line.startsWith('- ') || line.startsWith('• ')) return { kind: 'bullet', parts: fillLine(line.slice(2), fill) }
+    return { kind: 'para', parts: fillLine(line, fill) }
   })
 }
 

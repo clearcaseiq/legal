@@ -30,6 +30,7 @@ import {
   type TemplateFieldType,
   type TemplateSignatureField,
 } from '../../lib/api'
+import { detectLines, snapToLine, type PageLine } from './pdfLines'
 
 const FIELD_TYPES: Array<{ type: TemplateFieldType; label: string; icon: typeof Signature }> = [
   { type: 'signature', label: 'Signature', icon: Signature },
@@ -73,7 +74,8 @@ const PAGE_WIDTH = 760
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2]
 const HISTORY_LIMIT = 100
 
-type PageImage = { url: string; aspect: number }
+/** A page is sized up front and drawn when it nears the viewport; `url` is null until then. */
+type PageImage = { url: string | null; aspect: number; lines: PageLine[] }
 
 type Drag = {
   id: string
@@ -167,6 +169,9 @@ export function TemplateFieldEditor({
   const [saveError, setSaveError] = useState<string | null>(null)
   const [zoom, setZoom] = useState(1)
   const [confirmClose, setConfirmClose] = useState(false)
+  const [snap, setSnap] = useState(true)
+  /** The line a dragged field is snapping to, drawn as a guide. */
+  const [guide, setGuide] = useState<{ page: number; line: PageLine } | null>(null)
   const [past, setPast] = useState<TemplateSignatureField[][]>([])
   const [future, setFuture] = useState<TemplateSignatureField[][]>([])
   const dragRef = useRef<Drag | null>(null)
@@ -209,41 +214,91 @@ export function TemplateFieldEditor({
     if (!attorneyAllowed && signer === 'attorney') setSigner('client')
   }, [attorneyAllowed, signer])
 
-  // Render every page to an image once; field boxes sit over the image.
+  // Size every page up front so the layout and scrolling are right at once, then
+  // draw each page (and find its lines) only as it nears the viewport.
+  const docRef = useRef<any>(null)
+  const requestedRef = useRef<Set<number>>(new Set())
+  const renderQueue = useRef<Promise<void>>(Promise.resolve())
   useEffect(() => {
     let cancelled = false
-    let objectUrl: string | null = null
+    requestedRef.current = new Set()
     ;(async () => {
       try {
         const pdfjs = await import('pdfjs-dist')
         pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs'
-        objectUrl = await getFirmTemplateFileObjectUrl(template.id)
-        const doc = await pdfjs.getDocument({ url: objectUrl }).promise
-        const rendered: PageImage[] = []
-        for (let i = 1; i <= doc.numPages; i++) {
-          const page = await doc.getPage(i)
-          const base = page.getViewport({ scale: 1 })
-          const viewport = page.getViewport({ scale: (PAGE_WIDTH * 2) / base.width })
-          const canvas = document.createElement('canvas')
-          canvas.width = viewport.width
-          canvas.height = viewport.height
-          await page.render({ canvasContext: canvas.getContext('2d')!, viewport }).promise
-          rendered.push({ url: canvas.toDataURL('image/png'), aspect: base.height / base.width })
-          if (cancelled) return
+        const objectUrl = await getFirmTemplateFileObjectUrl(template.id)
+        let data: ArrayBuffer
+        try {
+          data = await (await fetch(objectUrl)).arrayBuffer()
+        } finally {
+          URL.revokeObjectURL(objectUrl)
         }
-        if (!cancelled) setPages(rendered)
-        await doc.destroy()
+        const doc = await pdfjs.getDocument({ data }).promise
+        if (cancelled) {
+          void doc.destroy()
+          return
+        }
+        docRef.current = doc
+        const sized: PageImage[] = []
+        for (let i = 1; i <= doc.numPages; i++) {
+          const base = (await doc.getPage(i)).getViewport({ scale: 1 })
+          sized.push({ url: null, aspect: base.height / base.width, lines: [] })
+        }
+        if (!cancelled) setPages(sized)
       } catch {
         if (!cancelled) setLoadError('This PDF could not be opened. Re-save it as a standard PDF and upload it again.')
       } finally {
-        if (objectUrl) URL.revokeObjectURL(objectUrl)
         if (!cancelled) setLoading(false)
       }
     })()
     return () => {
       cancelled = true
+      const doc = docRef.current
+      docRef.current = null
+      if (doc) void doc.destroy()
     }
   }, [template.id])
+
+  const renderPage = useCallback((index: number) => {
+    if (requestedRef.current.has(index)) return
+    requestedRef.current.add(index)
+    // One page at a time, so a fast scroll doesn't start dozens of renders at once.
+    renderQueue.current = renderQueue.current.then(async () => {
+      const doc = docRef.current
+      if (!doc) return
+      try {
+        const page = await doc.getPage(index + 1)
+        const base = page.getViewport({ scale: 1 })
+        const viewport = page.getViewport({ scale: (PAGE_WIDTH * 2) / base.width })
+        const canvas = document.createElement('canvas')
+        canvas.width = viewport.width
+        canvas.height = viewport.height
+        const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+        await page.render({ canvasContext: ctx, viewport }).promise
+        const lines = detectLines(ctx.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height)
+        const url = canvas.toDataURL('image/png')
+        if (docRef.current !== doc) return
+        setPages((prev) => prev.map((p, i) => (i === index ? { ...p, url, lines } : p)))
+      } catch {
+        requestedRef.current.delete(index)
+      }
+    })
+  }, [])
+
+  const mainRef = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (!pages.length || !mainRef.current) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) renderPage(Number((entry.target as HTMLElement).dataset.page))
+        }
+      },
+      { root: mainRef.current, rootMargin: '1200px 0px' },
+    )
+    mainRef.current.querySelectorAll('[data-page]').forEach((el) => observer.observe(el))
+    return () => observer.disconnect()
+  }, [pages.length, renderPage])
 
   const selected = fields.find((f) => f.id === selectedId) || null
   /** Live change while dragging; the drag records one undo step when it ends. */
@@ -340,6 +395,11 @@ export function TemplateFieldEditor({
       required: tool !== 'checkbox',
       ...(tool === 'text' ? { label: 'Text' } : {}),
     }
+    const snapped = snap && !e.altKey ? snapToLine(field, pages[pageIndex]?.lines || []) : null
+    if (snapped) {
+      field.x = snapped.x
+      field.y = snapped.y
+    }
     commit([...fieldsRef.current, field])
     setSelectedId(field.id)
   }
@@ -372,7 +432,11 @@ export function TemplateFieldEditor({
     const dy = (e.clientY - drag.startY) / drag.pageRect.height
     const o = drag.origin
     if (drag.mode === 'move') {
-      update(drag.id, { x: clamp(o.x + dx, 0, 1 - o.width), y: clamp(o.y + dy, 0, 1 - o.height) })
+      const x = clamp(o.x + dx, 0, 1 - o.width)
+      const y = clamp(o.y + dy, 0, 1 - o.height)
+      const snapped = snap && !e.altKey ? snapToLine({ ...o, x, y }, pages[o.page]?.lines || []) : null
+      setGuide(snapped ? { page: o.page, line: snapped.line } : null)
+      update(drag.id, snapped ? { x: snapped.x, y: snapped.y } : { x, y })
     } else {
       update(drag.id, { width: clamp(o.width + dx, 0.015, 1 - o.x), height: clamp(o.height + dy, 0.012, 1 - o.y) })
     }
@@ -381,6 +445,7 @@ export function TemplateFieldEditor({
   const endDrag = () => {
     const drag = dragRef.current
     dragRef.current = null
+    setGuide(null)
     if (!drag?.moved) return
     setPast((p) => [...p.slice(-(HISTORY_LIMIT - 1)), drag.before])
     setFuture([])
@@ -418,8 +483,9 @@ export function TemplateFieldEditor({
         <div className="min-w-0">
           <h2 className="truncate text-base font-semibold text-slate-900">Place signature fields · {template.name}</h2>
           <p className="text-xs text-slate-500">
-            Pick a field and signer, then click the page where it goes. Drag to move, use the corner to resize, arrow keys to
-            nudge, Delete to remove, Ctrl+D to duplicate, Ctrl+Z to undo.
+            Pick a field and signer, then click the page where it goes. Fields snap onto nearby lines (hold Alt to place
+            freely). Drag to move, use the corner to resize, arrow keys to nudge, Delete to remove, Ctrl+D to duplicate,
+            Ctrl+Z to undo.
           </p>
           {banner ? (
             <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
@@ -553,6 +619,10 @@ export function TemplateFieldEditor({
                 </button>
               ))}
             </div>
+            <label className="mt-3 flex items-center gap-2 text-sm text-slate-700">
+              <input type="checkbox" checked={snap} onChange={(e) => setSnap(e.target.checked)} />
+              Snap to lines on the page
+            </label>
           </section>
 
           {selected && (
@@ -690,7 +760,7 @@ export function TemplateFieldEditor({
           )}
         </aside>
 
-        <main className="min-w-0 flex-1 overflow-auto bg-slate-200 p-6" onClick={() => setSelectedId(null)}>
+        <main ref={mainRef} className="min-w-0 flex-1 overflow-auto bg-slate-200 p-6" onClick={() => setSelectedId(null)}>
           {loading && (
             <div className="flex h-full items-center justify-center text-sm text-slate-600">
               <Loader2 className="mr-2 h-5 w-5 animate-spin" /> Opening the PDF…
@@ -710,7 +780,23 @@ export function TemplateFieldEditor({
                   onPointerDown={(e) => placeAt(pageIndex, e)}
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <img src={page.url} alt="" draggable={false} className="pointer-events-none absolute inset-0 h-full w-full select-none" />
+                  {page.url ? (
+                    <img src={page.url} alt="" draggable={false} className="pointer-events-none absolute inset-0 h-full w-full select-none" />
+                  ) : (
+                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-slate-400">
+                      <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> Drawing page {pageIndex + 1}…
+                    </div>
+                  )}
+                  {guide?.page === pageIndex && (
+                    <div
+                      className="pointer-events-none absolute h-0.5 rounded bg-emerald-500"
+                      style={{
+                        left: `${guide.line.x * 100}%`,
+                        top: `calc(${guide.line.y * 100}% - 1px)`,
+                        width: `${guide.line.width * 100}%`,
+                      }}
+                    />
+                  )}
                   {fields
                     .filter((f) => f.page === pageIndex)
                     .map((f) => {

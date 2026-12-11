@@ -32,6 +32,7 @@ import { notifyPlaintiffSignatureRequestedSafe } from './signature-request-notif
 import { emitCaseUpdatedForLead } from '../realtime'
 import { AGREEMENT_CATEGORY } from '../evidence-supporting'
 import { isWorkstreamBDocumentType } from './milestone-gate'
+import { currentTemplateVersion } from '../firm-template-versions'
 
 const SIGNED_DIR = path.join(process.cwd(), 'uploads', 'signed-documents')
 
@@ -253,6 +254,15 @@ export async function createEnvelopeForLead(params: CreateEnvelopeParams) {
   const sourceSha256 = fs.existsSync(params.filePath)
     ? crypto.createHash('sha256').update(fs.readFileSync(params.filePath)).digest('hex')
     : null
+  const templateVersion = params.templateId
+    ? await currentTemplateVersion(params.templateId).catch((err) => {
+        logger.warn('Could not record the template version for an envelope', {
+          templateId: params.templateId,
+          error: err instanceof Error ? err.message : String(err),
+        })
+        return null
+      })
+    : null
   const envelope = await prisma.documentEnvelope.create({
     data: {
       leadId: params.leadId,
@@ -264,6 +274,7 @@ export async function createEnvelopeForLead(params: CreateEnvelopeParams) {
       provider: provider.id,
       status: 'draft',
       templateId: params.templateId || null,
+      templateVersion,
       fieldValues: params.fieldValues ? JSON.stringify(params.fieldValues) : null,
       sourceFilePath: params.filePath,
       sourceSha256,

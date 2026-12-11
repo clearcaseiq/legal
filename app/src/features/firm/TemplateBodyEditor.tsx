@@ -1,10 +1,10 @@
 /**
  * Body editor for firm templates: the text, a palette of the merge fields this
  * template can use, warnings for fields that would be sent as blanks, and a
- * preview of the filled document with sample values.
+ * preview of the filled document with sample values or a real case's.
  */
-import { useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Columns2, Eye, PenLine, Search } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, Columns2, Eye, Loader2, PenLine, Search } from 'lucide-react'
 import {
   previewBlocks,
   replaceToken,
@@ -13,6 +13,7 @@ import {
   type PreviewPart,
   type TokenScope,
 } from './templateBody'
+import { getTemplateCaseValues, getTemplatePreviewCases, type TemplatePreviewCase } from '../../lib/api'
 
 type View = 'edit' | 'split' | 'preview'
 
@@ -29,6 +30,14 @@ function Parts({ parts }: { parts: PreviewPart[] }) {
           <span key={i} className="rounded bg-indigo-50 px-0.5 text-indigo-800">
             {part.text}
           </span>
+        ) : part.kind === 'missing' ? (
+          <span
+            key={i}
+            className="rounded border border-dashed border-amber-300 px-0.5 text-amber-800"
+            title="This case has no value for this field yet"
+          >
+            [{part.text}]
+          </span>
         ) : (
           <span key={i} className="rounded bg-amber-100 px-0.5 text-amber-900" title="Sent as a blank">
             __________
@@ -39,10 +48,20 @@ function Parts({ parts }: { parts: PreviewPart[] }) {
   )
 }
 
-function Preview({ body, scope }: { body: string; scope: TokenScope | null }) {
-  const blocks = useMemo(() => previewBlocks(body, scope), [body, scope])
+function Preview({
+  body,
+  scope,
+  caseValues,
+  emptyText,
+}: {
+  body: string
+  scope: TokenScope | null
+  caseValues: Record<string, string> | null
+  emptyText: string
+}) {
+  const blocks = useMemo(() => previewBlocks(body, scope, caseValues), [body, scope, caseValues])
   if (!body.trim()) {
-    return <p className="text-sm text-slate-400">The filled document appears here as you type.</p>
+    return <p className="text-sm text-slate-400">{emptyText}</p>
   }
   return (
     <div className="space-y-1 font-[Helvetica,Arial,sans-serif] text-[13px] leading-relaxed text-slate-800">
@@ -83,15 +102,124 @@ function Preview({ body, scope }: { body: string; scope: TokenScope | null }) {
   )
 }
 
+let previewCasesRequest: Promise<TemplatePreviewCase[]> | null = null
+
+function loadPreviewCases(): Promise<TemplatePreviewCase[]> {
+  previewCasesRequest ??= getTemplatePreviewCases().catch((error) => {
+    previewCasesRequest = null
+    throw error
+  })
+  return previewCasesRequest
+}
+
+/** The filled document, with sample client data or the values from a case the attorney picks. */
+export function TemplatePreviewPane({
+  body,
+  scope,
+  documentType,
+  letterUse,
+  emptyText = 'The filled document appears here as you type.',
+  className = '',
+}: {
+  body: string
+  scope: TokenScope | null
+  documentType: string | null
+  letterUse: string | null
+  emptyText?: string
+  className?: string
+}) {
+  const [cases, setCases] = useState<TemplatePreviewCase[] | null>(null)
+  const [leadId, setLeadId] = useState('')
+  const [caseValues, setCaseValues] = useState<Record<string, string> | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const loadCases = () => {
+    if (cases) return
+    loadPreviewCases()
+      .then(setCases)
+      .catch(() => setCases([]))
+  }
+
+  useEffect(() => {
+    if (!leadId) {
+      setCaseValues(null)
+      setError(null)
+      return
+    }
+    let cancelled = false
+    setLoading(true)
+    setError(null)
+    getTemplateCaseValues({ leadId, documentType, letterUse })
+      .then((values) => {
+        if (!cancelled) setCaseValues(values)
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCaseValues(null)
+          setError('This case’s details could not be loaded.')
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [leadId, documentType, letterUse])
+
+  return (
+    <div className={`min-h-[320px] overflow-auto rounded-lg border border-slate-200 bg-white px-6 py-5 shadow-inner ${className}`}>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+          {leadId ? 'Preview with this case' : 'Preview with sample client data'}
+        </p>
+        <label className="flex items-center gap-1.5 text-xs text-slate-500">
+          {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+          <select
+            className="max-w-[14rem] rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 focus:border-indigo-500 focus:outline-none"
+            value={leadId}
+            onFocus={loadCases}
+            onMouseDown={loadCases}
+            onChange={(e) => setLeadId(e.target.value)}
+            aria-label="Preview with"
+          >
+            <option value="">Sample client</option>
+            {cases === null && leadId === '' && <option disabled>Loading cases…</option>}
+            {cases?.length === 0 && <option disabled>No cases to preview with</option>}
+            {cases?.map((c) => (
+              <option key={c.leadId} value={c.leadId}>
+                {c.name}
+                {c.claimType ? ` · ${c.claimType.replace(/_/g, ' ')}` : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {error && <p className="mb-2 text-xs text-rose-600">{error}</p>}
+      {leadId && caseValues && (
+        <p className="mb-3 text-xs text-slate-400">
+          Fields in a dashed box have no value on this case yet. Letter recipient fields are filled when the letter is written.
+        </p>
+      )}
+      <Preview body={body} scope={scope} caseValues={leadId ? caseValues : null} emptyText={emptyText} />
+    </div>
+  )
+}
+
 export function TemplateBodyEditor({
   value,
   onChange,
   scope,
+  documentType,
+  letterUse,
 }: {
   value: string
   onChange: (next: string) => void
   /** Null while the catalog loads, or if it failed: no palette and no warnings then. */
   scope: TokenScope | null
+  documentType: string | null
+  letterUse: string | null
 }) {
   const [view, setView] = useState<View>('split')
   const [filter, setFilter] = useState('')
@@ -156,12 +284,7 @@ export function TemplateBodyEditor({
           />
         )}
         {view !== 'edit' && (
-          <div className="min-h-[320px] overflow-auto rounded-lg border border-slate-200 bg-white px-6 py-5 shadow-inner">
-            <p className="mb-3 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-              Preview with sample client data
-            </p>
-            <Preview body={value} scope={scope} />
-          </div>
+          <TemplatePreviewPane body={value} scope={scope} documentType={documentType} letterUse={letterUse} />
         )}
       </div>
 

@@ -120,6 +120,11 @@ export function TemplateHistoryDialog({
                       {v.createdByName ? `${v.createdByName} · ` : ''}
                       {when(v.createdAt)}
                     </p>
+                    {v.sentCount > 0 && (
+                      <p className="mt-0.5 text-xs font-medium text-violet-700">
+                        Sent for signature {v.sentCount} time{v.sentCount === 1 ? '' : 's'}
+                      </p>
+                    )}
                   </button>
                 </li>
               ))}

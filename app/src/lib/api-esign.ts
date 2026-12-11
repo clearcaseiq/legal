@@ -40,6 +40,9 @@ export interface DocumentEnvelope {
   expiresAt?: string | null
   createdAt: string
   updatedAt?: string
+  /** Firm template this was sent from, and its version number at send time. */
+  templateId?: string | null
+  templateVersion?: number | null
   /** Attorney who countersigns after the client (retainers). */
   countersignerName?: string | null
   countersignerEmail?: string | null
