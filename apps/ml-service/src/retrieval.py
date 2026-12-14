@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import psycopg
 from pgvector.psycopg import register_vector
-from sentence_transformers import SentenceTransformer
 
 from .config import settings
+from .embeddings import encode_texts
 from .schemas import RetrievalDocument, RetrievalFilter, RetrievalMatch, RetrievalSearchResponse
 from .service import search_jsonl_corpus
+
+logger = logging.getLogger(__name__)
 
 
 def _load_jsonl(path: Path) -> list[RetrievalDocument]:
@@ -47,13 +51,7 @@ def _load_corpus_documents() -> list[RetrievalDocument]:
 
 class RetrievalStore:
     def __init__(self) -> None:
-        self._model: SentenceTransformer | None = None
-
-    @property
-    def model(self) -> SentenceTransformer:
-        if self._model is None:
-            self._model = SentenceTransformer(settings.embedding_model_name)
-        return self._model
+        self._local_index: dict[str, Any] | None = None
 
     def _connect(self):
         if not settings.database_url:
@@ -61,6 +59,61 @@ class RetrievalStore:
         conn = psycopg.connect(settings.database_url)
         register_vector(conn)
         return conn
+
+    def _local_index_path(self) -> Path:
+        return settings.model_registry_dir.parent / "indexes" / "legal_pi.npz"
+
+    def _search_local_index(
+        self,
+        query: str,
+        filters: RetrievalFilter,
+        top_k: int,
+    ) -> RetrievalSearchResponse | None:
+        path = self._local_index_path()
+        if not path.exists():
+            return None
+        try:
+            if self._local_index is None:
+                payload = np.load(path, allow_pickle=True)
+                self._local_index = {
+                    "embeddings": payload["embeddings"],
+                    "meta": list(payload["meta"]),
+                }
+            embeddings = self._local_index["embeddings"]
+            meta = self._local_index["meta"]
+            query_vec, _backend = encode_texts([query])
+            scores = embeddings @ query_vec[0]
+            order = np.argsort(-scores)
+            matches: list[RetrievalMatch] = []
+            for idx in order:
+                row = meta[int(idx)]
+                if filters.jurisdiction and (row.get("jurisdiction") or "").upper() != filters.jurisdiction.upper():
+                    continue
+                if filters.claim_type and row.get("claim_type") != filters.claim_type:
+                    continue
+                if filters.source and not (
+                    row.get("source") == filters.source
+                    or str(row.get("source") or "").startswith(str(filters.source))
+                ):
+                    continue
+                if filters.pi_only and not bool((row.get("metadata") or {}).get("pi_relevant")):
+                    continue
+                matches.append(
+                    RetrievalMatch(
+                        external_id=row.get("external_id") or "",
+                        source=row.get("source") or "",
+                        title=row.get("title"),
+                        citation=row.get("citation"),
+                        excerpt=str(row.get("body") or "")[:320],
+                        score=round(float(scores[int(idx)]), 4),
+                        metadata=row.get("metadata") or {},
+                    )
+                )
+                if len(matches) >= top_k:
+                    break
+            return RetrievalSearchResponse(matches=matches, backend="local_index" if matches else "empty")
+        except Exception:
+            return None
 
     def search(self, query: str, filters: RetrievalFilter | None = None, top_k: int | None = None) -> RetrievalSearchResponse:
         filters = filters or RetrievalFilter()
@@ -70,35 +123,32 @@ class RetrievalStore:
             with self._connect() as conn:
                 if conn is None:
                     raise RuntimeError("database unavailable")
-                query_embedding = self.model.encode(query, normalize_embeddings=True).tolist()
+                query_embedding, _backend = encode_texts([query])
+                query_vec = np.asarray(query_embedding[0], dtype=np.float32)
+                where: list[str] = []
+                params: list[Any] = [query_vec]
+                if filters.jurisdiction:
+                    where.append("jurisdiction = %s")
+                    params.append(filters.jurisdiction)
+                if filters.claim_type:
+                    where.append("claim_type = %s")
+                    params.append(filters.claim_type)
+                if filters.source:
+                    where.append("(source = %s OR source LIKE %s)")
+                    params.extend([filters.source, f"{filters.source}%"])
+                if filters.pi_only:
+                    where.append("COALESCE((metadata->>'pi_relevant')::boolean, false) = true")
+                where_sql = (" WHERE " + " AND ".join(where)) if where else ""
                 sql = f"""
                     SELECT external_id, source, title, citation, body, metadata,
-                           1 - (embedding <=> %s::vector) AS score
+                           1 - (embedding <=> %s) AS score
                     FROM {settings.pgvector_table}
-                    WHERE (%s IS NULL OR jurisdiction = %s)
-                      AND (%s IS NULL OR claim_type = %s)
-                      AND (%s IS NULL OR source = %s OR source LIKE %s)
-                      AND (%s IS NOT TRUE OR COALESCE((metadata->>'pi_relevant')::boolean, false) = true)
-                    ORDER BY embedding <=> %s::vector
+                    {where_sql}
+                    ORDER BY embedding <=> %s
                     LIMIT %s
                 """
-                source_like = f"{filters.source}%" if filters.source else None
-                rows = conn.execute(
-                    sql,
-                    (
-                        query_embedding,
-                        filters.jurisdiction,
-                        filters.jurisdiction,
-                        filters.claim_type,
-                        filters.claim_type,
-                        filters.source,
-                        filters.source,
-                        source_like,
-                        filters.pi_only,
-                        query_embedding,
-                        top_k,
-                    ),
-                ).fetchall()
+                params.extend([query_vec, top_k])
+                rows = conn.execute(sql, tuple(params)).fetchall()
                 matches = [
                     RetrievalMatch(
                         external_id=row[0],
@@ -112,8 +162,14 @@ class RetrievalStore:
                     for row in rows
                 ]
                 return RetrievalSearchResponse(matches=matches, backend="pgvector" if matches else "empty")
-        except Exception:
-            documents = _load_corpus_documents()
+        except Exception as exc:
+            logger.warning("pgvector search failed; trying local/jsonl fallback: %s", exc)
+            local = self._search_local_index(query, filters, top_k)
+            if local is not None:
+                return local
+            # Only the primary JSONL — sibling shards can be multi-GB and must not be
+            # loaded synchronously on a failed pgvector path.
+            documents = _load_jsonl(settings.legal_corpus_jsonl)
             if filters:
                 documents = [
                     document
@@ -136,10 +192,7 @@ class RetrievalStore:
         if not documents:
             return 0
 
-        embeddings = self.model.encode(
-            [document.body for document in documents],
-            normalize_embeddings=True,
-        )
+        embeddings, _backend = encode_texts([document.body for document in documents])
 
         if settings.database_url:
             try:

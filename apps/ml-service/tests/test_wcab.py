@@ -55,6 +55,8 @@ def test_parse_enbanc_and_panel():
     assert len(panel) == 1
     assert panel[0]["date"] == "2026-11-30"
     assert "Hammar Rogers" in panel[0]["title"]
+    assert "%20" in panel[0]["url"]
+    assert " " not in panel[0]["url"]
 
 
 def test_decision_to_documents_marks_pi():

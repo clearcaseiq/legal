@@ -19,7 +19,7 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Iterator, Literal
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 from ..schemas import RetrievalDocument
 from .leginfo import chunk_text
@@ -86,6 +86,13 @@ def _clean(text: str) -> str:
     return text.strip()
 
 
+def _quote_pdf_url(url: str) -> str:
+    """Percent-encode path spaces/unsafe chars; DIR panel filenames often contain spaces."""
+    parts = urlsplit(url)
+    path = quote(parts.path, safe="/")
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
+
+
 def _normalize_pdf_url(href: str, page_url: str) -> str | None:
     href = (href or "").strip()
     if not href or ".pdf" not in href.lower():
@@ -94,10 +101,10 @@ def _normalize_pdf_url(href: str, page_url: str) -> str | None:
     if "oak01web" in href.lower():
         return None
     if href.startswith("http://") or href.startswith("https://"):
-        return href.replace("http://", "https://", 1)
+        return _quote_pdf_url(href.replace("http://", "https://", 1))
     if href.startswith("/"):
-        return urljoin(BASE, href)
-    return urljoin(page_url, href)
+        return _quote_pdf_url(urljoin(BASE, href))
+    return _quote_pdf_url(urljoin(page_url, href))
 
 
 def _path_digest(url: str) -> str:

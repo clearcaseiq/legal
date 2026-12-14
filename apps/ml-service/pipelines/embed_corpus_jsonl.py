@@ -124,7 +124,7 @@ def main() -> None:
             if len(batch) >= args.batch_size:
                 indexed += retrieval_store.index_documents(batch)
                 batch.clear()
-                if indexed % 500 == 0:
+                if indexed == args.batch_size or indexed % 256 == 0:
                     print(f"  … indexed={indexed}", flush=True)
             if args.limit and matched >= args.limit:
                 break

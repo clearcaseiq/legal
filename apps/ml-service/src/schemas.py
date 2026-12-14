@@ -43,7 +43,7 @@ class RetrievalMatch(BaseModel):
 
 class RetrievalSearchResponse(BaseModel):
     matches: list[RetrievalMatch]
-    backend: Literal["pgvector", "jsonl_fallback", "empty"]
+    backend: Literal["pgvector", "local_index", "jsonl_fallback", "empty"]
 
 
 class RetrievalIndexRequest(BaseModel):
