@@ -12,6 +12,7 @@ import { ENV } from '../env'
 import { searchGroundedLegalContext, type GroundedContextMatch } from './ml-service'
 
 type SolAuthorityRow = {
+  states?: string[]
   claimTypes: string[]
   citation: string
   title: string
@@ -22,12 +23,16 @@ type SolAuthorityRow = {
 
 let cachedSolAuthority: SolAuthorityRow[] | null = null
 
-function loadCaSolAuthority(): SolAuthorityRow[] {
+function loadSolAuthority(): SolAuthorityRow[] {
   if (cachedSolAuthority) return cachedSolAuthority
   const candidates = [
-    // Compiled: api/dist/lib → api/data
+    // Multi-state curated authority (preferred)
+    path.resolve(__dirname, '../../data/sol-authority.json'),
+    path.resolve(__dirname, '../../../data/sol-authority.json'),
+    path.resolve(process.cwd(), 'data/sol-authority.json'),
+    path.resolve(process.cwd(), 'api/data/sol-authority.json'),
+    // Legacy CA-only file
     path.resolve(__dirname, '../../data/ca-sol-authority.json'),
-    // Vitest / tsx from api/src/lib → api/data
     path.resolve(__dirname, '../../../data/ca-sol-authority.json'),
     path.resolve(process.cwd(), 'data/ca-sol-authority.json'),
     path.resolve(process.cwd(), 'api/data/ca-sol-authority.json'),
@@ -44,17 +49,19 @@ function loadCaSolAuthority(): SolAuthorityRow[] {
   return cachedSolAuthority
 }
 
-function localCaSolCitations(claimType?: string | null): LegalCitation[] {
+function localSolCitations(state?: string | null, claimType?: string | null): LegalCitation[] {
+  const stateKey = String(state || 'CA').trim().toUpperCase() || 'CA'
   const key = String(claimType || '')
     .trim()
     .toLowerCase()
     .replace(/[\s-]+/g, '_')
-  const rows = loadCaSolAuthority().filter((row) => {
+  const rows = loadSolAuthority().filter((row) => {
+    const states = (row.states && row.states.length ? row.states : ['CA']).map((s) => s.toUpperCase())
+    if (!states.includes(stateKey) && !states.includes('*')) return false
     if (row.claimTypes.includes('*')) return true
     if (!key) return row.claimTypes.includes('personal_injury')
     return row.claimTypes.some((t) => t.toLowerCase() === key || t.toLowerCase() === 'personal_injury')
   })
-  // Prefer claim-specific rows, then wildcard.
   const specific = rows.filter((r) => !r.claimTypes.includes('*'))
   const wildcard = rows.filter((r) => r.claimTypes.includes('*'))
   const ordered = [...specific, ...wildcard]
@@ -201,11 +208,8 @@ export async function searchSolCitations(input: {
     preferStatutes: true,
   })
   if (fromMl.length) return fromMl
-  // Curated CA fallback so SOL / coach stay cite-backed before pgvector is warm.
-  if (jurisdiction === 'CA') {
-    return localCaSolCitations(input.claimType).slice(0, input.topK || 4)
-  }
-  return []
+  // Curated multi-state fallback so SOL / coach stay cite-backed before pgvector is warm.
+  return localSolCitations(jurisdiction, input.claimType).slice(0, input.topK || 4)
 }
 
 /** Append citation lines to coach "why" copy (deterministic; no invented law). */

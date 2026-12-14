@@ -53,7 +53,8 @@ ${items || '(none)'}
 Your job: rewrite ONLY the prose so it reads like sharp, practical coaching.
 - Keep every key exactly as given.
 - Do NOT change any numbers, dates, dollar amounts, or deadlines.
-- If an action lists authority citations, you may name those citations; do not invent other statutes or cases.
+- If an action lists authority citations, you may name those citations; do not invent other statutes, regulations, WCAB decisions, or cases.
+- Prefer the provided authority line (e.g. CCP § 335.1, Cal. Code Regs., Ops.Cal.Atty.Gen., WCAB en banc) when explaining SOL or deadline urgency.
 - Each "why" must be one or two tight sentences, concrete and specific to this case.
 - Also write a single "headline": the one most important thing to do next (<= 90 chars).
 

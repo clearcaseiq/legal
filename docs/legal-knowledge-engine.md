@@ -31,7 +31,7 @@ as a separate HTTP client.
 |---|---|---|
 | `US/CA-Legislation` | All 29 CA codes + Constitution (~162k sections) via Leginfo zip | Prefer our `ingest_ca_leginfo_statutes.py` (same dump) **or** LDH JSONL → `ingest_ldh_jsonl.py` |
 | `US/CA-Courts` | CA Supreme / Court of Appeal opinions (CourtListener) | First-party `ingest_ca_case_law.py` (`docketx/us-caselaw-ca`) |
-| `US/CA-AdminCode` | California Code of Regulations | No OAL bulk dump — use `--seed` + LDH/third-party JSONL via `ingest_ca_ccr.py` |
+| `US/CA-AdminCode` | California Code of Regulations | Nemotron CCR parquet via `ingest_ca_ccr_nemotron.py` (full text) + seed fallback |
 | `US/CA-AGOpinions` | CA Attorney General formal opinions | First-party `ingest_ca_ag_opinions.py` (oag.ca.gov) |
 | `US/CA-WCAB` | WCAB en banc / significant / panel decisions | First-party `ingest_ca_wcab.py` (dir.ca.gov) |
 | `US/CourtListenerBulk` | National opinions bulk | Filter courts `cal*` for CA; later all US |
@@ -55,6 +55,9 @@ as a separate HTTP client.
 | CA AG opinions ingest | `apps/ml-service/pipelines/ingest_ca_ag_opinions.py` |
 | CA CCR seed / JSONL | `apps/ml-service/pipelines/ingest_ca_ccr.py` |
 | CA WCAB ingest | `apps/ml-service/pipelines/ingest_ca_wcab.py` |
+| CA CCR Nemotron ingest | `apps/ml-service/pipelines/ingest_ca_ccr_nemotron.py` |
+| NY/TX/FL/US statutes | `apps/ml-service/pipelines/ingest_state_statutes.py` |
+| NY/TX/FL case law | `apps/ml-service/pipelines/ingest_state_case_law.py` |
 | LDH JSONL ingest | `apps/ml-service/pipelines/ingest_ldh_jsonl.py` |
 | Provenance | `legal_source_ingestions` in `sql/init_pgvector.sql` |
 | Query filter | `RetrievalFilter.pi_only` |
@@ -136,6 +139,44 @@ python pipelines/ingest_ca_wcab.py --jsonl-only --replace
 # Precedential only
 python pipelines/ingest_ca_wcab.py --jsonl-only --series en_banc,significant_panel --replace
 ```
+
+
+## Run — full CA CCR (Nemotron open pack)
+
+OAL has no official structured dump. Use the CC-BY-4.0 Nemotron CCR parquet (~57k sections):
+
+```bash
+cd apps/ml-service
+python pipelines/ingest_ca_ccr_nemotron.py --jsonl-only --replace
+# Optional PI-only shard:
+python pipelines/ingest_ca_ccr_nemotron.py --jsonl-only --pi-only --replace --output ./artifacts/corpus/ca_ccr_pi.jsonl
+```
+
+## Run — NY / TX / FL (+ US Code) expansion
+
+```bash
+cd apps/ml-service
+# PI-tagged statutes
+python pipelines/ingest_state_statutes.py --states ny,tx,fl,us --pi-only --jsonl-only --replace
+
+# PI-tagged case-law samples (full packs are multi-GB)
+python pipelines/ingest_state_case_law.py --states ny,tx,fl --pi-only --jsonl-only --limit 2500 --replace
+```
+
+## Run — warm pgvector (Docker on :5433)
+
+Local PostgreSQL often lacks the `vector` extension. Use the dedicated compose file:
+
+```bash
+# From repo root (requires Docker Desktop running)
+"C:\Program Files\Docker\Docker\resources\bin\docker.exe" compose -f docker-compose.pgvector.yml up -d
+
+cd apps/ml-service
+set DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5433/injury_intelligence
+python pipelines/embed_corpus_jsonl.py --pi-only --sources leginfo_ca,ca_ccr,ca_wcab --limit 20000
+python pipelines/embed_corpus_jsonl.py --pi-only --files statutes_ny.jsonl,statutes_tx.jsonl,statutes_fl.jsonl --jurisdiction "" --limit 15000
+```
+
 
 ## Run — Legal Data Hunter collectors (other sources)
 

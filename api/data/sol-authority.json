@@ -1,0 +1,83 @@
+[
+  {
+    "states": ["CA"],
+    "claimTypes": ["auto", "auto_accident", "personal_injury", "slip_and_fall", "premises", "premises_liability", "dog_bite", "pi", "other_pi", "workplace_injury", "intentional_tort", "toxic_exposure"],
+    "citation": "Cal. Code Civ. Proc. § 335.1",
+    "title": "Two-year personal injury / wrongful death limitations period",
+    "excerpt": "Within two years: An action for assault, battery, or injury to, or for the death of, an individual caused by the wrongful act or neglect of another.",
+    "url": "https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CCP&sectionNum=335.1",
+    "source": "leginfo_ca"
+  },
+  {
+    "states": ["CA"],
+    "claimTypes": ["medical_malpractice", "medmal"],
+    "citation": "Cal. Code Civ. Proc. § 340.5",
+    "title": "Medical malpractice limitations / repose",
+    "excerpt": "In an action for injury or death against a health care provider based upon alleged professional negligence, the time for commencement is three years after the date of injury or one year after the plaintiff discovers, or through reasonable diligence should have discovered, the injury, whichever occurs first.",
+    "url": "https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CCP&sectionNum=340.5",
+    "source": "leginfo_ca"
+  },
+  {
+    "states": ["CA"],
+    "claimTypes": ["*"],
+    "citation": "Cal. Gov. Code § 911.2",
+    "title": "Government claim presentation deadline",
+    "excerpt": "A claim relating to a cause of action for death or for injury to person or to personal property shall be presented not later than six months after the accrual of the cause of action.",
+    "url": "https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=GOV&sectionNum=911.2",
+    "source": "leginfo_ca"
+  },
+  {
+    "states": ["NY"],
+    "claimTypes": ["auto", "auto_accident", "personal_injury", "slip_and_fall", "premises", "premises_liability", "dog_bite", "pi", "other_pi", "workplace_injury"],
+    "citation": "N.Y. C.P.L.R. § 214(5)",
+    "title": "Three-year personal injury limitations period",
+    "excerpt": "The following actions must be commenced within three years: an action to recover damages for a personal injury except as provided in sections 214-b, 214-c and 214-d.",
+    "url": "https://www.nysenate.gov/legislation/laws/CVP/214",
+    "source": "nysenate"
+  },
+  {
+    "states": ["NY"],
+    "claimTypes": ["medical_malpractice", "medmal"],
+    "citation": "N.Y. C.P.L.R. § 214-a",
+    "title": "Medical malpractice limitations",
+    "excerpt": "An action for medical, dental or podiatric malpractice must be commenced within two years and six months of the act, omission or failure complained of…",
+    "url": "https://www.nysenate.gov/legislation/laws/CVP/214-A",
+    "source": "nysenate"
+  },
+  {
+    "states": ["TX"],
+    "claimTypes": ["auto", "auto_accident", "personal_injury", "slip_and_fall", "premises", "premises_liability", "dog_bite", "pi", "other_pi", "workplace_injury"],
+    "citation": "Tex. Civ. Prac. & Rem. Code § 16.003",
+    "title": "Two-year personal injury limitations period",
+    "excerpt": "A person must bring suit for … personal injury … not later than two years after the day the cause of action accrues.",
+    "url": "https://statutes.capitol.texas.gov/Docs/CP/htm/CP.16.htm",
+    "source": "tx_statutes"
+  },
+  {
+    "states": ["TX"],
+    "claimTypes": ["medical_malpractice", "medmal"],
+    "citation": "Tex. Civ. Prac. & Rem. Code § 74.251",
+    "title": "Health care liability claim limitations",
+    "excerpt": "A claimant must bring a health care liability claim not later than two years from the occurrence of the breach or from the date the medical or health care treatment that is the subject of the claim is completed…",
+    "url": "https://statutes.capitol.texas.gov/Docs/CP/htm/CP.74.htm",
+    "source": "tx_statutes"
+  },
+  {
+    "states": ["FL"],
+    "claimTypes": ["auto", "auto_accident", "personal_injury", "slip_and_fall", "premises", "premises_liability", "dog_bite", "pi", "other_pi", "workplace_injury"],
+    "citation": "Fla. Stat. § 95.11(3)(a)",
+    "title": "Two-year negligence / personal injury limitations (post-2023)",
+    "excerpt": "Actions other than for recovery of real property shall be commenced as follows: … Within two years: An action founded on negligence.",
+    "url": "http://www.leg.state.fl.us/statutes/index.cfm?App_mode=Display_Statute&URL=0000-0099/0095/Sections/0095.11.html",
+    "source": "fl_statutes"
+  },
+  {
+    "states": ["FL"],
+    "claimTypes": ["medical_malpractice", "medmal"],
+    "citation": "Fla. Stat. § 95.11(4)(b)",
+    "title": "Medical malpractice limitations",
+    "excerpt": "An action for medical malpractice shall be commenced within 2 years from the time the incident giving rise to the action occurred or within 2 years from the time the injury is discovered or should have been discovered with the exercise of due diligence…",
+    "url": "http://www.leg.state.fl.us/statutes/index.cfm?App_mode=Display_Statute&URL=0000-0099/0095/Sections/0095.11.html",
+    "source": "fl_statutes"
+  }
+]

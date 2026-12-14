@@ -10,5 +10,7 @@ psycopg[binary]==3.2.3
 pgvector==0.3.6
 sentence-transformers==3.3.1
 datasets==3.1.0
+pypdf==5.4.0
+pyarrow==19.0.1
 boto3==1.35.71
 mlflow==2.18.0

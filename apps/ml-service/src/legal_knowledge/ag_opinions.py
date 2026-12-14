@@ -107,8 +107,12 @@ def _http_get(url: str, *, binary: bool = False, retries: int = 3, delay: float 
             return data if binary else data.decode("utf-8", errors="replace")
         except Exception as exc:  # noqa: BLE001 — retry transient OAG truncations
             last_err = exc
+            # oag.ca.gov often truncates PDF bodies; prefer index Q&A over abort.
+            if binary and "IncompleteRead" in type(exc).__name__:
+                time.sleep(min(4, 2**attempt))
+                continue
             time.sleep(2**attempt)
-    if last_err:
+    if last_err and not binary:
         raise last_err
     return b"" if binary else ""
 

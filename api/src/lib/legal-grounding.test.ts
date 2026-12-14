@@ -84,4 +84,14 @@ describe('legal-grounding', () => {
     expect(cites.some((c) => c.citation.includes('335.1'))).toBe(true)
     expect(cites[0].url).toContain('leginfo.legislature.ca.gov')
   })
+
+  it('falls back to curated NY / TX / FL SOL authority', async () => {
+    vi.mocked(searchGroundedLegalContext).mockResolvedValue({ backend: 'empty', matches: [] })
+    const ny = await searchSolCitations({ state: 'NY', claimType: 'personal_injury' })
+    expect(ny.some((c) => c.citation.includes('214'))).toBe(true)
+    const tx = await searchSolCitations({ state: 'TX', claimType: 'auto' })
+    expect(tx.some((c) => c.citation.includes('16.003'))).toBe(true)
+    const fl = await searchSolCitations({ state: 'FL', claimType: 'auto' })
+    expect(fl.some((c) => c.citation.includes('95.11'))).toBe(true)
+  })
 })
