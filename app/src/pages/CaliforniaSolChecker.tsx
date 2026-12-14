@@ -1,7 +1,8 @@
 import { type FormEvent, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { AlertTriangle, BookOpen, CalendarClock, CheckCircle2, ExternalLink, ShieldAlert } from 'lucide-react'
+import { AlertTriangle, CalendarClock, CheckCircle2, ShieldAlert } from 'lucide-react'
 import SeoCiteEmbed from '../components/SeoCiteEmbed'
+import SolAuthorityCitations from '../components/SolAuthorityCitations'
 import { START_ASSESSMENT_HREF } from '../data/appRoutes'
 import { calculateSOL } from '../lib/api-plaintiff'
 import {
@@ -18,6 +19,7 @@ type SolCitation = {
   title?: string | null
   url?: string | null
   excerpt?: string | null
+  source?: string | null
 }
 
 const statusStyles: Record<PublicSolResult['status'], string> = {
@@ -174,36 +176,7 @@ export default function CaliforniaSolChecker() {
             </div>
           </div>
 
-          {citations.length > 0 && (
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/60">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Primary authority</p>
-              <ul className="mt-2 space-y-2">
-                {citations.slice(0, 4).map((cite) => (
-                  <li key={`${cite.citation}:${cite.url || ''}`} className="text-sm text-slate-700 dark:text-slate-300">
-                    <span className="inline-flex items-start gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
-                      <BookOpen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand-600" aria-hidden />
-                      {cite.url ? (
-                        <a
-                          href={cite.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-brand-700 underline-offset-2 hover:underline"
-                        >
-                          {cite.citation}
-                          <ExternalLink className="h-3 w-3" aria-hidden />
-                        </a>
-                      ) : (
-                        <span>{cite.citation}</span>
-                      )}
-                    </span>
-                    {cite.excerpt ? (
-                      <p className="mt-0.5 pl-5 text-xs leading-5 text-slate-500 line-clamp-3">{cite.excerpt}</p>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+          {citations.length > 0 ? <SolAuthorityCitations citations={citations} /> : null}
 
           {result.governmentDeadline && result.governmentStatus && result.governmentDaysRemaining != null && (
             <div className={`rounded-2xl border p-5 ${statusStyles[result.governmentStatus]}`}>

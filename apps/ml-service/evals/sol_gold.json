@@ -12,10 +12,34 @@
     "expect_any": ["340.5"]
   },
   {
+    "id": "ca-wrongful-death",
+    "query": "California CCP 335.1 wrongful death statute of limitations",
+    "jurisdiction": "CA",
+    "expect_any": ["335.1"]
+  },
+  {
+    "id": "ca-gov-claim",
+    "query": "California Government Code 911.2 claim presentation deadline personal injury",
+    "jurisdiction": "CA",
+    "expect_any": ["911.2"]
+  },
+  {
+    "id": "ca-minors-tolling",
+    "query": "California CCP 352 tolling statute of limitations for minors personal injury",
+    "jurisdiction": "CA",
+    "expect_any": ["352"]
+  },
+  {
     "id": "ny-pi",
     "query": "New York CPLR 214(5) personal injury statute of limitations",
     "jurisdiction": "NY",
     "expect_any": ["214(5)", "§ 214", "CVP Law § 214"]
+  },
+  {
+    "id": "ny-medmal",
+    "query": "New York CPLR 214-a medical malpractice statute of limitations",
+    "jurisdiction": "NY",
+    "expect_any": ["214-a", "214_a", "214a"]
   },
   {
     "id": "tx-pi",
@@ -24,15 +48,27 @@
     "expect_any": ["16.003"]
   },
   {
+    "id": "tx-medmal",
+    "query": "Texas Civil Practice and Remedies Code 74.251 health care liability statute of limitations",
+    "jurisdiction": "TX",
+    "expect_any": ["74.251"]
+  },
+  {
     "id": "fl-pi",
     "query": "Florida Statutes 95.11 negligence personal injury statute of limitations",
     "jurisdiction": "FL",
     "expect_any": ["95.11"]
   },
   {
-    "id": "ca-gov-claim",
-    "query": "California Government Code 911.2 claim presentation deadline personal injury",
-    "jurisdiction": "CA",
-    "expect_any": ["911.2"]
+    "id": "fl-medmal",
+    "query": "Florida Statutes 95.11 medical malpractice statute of limitations",
+    "jurisdiction": "FL",
+    "expect_any": ["95.11"]
+  },
+  {
+    "id": "us-ftca",
+    "query": "Federal Tort Claims Act two year statute of limitations 28 USC 2401",
+    "jurisdiction": "US",
+    "expect_any": ["2401", "28 U.S.C."]
   }
 ]

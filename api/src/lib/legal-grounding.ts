@@ -189,23 +189,44 @@ export async function searchPiLegalContext(input: {
  * Targeted SOL authority for a venue/claim type.
  * Example query for CA auto: "California Code of Civil Procedure 335.1 personal injury statute of limitations"
  */
+function solSearchQuery(jurisdiction: string, claimType?: string | null): string {
+  const claim = formatClaimType(claimType)
+  const key = String(claimType || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_')
+  const medmal = /med|malpractice|healthcare|health_care/.test(key)
+  const government = /gov|public|entity|911/.test(key)
+  if (jurisdiction === 'CA') {
+    if (medmal) return `California CCP 340.5 medical malpractice statute of limitations ${claim} filing deadline`
+    if (government) {
+      return `California Government Code 911.2 claim presentation deadline personal injury ${claim}`
+    }
+    return `California Code of Civil Procedure statute of limitations ${claim} CCP 335.1 filing deadline`
+  }
+  if (jurisdiction === 'NY') {
+    if (medmal) return `New York CPLR 214-a medical malpractice statute of limitations ${claim} filing deadline`
+    return `New York CPLR 214(5) CVP Law § 214 personal injury statute of limitations ${claim} filing deadline`
+  }
+  if (jurisdiction === 'TX') {
+    if (medmal) {
+      return `Texas Civil Practice and Remedies Code 74.251 health care liability statute of limitations ${claim}`
+    }
+    return `Texas Civil Practice and Remedies Code 16.003 personal injury statute of limitations ${claim} filing deadline`
+  }
+  if (jurisdiction === 'FL') {
+    return `Florida Statutes 95.11 negligence personal injury statute of limitations ${claim} filing deadline`
+  }
+  return `${jurisdiction} statute of limitations ${claim} personal injury filing deadline`
+}
+
 export async function searchSolCitations(input: {
   state?: string | null
   claimType?: string | null
   topK?: number
 }): Promise<LegalCitation[]> {
   const jurisdiction = normalizeJurisdictionCode(input.state) || 'CA'
-  const claim = formatClaimType(input.claimType)
-  const query =
-    jurisdiction === 'CA'
-      ? `California Code of Civil Procedure statute of limitations ${claim} CCP 335.1 filing deadline`
-      : jurisdiction === 'NY'
-        ? `New York CPLR 214(5) CVP Law § 214 personal injury statute of limitations ${claim} filing deadline`
-        : jurisdiction === 'TX'
-          ? `Texas Civil Practice and Remedies Code 16.003 personal injury statute of limitations ${claim} filing deadline`
-          : jurisdiction === 'FL'
-            ? `Florida Statutes 95.11 negligence personal injury statute of limitations ${claim} filing deadline`
-            : `${jurisdiction} statute of limitations ${claim} personal injury filing deadline`
+  const query = solSearchQuery(jurisdiction, input.claimType)
   const topK = input.topK || 4
   const curated = localSolCitations(jurisdiction, input.claimType)
   const fromMl = await searchPiLegalContext({

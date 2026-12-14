@@ -31,6 +31,16 @@ describe('legal-grounding', () => {
     expect(normalizeJurisdictionCode('TX')).toBe('TX')
   })
 
+  it('targets CCP 340.5 for California medical malpractice claims', async () => {
+    vi.mocked(searchGroundedLegalContext).mockResolvedValue({ backend: 'pgvector', matches: [] })
+    await searchSolCitations({ state: 'CA', claimType: 'medical_malpractice', topK: 3 })
+    expect(searchGroundedLegalContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: expect.stringMatching(/340\.5/),
+      }),
+    )
+  })
+
   it('requests PI-only SOL citations and maps matches', async () => {
     vi.mocked(searchGroundedLegalContext).mockResolvedValue({
       backend: 'pgvector',

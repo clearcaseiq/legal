@@ -19,8 +19,9 @@ logger = logging.getLogger(__name__)
 
 # Known SOL section tokens — when the query names them, boost matching citations.
 _SOL_SECTION_RE = re.compile(
-    r"\b(?:ccp\s*)?335\.1\b|\b340\.5\b|\b911\.2\b|\bcplr\s*214(?:\([^)]+\))?\b|\b214\(5\)\b|"
-    r"\b16\.003\b|\b74\.251\b|\b95\.11\b",
+    r"\b(?:ccp\s*)?335\.1\b|\b340\.5\b|\b911\.2\b|\b(?:ccp\s*)?352\b|"
+    r"\bcplr\s*214(?:-[a-z])?(?:\([^)]+\))?\b|\b214-a\b|\b214\(5\)\b|"
+    r"\b16\.003\b|\b74\.251\b|\b95\.11\b|\b28\s*u\.?s\.?c\.?\s*§?\s*2401\b|\b2401\b",
     re.I,
 )
 
@@ -42,11 +43,24 @@ def _authority_boost(match: RetrievalMatch, tokens: list[str]) -> float:
             boost = max(boost, 0.12)
         if "335.1" in token and "335.1" in hay:
             boost = max(boost, 0.25)
+        if "340.5" in token and "340.5" in hay:
+            boost = max(boost, 0.25)
+        if "911.2" in token and "911.2" in hay:
+            boost = max(boost, 0.22)
+        if re.search(r"\b352\b", token) and re.search(r"\b352\b", hay):
+            boost = max(boost, 0.2)
         if "16.003" in token and "16.003" in hay:
+            boost = max(boost, 0.22)
+        if "74.251" in token and "74.251" in hay:
             boost = max(boost, 0.22)
         if "95.11" in token and "95.11" in hay:
             boost = max(boost, 0.2)
-        if "214" in token:
+        if "2401" in token and "2401" in hay:
+            boost = max(boost, 0.22)
+        if "214-a" in token or "214a" in token.replace("-", ""):
+            if re.search(r"214-?a", hay, re.I):
+                boost = max(boost, 0.28)
+        elif "214" in token:
             # Prefer base CPLR/CVP 214 over lettered variants (214-A, 214-F, …).
             if re.search(r"ny_cvp_214:", eid, re.I) and not re.search(r"ny_cvp_214-[a-z]", eid, re.I):
                 boost = max(boost, 0.28)
