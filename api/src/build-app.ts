@@ -62,6 +62,7 @@ import intakeVisits from './routes/intake-visits'
 import heuristics from './routes/heuristics'
 import integrations from './routes/integrations'
 import cases from './routes/cases'
+import caseProduct from './routes/case-product'
 import sync from './routes/sync'
 import documentPortal from './routes/document-portal'
 import documents from './routes/documents'
@@ -151,6 +152,7 @@ export function buildApp(): Express {
   app.use('/v1/payments', payments)
   app.use('/v1/heuristics', heuristics)
   app.use('/v1/integrations', integrations)
+  app.use('/v1/cases', caseProduct)
   app.use('/v1/cases', cases)
   app.use('/v1/sync', syncLimiter, sync)
   app.use('/v1/public/document-requests', documentPortal)

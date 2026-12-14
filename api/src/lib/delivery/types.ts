@@ -6,7 +6,7 @@ export const DELIVERY_CAPABILITIES = [
 ] as const
 
 export type DeliveryCapability = (typeof DELIVERY_CAPABILITIES)[number]
-export type DeliveryProviderId = 'manual' | 'deterministic_mock'
+export type DeliveryProviderId = 'manual' | 'deterministic_mock' | 'documo_fax' | 'records_partner'
 
 export const TERMINAL_DELIVERY_STATUSES = new Set([
   'delivered',

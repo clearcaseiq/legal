@@ -27,7 +27,7 @@ export async function getEffectiveRoutingFee(attorneyId?: string | null) {
   const fee = pilotEnabled
     ? {
         id: 'routing_fee_750_pilot',
-        label: '$750 pilot case fee',
+        label: '$1 case fee',
         priceCents: PILOT_ROUTING_FEE_CENTS,
         description: 'Pilot flat fee for an accepted CaseIQ case.',
         enabled: true,

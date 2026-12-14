@@ -9,6 +9,7 @@ import { loadVersionedUnderwritingInput } from '../lib/underwriting-input'
 import { assignCaseAssistance } from '../lib/case-assistance-assignment'
 import { buildPredictionLineage } from '../lib/prediction-lineage'
 import { writePredictionVersion } from '../lib/prediction-writer'
+import { recordShadowComparison } from '../lib/prediction-shadow'
 
 const router = Router()
 
@@ -154,7 +155,7 @@ router.post('/', optionalAuthMiddleware, async (req: AuthRequest, res) => {
     })
 
     // Store prediction in database
-    await writePredictionVersion({
+    const written = await writePredictionVersion({
         assessmentId: assessment.id,
         createdAt: versionedInput.inputCapturedAt,
         modelVersion: storedModelVersion,
@@ -168,6 +169,16 @@ router.post('/', optionalAuthMiddleware, async (req: AuthRequest, res) => {
         }),
         ...lineage,
     })
+    const shadowPrediction = 'shadowPrediction' in result ? result.shadowPrediction : undefined
+    if (shadowPrediction) {
+      await recordShadowComparison({
+        assessmentId: assessment.id,
+        predictionId: written.prediction.id,
+        heuristic: { modelVersion: resolvedModelVersion, viability: underwritingResult.viability },
+        shadow: shadowPrediction,
+        features,
+      }).catch((error) => logger.warn('Failed to persist shadow comparison', { error }))
+    }
 
     // Update assessment status
     await prisma.assessment.update({

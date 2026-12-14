@@ -1,5 +1,7 @@
+import { useState } from 'react'
 import PhoneInput from './PhoneInput'
 import { validatePhoneField } from '../lib/phone'
+import { postLienNegotiation } from '../lib/api'
 
 type AttorneyDashboardWorkstreamInsuranceProps = {
   insuranceTab: 'insurance' | 'liens'
@@ -16,6 +18,7 @@ type AttorneyDashboardWorkstreamInsuranceProps = {
   setLienForm: any
   handleAddLien: any
   lienItems: any[]
+  assessmentId?: string | null
 }
 
 const COVERAGE_TYPE_LABELS: Record<string, string> = {
@@ -59,7 +62,18 @@ export default function AttorneyDashboardWorkstreamInsurance({
   setLienForm,
   handleAddLien,
   lienItems,
+  assessmentId,
 }: AttorneyDashboardWorkstreamInsuranceProps) {
+  const [negotiated, setNegotiated] = useState<Record<string, string>>({})
+  const requestReduction = async (lienId: string) => {
+    if (!assessmentId) return
+    const raw = window.prompt('Requested reduced amount')
+    if (raw == null) return
+    const amount = Number(raw)
+    if (!Number.isFinite(amount) || amount < 0) return
+    await postLienNegotiation(assessmentId, lienId, { kind: 'reduction_request', amount })
+    setNegotiated((prev) => ({ ...prev, [lienId]: 'Reduction requested' }))
+  }
   return (
     <>
       <div className="rounded-md border border-gray-200 p-4">
@@ -328,7 +342,17 @@ export default function AttorneyDashboardWorkstreamInsurance({
                     <div className="font-medium">{item.name}</div>
                     <div className="text-gray-600 text-xs">
                       {item.type || 'Type unknown'} • {item.amount ? `$${item.amount}` : 'No amount'} • {item.status}
+                      {negotiated[item.id] ? ` • ${negotiated[item.id]}` : ''}
                     </div>
+                    {assessmentId ? (
+                      <button
+                        type="button"
+                        onClick={() => void requestReduction(item.id)}
+                        className="mt-1 text-xs font-medium text-brand-700"
+                      >
+                        Request reduction
+                      </button>
+                    ) : null}
                   </div>
                 ))
               )}

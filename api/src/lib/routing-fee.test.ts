@@ -29,7 +29,7 @@ vi.mock('./matching-rules-config', () => ({
 vi.mock('./lead-quality-disputes', () => ({
   isLeadQualityPilotEnabled: () => feeConfig.pilot,
   LEAD_QUALITY_PILOT_KEY: 'ROUTING_FEE_750_PILOT',
-  PILOT_ROUTING_FEE_CENTS: 75_000,
+  PILOT_ROUTING_FEE_CENTS: 100,
 }))
 
 import { prisma } from './prisma'
@@ -54,11 +54,11 @@ beforeEach(() => {
 })
 
 describe('effective routing fee', () => {
-  it('enforces the $750 pilot when the global fee is disabled', async () => {
+  it('enforces the $1 pilot when the global fee is disabled', async () => {
     feeConfig.pilot = true
     vi.mocked(db.attorney.findUnique).mockResolvedValue({ lawFirmId: 'firm-1' })
     await expect(getEffectiveRoutingFee('att-1')).resolves.toMatchObject({
-      fee: { priceCents: 75_000 },
+      fee: { priceCents: 100 },
       paymentsEnabled: true,
     })
     await expect(isRoutingFeeDue({}, 'att-1')).resolves.toBe(true)

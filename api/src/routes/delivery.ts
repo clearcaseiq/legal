@@ -17,7 +17,7 @@ const router = Router()
 const db = prisma as any
 
 const enqueueSchema = z.object({
-  providerId: z.enum(['manual', 'deterministic_mock']),
+  providerId: z.enum(['manual', 'deterministic_mock', 'documo_fax', 'records_partner']),
   capability: z.enum(['fax', 'certified_mail', 'tracked_email', 'records_retrieval']),
   documentRequestId: z.string().trim().min(1).optional(),
   caseLetterId: z.string().trim().min(1).optional(),

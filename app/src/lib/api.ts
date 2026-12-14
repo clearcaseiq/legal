@@ -7607,6 +7607,74 @@ export async function getPilotRevenueReport() {
   return data as { success: true; data: PilotRevenueReport }
 }
 
+export type AcquisitionFunnelStage = {
+  key: 'qualified' | 'routed' | 'accepted' | 'paid' | 'retained' | 'repeatPurchased'
+  label: string
+  count: number
+  stepConversion: number | null
+  conversionFrom: 'qualified' | 'routed' | 'accepted' | 'paid' | null
+  note: string
+}
+
+export type AcquisitionFunnel = {
+  windowDays: number
+  stages: AcquisitionFunnelStage[]
+  retainedUnpaid: number
+  subscriptionCovered: number
+  waived: number
+  collected: number
+  refunds: number
+  net: number
+  estimatedProcessorFees: number
+  contribution: number
+  margin: number | null
+  processorFeeNote: string
+  pilot?: {
+    enabled: boolean
+    lawFirmId: string | null
+    lawFirmName: string | null
+    feeCents: number
+    globalPaymentsEnabled: boolean
+  }
+  cohorts: Array<{
+    cohort: string
+    qualified: number
+    routed: number
+    accepted: number
+    paid: number
+    retained: number
+    repeatPurchased: number
+    collected: number
+    refunds: number
+    net: number
+    contribution: number
+  }>
+}
+
+export async function getPredictionShadow() {
+  const { data } = await api.get('/v1/admin/prediction-shadow')
+  return data as { success: true; data: { comparisonCount: number; leakedCount: number; gate: { decision: string; reasons: string[]; liveModeUnchanged: boolean } } }
+}
+
+export async function reviewPredictionShadow() {
+  const { data } = await api.post('/v1/admin/prediction-shadow/review')
+  return data as { success: true; data: { gate: { decision: string; reasons: string[] }; liveModeUnchanged: boolean } }
+}
+
+export async function postLienNegotiation(
+  assessmentId: string,
+  lienId: string,
+  body: { kind: 'reduction_request' | 'counter' | 'approval' | 'payoff' | 'document'; amount?: number | null; note?: string; documentName?: string },
+) {
+  const { data } = await api.post(`/v1/cases/${assessmentId}/liens/${lienId}/negotiations`, body)
+  return data
+}
+
+export async function getAcquisitionFunnel(days = 90) {
+  const { data } = await api.get('/v1/admin/revenue/funnel', { params: { days } })
+  return data as { success: true; data: AcquisitionFunnel }
+}
+
 export type AdminInvitationOutcome =
   | 'queued'
   | 'pending'

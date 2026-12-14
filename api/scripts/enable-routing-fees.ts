@@ -15,7 +15,7 @@ import { saveMatchingRules, DEFAULT_MATCHING_RULES } from '../src/lib/matching-r
 import { prisma } from '../src/lib/prisma'
 
 // Clearly non-production so a stray charge in a test environment is obvious.
-const TEST_CASE_FEE_CENTS = 500 // $5.00
+const TEST_CASE_FEE_CENTS = 100 // $1.00 while the commercial $750 price is on hold
 
 function summarizeDatabaseTarget(): string {
   const raw = process.env.DATABASE_URL

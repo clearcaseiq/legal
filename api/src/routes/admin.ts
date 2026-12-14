@@ -17,6 +17,8 @@ import payments from './admin-payments'
 import invitations from './admin-invitations'
 import attorneyActivity from './admin-attorney-activity'
 import correctionLearning from './admin-correction-learning'
+import predictionShadow from './admin-prediction-shadow'
+import venueIntelligence from './admin-venue-intelligence'
 
 const router: ExpressRouter = Router()
 
@@ -34,5 +36,7 @@ router.use(payments)
 router.use(invitations)
 router.use(attorneyActivity)
 router.use(correctionLearning)
+router.use(predictionShadow)
+router.use(venueIntelligence)
 
 export default router

@@ -3,7 +3,7 @@ import { prisma } from './prisma'
 const db = prisma as any
 
 export const LEAD_QUALITY_PILOT_KEY = 'ROUTING_FEE_750_PILOT'
-export const PILOT_ROUTING_FEE_CENTS = 75_000
+export const PILOT_ROUTING_FEE_CENTS = 100
 export const DISPUTE_WINDOW_DAYS = 30
 export const DISPUTE_SLA_HOURS = 72
 

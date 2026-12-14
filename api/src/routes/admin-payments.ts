@@ -28,6 +28,8 @@ import {
   disputeSlaStatus,
   LEAD_QUALITY_PILOT_KEY,
 } from '../lib/lead-quality-disputes'
+import { loadAcquisitionFunnel } from '../lib/acquisition-funnel'
+import { getRoutingFeePilot, setRoutingFeePilotFirm } from '../lib/routing-fee-pilot'
 import { deliverDirectNotification } from '../lib/platform-notifications'
 
 const router: ExpressRouter = Router()
@@ -212,6 +214,49 @@ router.get(
       res.json({ success: true, data: buildPilotRevenueReport(rows) })
     } catch (error) {
       logger.error('Failed to build pilot revenue report', { error })
+      res.status(500).json({ error: 'Internal server error' })
+    }
+  },
+)
+
+router.get(
+  '/revenue/funnel',
+  authMiddleware,
+  adminMiddleware,
+  requireAdminCapability('oversight'),
+  async (req: AuthRequest, res) => {
+    const raw = req.query.days
+    const days = raw == null || raw === '' ? 90 : Number(raw)
+    if (!Number.isInteger(days) || days < 0 || days > 3650) {
+      return res.status(400).json({ error: 'days must be an integer from 0 to 3650' })
+    }
+    try {
+      const pilot = await getRoutingFeePilot()
+      const data = await loadAcquisitionFunnel(days, pilot.lawFirmId)
+      res.json({ success: true, data: { ...data, pilot } })
+    } catch (error) {
+      logger.error('Failed to build acquisition funnel', { error })
+      res.status(500).json({ error: 'Internal server error' })
+    }
+  },
+)
+
+router.post(
+  '/revenue/pilot-firm',
+  authMiddleware,
+  adminMiddleware,
+  requireAdminCapability('config'),
+  async (req: AuthRequest, res) => {
+    const lawFirmId = typeof req.body?.lawFirmId === 'string' ? req.body.lawFirmId.trim() : ''
+    if (!lawFirmId) return res.status(400).json({ error: 'lawFirmId is required' })
+    try {
+      const pilot = await setRoutingFeePilotFirm(lawFirmId)
+      res.json({ success: true, data: pilot })
+    } catch (error) {
+      if (error instanceof Error && (error as Error & { code?: string }).code === 'FIRM_NOT_FOUND') {
+        return res.status(404).json({ error: 'Firm not found' })
+      }
+      logger.error('Failed to enable the $1 routing-fee pilot', { error })
       res.status(500).json({ error: 'Internal server error' })
     }
   },

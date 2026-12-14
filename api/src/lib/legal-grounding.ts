@@ -139,6 +139,13 @@ function toCitation(match: GroundedContextMatch): LegalCitation {
   }
 }
 
+/** A retrieved citation is usable only when that citation is present in the returned source text. */
+export function citationAppearsInSource(citation: string, sourceText: string): boolean {
+  const cite = citation.replace(/\s+/g, ' ').trim().toLowerCase()
+  if (cite.length < 4) return false
+  return sourceText.replace(/\s+/g, ' ').toLowerCase().includes(cite)
+}
+
 function dedupeCitations(items: LegalCitation[], limit: number): LegalCitation[] {
   const seen = new Set<string>()
   const out: LegalCitation[] = []
@@ -182,7 +189,10 @@ export async function searchPiLegalContext(input: {
       return bStat - aStat || b.score - a.score
     })
   }
-  return dedupeCitations(matches.map(toCitation), input.topK || ENV.ML_RETRIEVAL_TOP_K)
+  const verified = matches
+    .map(toCitation)
+    .filter((item) => citationAppearsInSource(item.citation, `${item.title}\n${item.excerpt}`))
+  return dedupeCitations(verified, input.topK || ENV.ML_RETRIEVAL_TOP_K)
 }
 
 /**

@@ -6,17 +6,21 @@ import {
   dismissCorrectionDiscrepancy,
   getCalibrationRuns,
   getCorrectionLearningQueue,
+  getPredictionShadow,
+  reviewPredictionShadow,
 } from '../../lib/api'
 
 export default function AdminCorrectionLearning() {
   const [queue, setQueue] = useState<any[]>([])
   const [runs, setRuns] = useState<any[]>([])
   const [error, setError] = useState('')
+  const [shadow, setShadow] = useState<any>(null)
   const load = async () => {
     try {
-      const [q, r] = await Promise.all([getCorrectionLearningQueue(), getCalibrationRuns()])
+      const [q, r, s] = await Promise.all([getCorrectionLearningQueue(), getCalibrationRuns(), getPredictionShadow()])
       setQueue(q.discrepancies)
       setRuns(r.runs)
+      setShadow(s.data)
     } catch (e: any) {
       setError(e?.response?.data?.error || 'Failed to load correction learning')
     }
@@ -62,6 +66,24 @@ export default function AdminCorrectionLearning() {
         </button>
       </div>
       {error ? <p className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</p> : null}
+      <section className="rounded-xl border bg-white p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold">Shadow evaluation</h2>
+            <p className="text-sm text-slate-600">
+              {shadow
+                ? `${shadow.comparisonCount} comparisons, ${shadow.leakedCount} with leakage. Gate: ${shadow.gate.decision}. Live predictions stay on the heuristic.`
+                : 'Loading shadow status.'}
+            </p>
+          </div>
+          <button
+            onClick={() => void reviewPredictionShadow().then((result) => setShadow(result.data)).catch((e) => setError(e?.response?.data?.error || 'Shadow review failed'))}
+            className="rounded border px-3 py-2 text-sm"
+          >
+            Review promotion
+          </button>
+        </div>
+      </section>
       <section>
         <h2 className="mb-3 text-lg font-semibold">Pending review</h2>
         <div className="space-y-3">

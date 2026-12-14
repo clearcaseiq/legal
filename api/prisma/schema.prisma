@@ -6752,3 +6752,55 @@ model DeliveryStatusHistory {
   @@index([deliveryJobId, createdAt])
   @@map("delivery_status_history")
 }
+
+/// Heuristic-versus-model comparison captured while production still serves the heuristic.
+model PredictionShadowComparison {
+  id                     String   @id @default(cuid())
+  assessmentId           String
+  predictionId           String?
+  heuristicModelVersion  String
+  shadowModelVersion     String
+  heuristicOverall       Float?
+  shadowOverall          Float?
+  absoluteGap            Float?
+  leakageFlags           String?  @db.Text
+  leaked                 Boolean  @default(false)
+  createdAt              DateTime @default(now())
+
+  @@index([assessmentId, createdAt])
+  @@index([leaked, createdAt])
+  @@map("prediction_shadow_comparisons")
+}
+
+/// A review of whether shadow comparisons are good enough to consider promotion.
+/// Recording an eligible decision does not switch the live prediction mode.
+model PredictionPromotionDecision {
+  id                 String   @id @default(cuid())
+  decision           String
+  reason             String   @db.Text
+  comparisonCount    Int
+  leakedCount        Int
+  medianAbsoluteGap  Float?
+  decidedById        String?
+  createdAt          DateTime @default(now())
+
+  @@index([createdAt])
+  @@map("prediction_promotion_decisions")
+}
+
+/// Lien-holder reduction, counter, approval, payoff, or document. Records only; no payment is sent.
+model LienNegotiation {
+  id           String   @id @default(cuid())
+  lienHolderId String
+  assessmentId String
+  kind         String
+  amount       Float?
+  note         String?  @db.Text
+  documentName String?
+  actorId      String?
+  createdAt    DateTime @default(now())
+
+  @@index([lienHolderId, createdAt])
+  @@index([assessmentId, createdAt])
+  @@map("lien_negotiations")
+}

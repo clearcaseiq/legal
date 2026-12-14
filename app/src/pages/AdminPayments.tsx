@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ExternalLink } from 'lucide-react'
 import {
+  getAcquisitionFunnel,
   getAdminPayments,
   getAdminQualityDisputes,
   getPilotRevenueReport,
   reconcileAdminPayments,
   resolveAdminQualityDispute,
+  type AcquisitionFunnel,
   type AdminQualityDispute,
   type AdminPayment,
   type AdminPaymentOutcome,
@@ -89,6 +91,8 @@ export default function AdminPayments() {
   const [reconciling, setReconciling] = useState(false)
   const [disputes, setDisputes] = useState<AdminQualityDispute[]>([])
   const [revenue, setRevenue] = useState<PilotRevenueReport | null>(null)
+  const [funnel, setFunnel] = useState<AcquisitionFunnel | null>(null)
+  const [funnelDays, setFunnelDays] = useState(90)
 
   const [searchTerm, setSearchTerm] = useState('')
   const [appliedSearch, setAppliedSearch] = useState('')
@@ -139,16 +143,18 @@ export default function AdminPayments() {
 
   const loadPilot = useCallback(async () => {
     try {
-      const [queue, report] = await Promise.all([
+      const [queue, report, acquisition] = await Promise.all([
         getAdminQualityDisputes(),
         getPilotRevenueReport(),
+        getAcquisitionFunnel(funnelDays),
       ])
       setDisputes(queue.data || [])
       setRevenue(report.data || null)
+      setFunnel(acquisition.data || null)
     } catch (err: any) {
       if (!isAdminAuthError(err)) setError(err.response?.data?.error || 'Failed to load pilot reporting')
     }
-  }, [])
+  }, [funnelDays])
 
   useEffect(() => {
     loadPilot()
@@ -345,8 +351,68 @@ export default function AdminPayments() {
         </div>
       )}
 
+      {funnel && (
+        <SectionCard title="Acquisition funnel">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              {funnel.pilot?.enabled
+                ? `${funnel.pilot.lawFirmName} is the only firm charged. The fee is $${((funnel.pilot.feeCents || 0) / 100).toFixed(2)}. Every other firm stays off.`
+                : 'No firm is on the $1 case fee. The counts below are the whole marketplace, and accepting a case does not charge.'}
+            </p>
+            <div className="flex gap-2">
+              {[30, 90, 365, 0].map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  className={`rounded-full border px-3 py-1 text-xs ${funnelDays === days ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900' : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'}`}
+                  onClick={() => setFunnelDays(days)}
+                >
+                  {days === 0 ? 'All' : `${days}d`}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+            {funnel.stages.map((stage) => (
+              <div key={stage.key} className="rounded-lg bg-slate-50 p-3 dark:bg-slate-900">
+                <p className="text-xs text-slate-500">{stage.label}</p>
+                <p className="mt-1 font-semibold tabular-nums text-slate-900 dark:text-slate-100">{stage.count}</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {stage.stepConversion == null
+                    ? stage.note
+                    : `${Math.round(stage.stepConversion * 1000) / 10}% of ${stage.conversionFrom}`}
+                </p>
+              </div>
+            ))}
+          </div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              ['Net routing fees', money(funnel.net)],
+              ['Estimated card fees', money(funnel.estimatedProcessorFees)],
+              ['Contribution', money(funnel.contribution)],
+              ['Margin', funnel.margin == null ? '—' : `${Math.round(funnel.margin * 1000) / 10}%`],
+            ].map(([label, value]) => (
+              <div key={label} className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+                <p className="text-xs text-slate-500">{label}</p>
+                <p className="mt-1 font-semibold tabular-nums text-slate-900 dark:text-slate-100">{value}</p>
+              </div>
+            ))}
+          </div>
+          <p className="mt-3 text-xs text-slate-500">{funnel.processorFeeNote}</p>
+          {(funnel.retainedUnpaid > 0 || funnel.waived > 0 || funnel.subscriptionCovered > 0) && (
+            <p className="mt-2 text-xs text-slate-500">
+              {funnel.subscriptionCovered} covered by subscription
+              {' · '}
+              {funnel.waived} waived
+              {' · '}
+              {funnel.retainedUnpaid} retained without a settled fee
+            </p>
+          )}
+        </SectionCard>
+      )}
+
       {revenue && (
-        <SectionCard title="$750 pilot revenue">
+        <SectionCard title="$1 pilot revenue">
           <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
             {[
               ['Gross', money(revenue.gross)],

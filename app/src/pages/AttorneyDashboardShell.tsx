@@ -2792,6 +2792,7 @@ export default function AttorneyDashboardShell({ chromeless = false, initialView
               setLienForm={setLienForm}
               handleAddLien={handleAddLien}
               lienItems={lienItems}
+              assessmentId={selectedLead?.assessment?.id ?? null}
             />
           </Suspense>
         )

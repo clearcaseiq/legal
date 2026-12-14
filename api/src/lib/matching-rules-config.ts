@@ -46,7 +46,10 @@ export interface JurisdictionGateOverride {
  * The amount stays administrator-editable, but it is one number for all cases —
  * there is deliberately no way to configure it per claim type.
  */
-export const FLAT_CASE_ROUTING_FEE_CENTS = 75_000
+/** Former commercial price. A saved config at this amount is charged as $1 until it is explicitly restored. */
+export const COMMERCIAL_ROUTING_FEE_CENTS = 75_000
+/** Charged case fee for now. The commercial price remains $750 and is not collected while this hold is in place. */
+export const FLAT_CASE_ROUTING_FEE_CENTS = 100
 
 /** Descriptor for the flat fee, in the shape the checkout and lead views expect. */
 export interface CaseRoutingFee {
@@ -241,6 +244,9 @@ export async function getMatchingRules(): Promise<MatchingRulesConfig> {
           Math.round(Number(parsed.defaultAttorneyResponseDeadlineHours) * 60)
         )
       }
+      if (merged.caseRoutingFeeCents === COMMERCIAL_ROUTING_FEE_CENTS) {
+        merged.caseRoutingFeeCents = FLAT_CASE_ROUTING_FEE_CENTS
+      }
       return merged
     } catch {
       return DEFAULT_MATCHING_RULES
@@ -345,6 +351,7 @@ export function getAttorneyResponseDeadlineMinutes(config: MatchingRulesConfig):
 export function getCaseRoutingFeeCents(config: MatchingRulesConfig): number {
   const configured = Number(config.caseRoutingFeeCents)
   if (!Number.isFinite(configured) || configured < 0) return FLAT_CASE_ROUTING_FEE_CENTS
+  if (configured === COMMERCIAL_ROUTING_FEE_CENTS) return FLAT_CASE_ROUTING_FEE_CENTS
   return Math.round(configured)
 }
 
