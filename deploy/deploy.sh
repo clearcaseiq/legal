@@ -226,6 +226,18 @@ if ! compose run --rm --no-deps -T --entrypoint node api \
   die "prediction-lineage schema is not ready; running containers were left unchanged"
 fi
 
+# Platform priorities (2026-12-14) include a quality_reports unique-index swap
+# that `prisma db push` refuses without --accept-data-loss. Apply the checked-in
+# SQL first so the API entrypoint push is additive-only and QA can boot.
+log "verifying platform-priorities schema"
+if ! compose run --rm --no-deps -T --entrypoint node api \
+  scripts/apply-platform-priorities-schema.mjs; then
+  if [ -n "$PREVIOUS_TAG" ]; then
+    set_tag "$PREVIOUS_TAG"
+  fi
+  die "platform-priorities schema is not ready; running containers were left unchanged"
+fi
+
 log "starting"
 compose up -d
 
