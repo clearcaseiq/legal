@@ -1,0 +1,38 @@
+[
+  {
+    "id": "ca-pi-auto",
+    "query": "California CCP 335.1 personal injury statute of limitations",
+    "jurisdiction": "CA",
+    "expect_any": ["335.1"]
+  },
+  {
+    "id": "ca-medmal",
+    "query": "California CCP 340.5 medical malpractice statute of limitations",
+    "jurisdiction": "CA",
+    "expect_any": ["340.5"]
+  },
+  {
+    "id": "ny-pi",
+    "query": "New York CPLR 214(5) personal injury statute of limitations",
+    "jurisdiction": "NY",
+    "expect_any": ["214(5)", "§ 214", "CVP Law § 214"]
+  },
+  {
+    "id": "tx-pi",
+    "query": "Texas Civil Practice and Remedies Code 16.003 personal injury statute of limitations",
+    "jurisdiction": "TX",
+    "expect_any": ["16.003"]
+  },
+  {
+    "id": "fl-pi",
+    "query": "Florida Statutes 95.11 negligence personal injury statute of limitations",
+    "jurisdiction": "FL",
+    "expect_any": ["95.11"]
+  },
+  {
+    "id": "ca-gov-claim",
+    "query": "California Government Code 911.2 claim presentation deadline personal injury",
+    "jurisdiction": "CA",
+    "expect_any": ["911.2"]
+  }
+]

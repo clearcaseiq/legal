@@ -21,9 +21,10 @@
 # applied to the wrong one, a seed run landed in it instead of production, and
 # its volume consumed disk on a host that has hit ENOSPC during builds.
 #
-# The pgvector tables it held (legal_document_chunks, llm_groundings) belong to
-# apps/ml-service, which only runs in the dev compose file. Restore a pgvector
-# service here if that service is ever deployed.
+# Legal Knowledge retrieval (ml) is optional via Compose profile `ml`.
+# Enable on QA after RDS has CREATE EXTENSION vector and a warm corpus:
+#   docker compose -f docker-compose.deploy.yml --env-file .env.qa --profile ml up -d ml
+# Set ML_SERVICE_URL=http://ml:8000 and ML_RETRIEVAL_ENABLED=true in .env.qa.
 # Bounded logs, applied to every service below.
 #
 # Docker's json-file driver defaults to unlimited size. The API logs every
@@ -105,6 +106,11 @@ services:
       # stays promotable between QA and production.
       TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+      # Legal Knowledge retrieval — leave unset/false until profile `ml` is up.
+      ML_SERVICE_URL: ${ML_SERVICE_URL:-}
+      ML_RETRIEVAL_ENABLED: ${ML_RETRIEVAL_ENABLED:-false}
+      ML_RETRIEVAL_TOP_K: ${ML_RETRIEVAL_TOP_K:-4}
+      ML_PREDICTION_MODE: ${ML_PREDICTION_MODE:-fallback}
     volumes:
       - api_uploads:/app/uploads
     expose:
@@ -218,8 +224,49 @@ services:
     networks:
       - clearcaseiq
 
+  # Optional Legal Knowledge Engine inference + retrieval (profile: ml).
+  # Shares the managed DATABASE_URL; requires pgvector on RDS.
+  ml:
+    profiles: ["ml"]
+    build:
+      context: ./apps/ml-service
+      dockerfile: Dockerfile
+    image: ${ML_IMAGE:-clearcaseiq-ml:local}
+    container_name: clearcaseiq-${DEPLOY_ENV:?DEPLOY_ENV is required (prod or qa)}-ml
+    restart: unless-stopped
+    logging: *default-logging
+    env_file:
+      - .env.${DEPLOY_ENV}
+    environment:
+      PORT: 8000
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required (managed Postgres connection string)}
+      LEGAL_CORPUS_DIR: /app/artifacts/corpus
+      LEGAL_CORPUS_JSONL: /app/artifacts/corpus/legal_corpus.jsonl
+      LEGAL_CORPUS_CACHE_DIR: /app/artifacts/corpus
+      PGVECTOR_TABLE: legal_document_chunks
+      EMBEDDING_MODEL_NAME: BAAI/bge-large-en-v1.5
+      RETRIEVAL_TOP_K: ${ML_RETRIEVAL_TOP_K:-4}
+    volumes:
+      - ml_corpus:/app/artifacts/corpus
+      - ml_models:/app/artifacts/models
+    expose:
+      - "8000"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health').read()"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+    networks:
+      - clearcaseiq
+
 volumes:
   api_uploads:
+  ml_corpus:
+  ml_models:
 
 networks:
   clearcaseiq:

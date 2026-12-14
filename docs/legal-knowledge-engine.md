@@ -163,19 +163,38 @@ python pipelines/ingest_state_statutes.py --states ny,tx,fl,us --pi-only --jsonl
 python pipelines/ingest_state_case_law.py --states ny,tx,fl --pi-only --jsonl-only --limit 2500 --replace
 ```
 
-## Run — warm pgvector (Docker on :5433)
+## Run — warm pgvector
 
-Local PostgreSQL often lacks the `vector` extension. Use the dedicated compose file:
+**Windows native (recommended when Docker Desktop / VMP is blocked):** install
+`pgvector` into local Postgres 16, `CREATE EXTENSION vector`, then:
+
+```powershell
+# From repo root — falls back to :5432 when Docker CLI is missing
+.\scripts\warm-lke-pgvector.ps1
+```
+
+**Docker on :5433** (when Docker Desktop is available):
 
 ```bash
-# From repo root (requires Docker Desktop running)
-"C:\Program Files\Docker\Docker\resources\bin\docker.exe" compose -f docker-compose.pgvector.yml up -d
+# From repo root
+docker compose -f docker-compose.pgvector.yml up -d
 
 cd apps/ml-service
 set DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5433/injury_intelligence
 python pipelines/embed_corpus_jsonl.py --pi-only --sources leginfo_ca,ca_ccr,ca_wcab --limit 20000
-python pipelines/embed_corpus_jsonl.py --pi-only --files statutes_ny.jsonl,statutes_tx.jsonl,statutes_fl.jsonl --jurisdiction "" --limit 15000
+python pipelines/embed_corpus_jsonl.py --pi-only --files statutes_ny.jsonl,statutes_tx.jsonl,statutes_fl.jsonl --jurisdiction= --limit 15000
 ```
+
+### QA deploy path
+
+1. On QA RDS: `CREATE EXTENSION IF NOT EXISTS vector;` then apply
+   `apps/ml-service/sql/init_pgvector.sql`.
+2. Bring up the optional ML service:
+   `docker compose -f docker-compose.deploy.yml --env-file .env.qa --profile ml up -d ml`
+3. In `.env.qa`: `ML_SERVICE_URL=http://ml:8000`, `ML_RETRIEVAL_ENABLED=true`.
+4. Warm embeddings against the QA `DATABASE_URL` (same scripts as local).
+5. Smoke: `python apps/ml-service/scripts/eval_sol_retrieval.py` and
+   `POST /v1/sol/calculate` for CA/NY/TX/FL.
 
 
 ## Run — Legal Data Hunter collectors (other sources)
@@ -246,7 +265,18 @@ python pipelines/embed_corpus_jsonl.py --pi-only --sources courtlistener_ca --li
 `ON CONFLICT (external_id)` makes re-runs safe.
 
 Until pgvector is warm, CA SOL/coach still return citations from
-`api/data/ca-sol-authority.json` (Leginfo public-domain excerpts).
+`api/data/ca-sol-authority.json` / `api/data/sol-authority.json`
+(public-domain excerpts).
+
+## Eval — SOL gold precision@k
+
+```bash
+cd apps/ml-service
+set DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/injury_intelligence
+python scripts/eval_sol_retrieval.py --top-k 5
+```
+
+Gold cases live in `evals/sol_gold.json` (CCP 335.1, CPLR 214(5), TX 16.003, FL 95.11, …).
 
 ## Provenance / license
 
