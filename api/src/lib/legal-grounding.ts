@@ -139,11 +139,17 @@ function toCitation(match: GroundedContextMatch): LegalCitation {
   }
 }
 
-/** A retrieved citation is usable only when that citation is present in the returned source text. */
+/**
+ * A retrieved citation is usable when the citation itself, or its section
+ * number, appears in the title or excerpt. Retrieval often stores the formal
+ * citation separately from a title that only repeats the section.
+ */
 export function citationAppearsInSource(citation: string, sourceText: string): boolean {
   const cite = citation.replace(/\s+/g, ' ').trim().toLowerCase()
-  if (cite.length < 4) return false
-  return sourceText.replace(/\s+/g, ' ').toLowerCase().includes(cite)
+  const hay = sourceText.replace(/\s+/g, ' ').toLowerCase()
+  if (cite.length >= 4 && hay.includes(cite)) return true
+  const sections = cite.match(/\d+(?:\.\d+)+|\d{3,}/g) || []
+  return sections.some((section) => hay.includes(section))
 }
 
 function dedupeCitations(items: LegalCitation[], limit: number): LegalCitation[] {

@@ -87,6 +87,7 @@ describe('lien negotiation', () => {
 describe('citation verification', () => {
   it('keeps a citation only when the source text contains it', () => {
     expect(citationAppearsInSource('Cal. Civ. Proc. Code § 335.1', 'See Cal. Civ. Proc. Code § 335.1.')).toBe(true)
+    expect(citationAppearsInSource('Cal. Code Civ. Proc. § 337.1', 'Code of Civil Procedure § 337.1')).toBe(true)
     expect(citationAppearsInSource('Cal. Civ. Proc. Code § 335.1', 'A nearby statute discusses filing.')).toBe(false)
   })
 })
