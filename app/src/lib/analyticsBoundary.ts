@@ -87,6 +87,8 @@ export const SENSITIVE_ROUTE_PREFIXES = [
   '/respond',
   '/results',
   '/rose',
+  // Signing-session URLs contain a bearer token and document metadata.
+  '/sign',
   '/smart-recommendations',
   '/staff-profile',
   '/video',

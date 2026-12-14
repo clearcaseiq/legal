@@ -15,7 +15,12 @@ import {
 import { isSessionExpired, shouldLockOnResume } from '../lib/sessionLock'
 import { normalizeMobileLanguage, type MobileLanguage } from '../i18n/messages'
 import { clearPushTokenOnLogout, syncPushTokenAfterLogin } from '../lib/push-sync'
-import { IS_PLAINTIFF_APP } from '../lib/appVariant'
+import {
+  APP_VARIANT,
+  IS_PLAINTIFF_APP,
+  isRoleAllowedForVariant,
+  type MobileSessionRole,
+} from '../lib/appVariant'
 
 type User = {
   id: string
@@ -133,17 +138,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     try {
       const { data } = await api.get('/v1/auth/me')
-      const sessionRole = (await SecureStore.getItemAsync('session_role')) as User['role'] | null
+      const sessionRole = (await SecureStore.getItemAsync('session_role')) as MobileSessionRole | null
       const resolvedRole = sessionRole || (IS_PLAINTIFF_APP ? 'plaintiff' : 'attorney')
+      if (!isRoleAllowedForVariant(APP_VARIANT, resolvedRole)) {
+        await apiLogout()
+        setStartupError(
+          APP_VARIANT === 'plaintiff'
+            ? 'This app is for clients. Use ClearCaseIQ Attorney for your firm account.'
+            : 'This app is for attorneys and firm staff. Use ClearCaseIQ for your client account.'
+        )
+        return 'missing_session'
+      }
       setUser({ ...data, role: resolvedRole })
       const lang = await persistPreferredLanguage(data?.preferredLanguage)
       setPreferredLanguageState(lang)
       if (data?.firstName) {
         await SecureStore.setItemAsync('last_login_name', String(data.firstName))
       }
-      if (resolvedRole === 'attorney') {
-        await syncPushTokenAfterLogin()
-      }
+      await syncPushTokenAfterLogin()
       return 'authenticated'
     } catch (err: unknown) {
       setUser(null)
@@ -181,9 +193,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (u?.firstName) {
       await SecureStore.setItemAsync('last_login_name', String(u.firstName))
     }
-    if (role === 'attorney') {
-      await syncPushTokenAfterLogin()
-    }
+    await syncPushTokenAfterLogin()
   }
 
   async function setPreferredLanguage(language: MobileLanguage) {

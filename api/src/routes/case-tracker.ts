@@ -12,6 +12,8 @@ import {
   withProofFiles,
   type ClientDecision,
 } from '../lib/negotiation-client'
+import { statementApprovalState, type ApprovalDecision, type ApprovalRole } from '../lib/trust-accounting'
+import { recordCaseChange } from '../lib/data-authority'
 
 const router = Router()
 
@@ -855,7 +857,16 @@ const plaintiffNegotiationSelect = {
   clientDecision: true,
   clientDecisionNote: true,
   clientDecidedAt: true,
+  clientDecisionExpiresAt: true,
 } as const
+
+function plaintiffNegotiationResponse(record: any, proofById: Awaited<ReturnType<typeof loadProofFiles>>) {
+  const withProof = withProofFiles(record, proofById)
+  return {
+    ...withProof,
+    expiresAt: record.clientDecisionExpiresAt,
+  }
+}
 
 // Negotiation entries the firm shared with the plaintiff for accept/decline.
 // Internal-only fields (adjuster contact, concession math, notes) stay firm-side.
@@ -873,7 +884,7 @@ router.get('/case/:caseId/negotiations', authMiddleware, async (req: AuthRequest
       select: plaintiffNegotiationSelect,
     })
     const proofById = await loadProofFiles(records)
-    res.json({ entries: records.map((r) => withProofFiles(r, proofById)) })
+    res.json({ entries: records.map((r) => plaintiffNegotiationResponse(r, proofById)) })
   } catch (error: any) {
     logger.error('Failed to load plaintiff negotiations', { error: error.message })
     res.status(500).json({ error: 'Failed to load negotiations' })
@@ -927,7 +938,12 @@ router.post('/case/:caseId/negotiations/:eventId/decision', authMiddleware, asyn
 
     // Conditional update so a double-click or a second tab cannot overwrite the first answer.
     const updated = await prisma.negotiationEvent.updateMany({
-      where: { id: req.params.eventId, assessmentId: assessment.id, clientDecision: 'pending' },
+      where: {
+        id: req.params.eventId,
+        assessmentId: assessment.id,
+        clientDecision: 'pending',
+        OR: [{ clientDecisionExpiresAt: null }, { clientDecisionExpiresAt: { gt: new Date() } }],
+      },
       data: { clientDecision: decision, clientDecisionNote: note, clientDecidedAt: new Date() },
     })
     if (!updated.count) {
@@ -946,11 +962,86 @@ router.post('/case/:caseId/negotiations/:eventId/decision', authMiddleware, asyn
       decision,
       note,
     })
-    res.json({ entry: withProofFiles(record, await loadProofFiles([record])) })
+    res.json({ entry: plaintiffNegotiationResponse(record, await loadProofFiles([record])) })
   } catch (error: any) {
     logger.error('Failed to save plaintiff negotiation decision', { error: error.message })
     res.status(500).json({ error: 'Failed to save decision' })
   }
+})
+
+// Settlement statements use the same authenticated claimant ownership pattern as
+// negotiation decisions. Only submitted snapshots are exposed.
+router.get('/case/:caseId/settlement-statements', authMiddleware, async (req: AuthRequest, res) => {
+  const assessment = await prisma.assessment.findFirst({
+    where: { id: req.params.caseId, userId: req.user!.id },
+    select: { id: true },
+  })
+  if (!assessment) return res.status(404).json({ error: 'Case not found' })
+  const statements = await prisma.settlementStatement.findMany({
+    where: { assessmentId: assessment.id, status: { in: ['submitted', 'approved', 'rejected'] } },
+    include: { approvals: { where: { role: 'client' } } },
+    orderBy: { version: 'desc' },
+  })
+  res.json({
+    notice: 'This statement records transactions reported by the firm. ClearCaseIQ does not move or hold funds.',
+    statements: statements.map((statement) => ({
+      id: statement.id,
+      version: statement.version,
+      snapshotHash: statement.snapshotHash,
+      snapshot: JSON.parse(statement.snapshotJson),
+      grossAmount: statement.grossAmount.toString(),
+      netToClient: statement.netToClient.toString(),
+      status: statement.status,
+      clientDecision: statement.approvals[0]?.decision ?? null,
+      submittedAt: statement.submittedAt,
+    })),
+  })
+})
+
+router.post('/case/:caseId/settlement-statements/:statementId/decision', authMiddleware, async (req: AuthRequest, res) => {
+  const decision = String(req.body?.decision || '')
+  if (!['approved', 'rejected'].includes(decision)) {
+    return res.status(400).json({ error: 'decision must be approved or rejected' })
+  }
+  const assessment = await prisma.assessment.findFirst({
+    where: { id: req.params.caseId, userId: req.user!.id },
+    select: { id: true },
+  })
+  if (!assessment) return res.status(404).json({ error: 'Case not found' })
+  const statement = await prisma.settlementStatement.findFirst({
+    where: { id: req.params.statementId, assessmentId: assessment.id, status: 'submitted' },
+  })
+  if (!statement) return res.status(409).json({ error: 'This statement is not waiting for your decision.' })
+  const existing = await prisma.settlementApproval.findUnique({
+    where: { statementId_role: { statementId: statement.id, role: 'client' } },
+  })
+  if (existing) return res.status(409).json({ error: 'You already decided this statement.' })
+  await prisma.settlementApproval.create({
+    data: {
+      statementId: statement.id,
+      role: 'client',
+      decision,
+      actorId: req.user!.id,
+      actorName: req.user!.email,
+      note: typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 2000) || null : null,
+    },
+  })
+  const approvals = await prisma.settlementApproval.findMany({ where: { statementId: statement.id } })
+  const status = statementApprovalState(approvals as Array<{ role: ApprovalRole; decision: ApprovalDecision }>)
+  await prisma.settlementStatement.update({
+    where: { id: statement.id },
+    data: { status, approvedAt: status === 'approved' ? new Date() : null, rejectedAt: status === 'rejected' ? new Date() : null },
+  })
+  await recordCaseChange({
+    assessmentId: assessment.id,
+    source: 'web',
+    action: `settlement_statement_client_${decision}`,
+    entityType: 'settlement_statement',
+    entityId: statement.id,
+    summary: `Client ${decision} settlement statement v${statement.version}`,
+    actor: { type: 'user', id: req.user!.id, label: req.user!.email },
+  })
+  res.json({ ok: true, status })
 })
 
 export default router

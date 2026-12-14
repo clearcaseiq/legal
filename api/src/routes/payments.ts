@@ -12,6 +12,10 @@ import {
   getMatchingRules,
 } from '../lib/matching-rules-config'
 import {
+  LEAD_QUALITY_PILOT_KEY,
+} from '../lib/lead-quality-disputes'
+import { getEffectiveRoutingFee } from '../lib/routing-fee'
+import {
   getStripe,
   webUrl,
   toCents,
@@ -506,8 +510,8 @@ router.post('/platform/routing-fee-session', authMiddleware, async (req: AuthReq
       return res.json({ status: 'not_required', amount: 0, reason: 'attorney_originated' })
     }
 
-    const matchingRules = await getMatchingRules()
-    const caseFee = getCaseRoutingFee(matchingRules)
+    const effectiveFee = await getEffectiveRoutingFee(attorney.id)
+    const { fee: caseFee, pilotEnabled } = effectiveFee
     if (!caseFee) {
       return res.json({ status: 'not_required', amount: 0 })
     }
@@ -521,10 +525,12 @@ router.post('/platform/routing-fee-session', authMiddleware, async (req: AuthReq
       leadId: lead.id,
       assessmentId: lead.assessmentId,
       feeLabel: caseFee.label,
+      ...(pilotEnabled ? { pilot: LEAD_QUALITY_PILOT_KEY } : {}),
     }
     const amount = fromCents(caseFee.priceCents)
-    if (!matchingRules.routingFeePaymentsEnabled || !ENV.STRIPE_SECRET_KEY) {
-      const paymentsDisabled = !matchingRules.routingFeePaymentsEnabled
+    const paymentsEnabled = effectiveFee.paymentsEnabled
+    if (!paymentsEnabled || !ENV.STRIPE_SECRET_KEY) {
+      const paymentsDisabled = !paymentsEnabled
       // Two very different situations were logged identically at `warn`.
       // Payments being switched off is a deliberate configuration choice, but a
       // missing Stripe key while fees are switched ON means the platform
@@ -549,12 +555,12 @@ router.post('/platform/routing-fee-session', authMiddleware, async (req: AuthReq
           attorneyId: attorney.id,
           type: 'routing_fee',
           amount,
-          status: !matchingRules.routingFeePaymentsEnabled ? 'skipped_payments_disabled' : 'skipped_stripe_not_configured',
+          status: !paymentsEnabled ? 'skipped_payments_disabled' : 'skipped_stripe_not_configured',
           metadata: JSON.stringify(metadata),
         },
       })
       return res.json({
-        status: !matchingRules.routingFeePaymentsEnabled ? 'skipped_payments_disabled' : 'skipped_stripe_not_configured',
+        status: !paymentsEnabled ? 'skipped_payments_disabled' : 'skipped_stripe_not_configured',
         amount,
       })
     }

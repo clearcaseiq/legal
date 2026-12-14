@@ -9,11 +9,16 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowLeft, ArrowRight, Download, FileText, FlaskConical, Mail, ShieldAlert, ShieldCheck, X } from 'lucide-react'
 import {
   checkRecordsRequest,
+  enqueueDeliveryJob,
   downloadDraftLetterPdf,
   getLetterTemplates,
   getRecordsRequestPreview,
+  listDeliveryJobs,
+  listDeliveryProviders,
   sendRecordsRequest,
   type CaseLetter,
+  type DeliveryJob,
+  type DeliveryProvider,
   type LetterCheck,
   type LetterTemplateOption,
   type RecordsRequestPreview,
@@ -71,6 +76,9 @@ export default function RecordsRequestModal({
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<null | 'send' | 'pdf' | 'checks'>(null)
   const [error, setError] = useState<string | null>(null)
+  const [deliveryProviders, setDeliveryProviders] = useState<DeliveryProvider[]>([])
+  const [deliveryJobs, setDeliveryJobs] = useState<DeliveryJob[]>([])
+  const [retrievalProvider, setRetrievalProvider] = useState<DeliveryProvider['id'] | ''>('')
   const checksSeq = useRef(0)
 
   const scopeKey = (s: RecordsRequestScope | null, t: string | null) => JSON.stringify([s, t])
@@ -112,7 +120,19 @@ export default function RecordsRequestModal({
     return () => {
       cancelled = true
     }
-  }, [leadId, providerName]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [leadId, providerName])
+
+  useEffect(() => {
+    void Promise.all([listDeliveryProviders(leadId), listDeliveryJobs(leadId)])
+      .then(([providerResult, jobs]) => {
+        setDeliveryProviders(providerResult.providers)
+        setDeliveryJobs(jobs.filter((job) => job.capability === 'records_retrieval').slice(0, 5))
+      })
+      .catch(() => {
+        setDeliveryProviders([])
+        setDeliveryJobs([])
+      })
+  }, [leadId])
 
   const runChecks = async () => {
     if (!scope) return
@@ -138,7 +158,7 @@ export default function RecordsRequestModal({
     if (step !== 2) return
     const t = window.setTimeout(() => void runChecks(), 350)
     return () => window.clearTimeout(t)
-  }, [step, delivery, email]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [step, delivery, email])
 
   const goNext = async () => {
     if (step === 0) {
@@ -178,6 +198,15 @@ export default function RecordsRequestModal({
         acknowledgeWarnings: ack,
         ...(delivery === 'email' ? { recipientEmail: email.trim() } : {}),
       })
+      if (retrievalProvider) {
+        const queued = await enqueueDeliveryJob(leadId, {
+          providerId: retrievalProvider,
+          capability: 'records_retrieval',
+          caseLetterId: result.letter.id,
+          containsPhi: true,
+        })
+        setDeliveryJobs((jobs) => [queued.job, ...jobs.filter((job) => job.id !== queued.job.id)].slice(0, 5))
+      }
       if (delivery === 'download') {
         await saveLetterPdf(leadId, result.letter.id, `Records-Request-${providerName.replace(/[^a-z0-9]+/gi, '-')}.pdf`)
       }
@@ -507,6 +536,41 @@ export default function RecordsRequestModal({
                     The case keeps who approved this request, the checklist below and when it went out. Records uploaded through the secure link
                     file into the case and feed the medical chronology.
                   </p>
+                </section>
+                <section className="rounded-xl border border-slate-200 p-3">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Records retrieval pilot</h3>
+                  <select
+                    value={retrievalProvider}
+                    onChange={(e) => setRetrievalProvider(e.target.value as DeliveryProvider['id'] | '')}
+                    className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="">Manual follow-up (default)</option>
+                    {deliveryProviders
+                      .filter((provider) => provider.capabilities.includes('records_retrieval'))
+                      .map((provider) => (
+                        <option
+                          key={provider.id}
+                          value={provider.id}
+                          disabled={!provider.enabled || !provider.hipaaCapable}
+                        >
+                          {provider.label}
+                          {!provider.enabled ? ' — not enabled for this firm' : !provider.hipaaCapable ? ' — not HIPAA-capable' : ''}
+                        </option>
+                      ))}
+                  </select>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Automated retrieval is off by default. PHI can only use a firm-enabled HIPAA-capable provider; download, email, fax, and mail remain available.
+                  </p>
+                  {deliveryJobs.length ? (
+                    <div className="mt-2 space-y-1 border-t border-slate-100 pt-2">
+                      {deliveryJobs.map((job) => (
+                        <p key={job.id} className="flex justify-between gap-2 text-xs">
+                          <span>{job.providerId.replace(/_/g, ' ')}</span>
+                          <span className="font-semibold text-slate-700">{job.status.replace(/_/g, ' ')}</span>
+                        </p>
+                      ))}
+                    </div>
+                  ) : null}
                 </section>
               </div>
               <div className="space-y-2">

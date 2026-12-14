@@ -614,10 +614,14 @@ function PlaintiffHomeScreen() {
     return (
       <ScreenState
         title="No case linked yet"
-        message="Once you complete intake and save your case to your account, your mobile case summary will show up here."
+        message="Complete the secure intake to start a case, then return here for updates."
         icon="document-text-outline"
-        actionLabel={error ? 'Try again' : undefined}
-        onAction={error ? () => { setLoading(true); void loadPlaintiffDashboard() } : undefined}
+        actionLabel={error ? 'Try again' : 'Start intake'}
+        onAction={
+          error
+            ? () => { setLoading(true); void loadPlaintiffDashboard() }
+            : () => router.push('/(app)/intake')
+        }
       />
     )
   }
@@ -662,7 +666,22 @@ function PlaintiffHomeScreen() {
       }
     >
       <Text style={styles.greeting}>{user?.firstName ? `Hi, ${user.firstName}` : 'Your case'}</Text>
-      <Text style={styles.subGreeting}>Your answers right now</Text>
+      <Text style={styles.subGreeting}>Your case, documents, offers, and next steps</Text>
+
+      <View style={styles.plaintiffQuickActions}>
+        <TouchableOpacity style={styles.plaintiffQuickAction} onPress={() => router.push('/(app)/intake')}>
+          <Ionicons name="clipboard-outline" size={21} color={colors.primary} />
+          <Text style={styles.plaintiffQuickActionText}>Intake</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.plaintiffQuickAction} onPress={() => router.push('/(app)/offers')}>
+          <Ionicons name="cash-outline" size={21} color={colors.primary} />
+          <Text style={styles.plaintiffQuickActionText}>Offers</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.plaintiffQuickAction} onPress={() => router.push('/(app)/(tabs)/messages')}>
+          <Ionicons name="chatbubbles-outline" size={21} color={colors.primary} />
+          <Text style={styles.plaintiffQuickActionText}>Messages</Text>
+        </TouchableOpacity>
+      </View>
 
       {error ? <InlineErrorBanner message={error} onAction={() => { setLoading(true); void loadPlaintiffDashboard() }} /> : null}
 
@@ -1178,6 +1197,19 @@ const styles = StyleSheet.create({
     marginTop: space.md,
   },
   plaintiffGrid: { gap: space.md, marginBottom: space.lg },
+  plaintiffQuickActions: { flexDirection: 'row', gap: space.sm, marginBottom: space.lg },
+  plaintiffQuickAction: {
+    flex: 1,
+    minHeight: 72,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: colors.card,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  plaintiffQuickActionText: { fontSize: 13, fontWeight: '800', color: colors.text },
   plaintiffMetricCard: {
     backgroundColor: colors.card,
     borderRadius: radii.lg,

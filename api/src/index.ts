@@ -34,11 +34,13 @@ import { runInboundSyncSweep, SYNC_INTERVAL_MS } from './lib/cms/inbound-sync-sw
 import { runEvidenceProcessingSweep } from './lib/evidence-processing-sweep'
 import { sweepDemandPackages } from './lib/demand-package-jobs'
 import { sweepDataExports } from './lib/data-export-jobs'
+import { sweepDeliveryJobs } from './lib/delivery/jobs'
 import { runInsuranceFollowUps } from './lib/insurance-workbench'
 import { reconcileAllAttorneyRatingAggregates } from './lib/attorney-rating-aggregates'
 import { beginSweep, registerSweep } from './lib/ops-status'
 import { startSchedulerLeadership, stopSchedulerLeadership } from './lib/scheduler-leader'
 import { closeRealtime, initRealtime } from './lib/realtime'
+import { createCalibrationRun, hydratePersistedCalibration } from './lib/correction-learning'
 
 if (initErrorReporting()) {
   logger.info('Error reporting enabled (Sentry)')
@@ -75,6 +77,35 @@ let demandPackageTimer: NodeJS.Timeout | null = null
 let dataExportTimer: NodeJS.Timeout | null = null
 let insuranceFollowUpTimer: NodeJS.Timeout | null = null
 let intakeLeadIpPurgeTimer: NodeJS.Timeout | null = null
+let correctionRecalibrationTimer: NodeJS.Timeout | null = null
+let deliveryJobTimer: NodeJS.Timeout | null = null
+
+async function runCorrectionRecalibrationLoop(trigger: 'startup' | 'interval') {
+  const sweep = beginSweep('correction-recalibration')
+  try {
+    const run = await createCalibrationRun(null)
+    sweep.succeed()
+    logger.info('Governed recalibration candidate created', { trigger, runId: run.id })
+  } catch (error) {
+    sweep.fail(error)
+    logger.warn('Governed recalibration candidate was not created', { trigger, error })
+  }
+}
+
+function startCorrectionRecalibrationLoop() {
+  const intervalMs = 24 * 60 * 60 * 1000
+  if (!ENV.CORRECTION_RECALIBRATION_SCHEDULER_ENABLED) {
+    registerSweep('correction-recalibration', { label: 'Governed valuation recalibration', enabled: false })
+    return
+  }
+  registerSweep('correction-recalibration', {
+    label: 'Governed valuation recalibration',
+    enabled: true,
+    intervalMs,
+  })
+  void runCorrectionRecalibrationLoop('startup')
+  correctionRecalibrationTimer = setInterval(() => void runCorrectionRecalibrationLoop('interval'), intervalMs)
+}
 
 async function runCalendarWebhookRenewalSweep(trigger: 'startup' | 'interval') {
   const sweep = beginSweep('calendar-webhook-renewal')
@@ -797,6 +828,27 @@ function startDataExportLoop() {
   }, intervalMs)
 }
 
+async function runDeliveryJobLoop(trigger: 'startup' | 'interval') {
+  const sweep = beginSweep('delivery-jobs')
+  try {
+    const result = await sweepDeliveryJobs()
+    sweep.succeed()
+    if (result.processed || trigger === 'startup') {
+      logger.info('Delivery job sweep completed', { trigger, ...result })
+    }
+  } catch (error) {
+    sweep.fail(error)
+    logger.error('Delivery job sweep failed', { trigger, error })
+  }
+}
+
+function startDeliveryJobLoop() {
+  const intervalMs = 60 * 1000
+  registerSweep('delivery-jobs', { label: 'Outbound delivery and retrieval', enabled: true, intervalMs })
+  void runDeliveryJobLoop('startup')
+  deliveryJobTimer = setInterval(() => void runDeliveryJobLoop('interval'), intervalMs)
+}
+
 function startEvidenceProcessingLoop() {
   const intervalMs = 5 * 60 * 1000
   registerSweep('evidence-processing-retry', {
@@ -862,6 +914,7 @@ function startIntakeLeadIpPurgeLoop() {
 }
 
 function startBackgroundLoops() {
+  startCorrectionRecalibrationLoop()
   startInsuranceFollowUpLoop()
   startIntakeLeadIpPurgeLoop()
   startCalendarWebhookRenewalLoop()
@@ -889,6 +942,7 @@ function startBackgroundLoops() {
   startEvidenceProcessingLoop()
   startDemandPackageLoop()
   startDataExportLoop()
+  startDeliveryJobLoop()
 }
 
 const leadershipHandlers = {
@@ -898,6 +952,9 @@ const leadershipHandlers = {
 
 const server = app.listen(ENV.PORT, ENV.HOST, () => {
   logger.info(`API server listening on http://${ENV.HOST}:${ENV.PORT}`)
+  void hydratePersistedCalibration()
+    .then((version) => logger.info('Persisted valuation calibration hydrated', { version }))
+    .catch((error) => logger.error('Failed to hydrate persisted valuation calibration', { error }))
   // Heal any stale attorney rating aggregates left by reviews created before
   // the on-write sync existed, so ratings render everywhere (CP-308/321/326).
   void reconcileAllAttorneyRatingAggregates()
@@ -943,8 +1000,11 @@ function stopBackgroundLoops() {
   if (dataExportTimer) clearInterval(dataExportTimer)
   if (insuranceFollowUpTimer) clearInterval(insuranceFollowUpTimer)
   if (intakeLeadIpPurgeTimer) clearInterval(intakeLeadIpPurgeTimer)
+  if (correctionRecalibrationTimer) clearInterval(correctionRecalibrationTimer)
+  if (deliveryJobTimer) clearInterval(deliveryJobTimer)
   insuranceFollowUpTimer = null
   intakeLeadIpPurgeTimer = null
+  correctionRecalibrationTimer = null
   calendarWebhookRenewalTimer = null
   appointmentEngagementTimer = null
   notificationRetryTimer = null
@@ -969,6 +1029,7 @@ function stopBackgroundLoops() {
   evidenceProcessingTimer = null
   demandPackageTimer = null
   dataExportTimer = null
+  deliveryJobTimer = null
 }
 
 function closeHttpServer() {

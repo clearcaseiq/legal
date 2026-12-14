@@ -195,9 +195,12 @@ import { resolveSchedulingTimezone } from '../lib/scheduling-timezone'
 import { hasAppointmentConflict } from '../lib/availability-slots'
 import { buildCaseAwareMessageTemplates, buildCaseCommandCenter } from '../lib/case-command-center'
 import { ensurePredictionsForAssessments } from '../lib/prediction-materializer'
+import { materializePredictionDiscrepancy } from '../lib/correction-learning'
 import { computeSettlement, estimateAttorneyFee, isFeeOutstanding, parsePredictedMedian } from '../lib/settlement'
+import { canDisburseWithStatement, canMutateTrust, fromCents, toCents } from '../lib/trust-accounting'
 import {
   firmAllows,
+  isMemberlessFirm,
   resolveFirmAccess,
   resolveMemberAccess,
   schedulableFirmAttorneysWhere,
@@ -1679,6 +1682,7 @@ const negotiationEventSelect = {
   clientDecision: true,
   clientDecisionNote: true,
   clientDecidedAt: true,
+  clientDecisionExpiresAt: true,
   createdByName: true,
   createdAt: true,
   updatedAt: true,
@@ -12578,7 +12582,7 @@ router.get('/leads/:leadId/settlement', authMiddleware, async (req: any, res) =>
       return res.status(auth.error.status).json({ error: auth.error.message })
     }
     const result = await computeSettlement(auth.lead.assessmentId)
-    res.json(result)
+    res.json({ ...result, assessmentId: auth.lead.assessmentId })
   } catch (error: any) {
     logger.error('Failed to compute settlement', { error: error.message })
     res.status(500).json({ error: 'Failed to compute settlement' })
@@ -12632,7 +12636,7 @@ router.patch('/leads/:leadId/settlement', authMiddleware, async (req: any, res) 
     })
 
     const result = await computeSettlement(lead.assessmentId)
-    res.json(result)
+    res.json({ ...result, assessmentId: lead.assessmentId })
   } catch (error: any) {
     logger.error('Failed to update settlement scenario', { error: error.message })
     res.status(500).json({ error: 'Failed to update settlement scenario' })
@@ -12658,6 +12662,21 @@ router.post('/leads/:leadId/settlement/status', authMiddleware, firmGate('manage
     const target = String(req.body?.status || '').toLowerCase()
     if (!['finalized', 'disbursed', 'draft'].includes(target)) {
       return res.status(400).json({ error: 'status must be finalized, disbursed, or draft' })
+    }
+    if (target === 'disbursed') {
+      const member = await resolveMemberAccess(prisma as any, req.user)
+      const firmId = attorney?.lawFirmId || auth.firmMember?.lawFirmId || null
+      const permitted = member
+        ? canMutateTrust({ membershipStatus: 'active', permissions: member.permissions })
+        : canMutateTrust({
+            assignedAttorney: Boolean(attorney),
+            memberlessFirm: !firmId || await isMemberlessFirm(prisma as any, firmId),
+          })
+      if (!permitted) {
+        return res.status(403).json({
+          error: 'Active firm membership with financial or case-management permission is required.',
+        })
+      }
     }
 
     const current = await prisma.settlementScenario.findUnique({
@@ -12696,6 +12715,23 @@ router.post('/leads/:leadId/settlement/status', authMiddleware, firmGate('manage
     }
     if (target === 'disbursed' && current?.status !== 'finalized' && current?.status !== 'disbursed') {
       return res.status(400).json({ error: 'Finalize the settlement before marking it disbursed.' })
+    }
+    if (target === 'disbursed' && process.env.TRUST_ACCOUNTING_LEGACY_BYPASS !== 'true') {
+      const latest = await prisma.settlementStatement.findFirst({
+        where: { assessmentId: lead.assessmentId, status: { not: 'void' } },
+        include: { approvals: true },
+        orderBy: { version: 'desc' },
+      })
+      if (!canDisburseWithStatement({
+        statement: latest,
+        latestVersion: latest?.version,
+        approvals: latest?.approvals,
+      })) {
+        return res.status(409).json({
+          code: 'SETTLEMENT_STATEMENT_APPROVAL_REQUIRED',
+          error: 'The current settlement statement must be approved by both the client and attorney before disbursement.',
+        })
+      }
     }
 
     const actorName = requestActorName(req.user)
@@ -12750,7 +12786,7 @@ router.post('/leads/:leadId/settlement/status', authMiddleware, firmGate('manage
     void syncCaseStage(lead.assessmentId, { source: 'attorney' })
 
     const result = await computeSettlement(lead.assessmentId)
-    res.json(result)
+    res.json({ ...result, assessmentId: lead.assessmentId })
   } catch (error: any) {
     logger.error('Failed to update settlement status', { error: error.message })
     res.status(500).json({ error: 'Failed to update settlement status' })
@@ -13183,6 +13219,51 @@ router.get('/leads/:leadId/prediction-review', authMiddleware, async (req: any, 
   }
 })
 
+// Read-only governance note. Deliberately returns no case facts, review text,
+// attorney identity, or training snapshot.
+router.get('/leads/:leadId/prediction-review/impact', authMiddleware, async (req: any, res) => {
+  try {
+    const auth = await getAuthorizedLead(req, req.params.leadId, { allowFirmMember: true })
+    if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
+    const actingAttorney = await resolveActingAttorney(auth)
+    if (!actingAttorney) return res.status(403).json({ error: 'No attorney is assigned to this case.' })
+    const prediction = await prisma.prediction.findFirst({
+      where: { assessmentId: auth.lead.assessmentId },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, modelVersion: true },
+    })
+    if (!prediction) return res.status(404).json({ error: 'No prediction is available for this case.' })
+    const review = await prisma.attorneyCaseReview.findUnique({
+      where: { attorneyId_predictionId: { attorneyId: actingAttorney.id, predictionId: prediction.id } },
+      select: { predictionDiscrepancy: { select: { status: true, severity: true } } },
+    })
+    const deployed = await prisma.calibrationRun.findFirst({
+      where: { status: 'deployed' },
+      orderBy: { deployedAt: 'desc' },
+      select: { candidateVersion: true, deployedAt: true },
+    })
+    res.json({
+      impact: review?.predictionDiscrepancy
+        ? {
+            reviewStatus: review.predictionDiscrepancy.status,
+            severity: review.predictionDiscrepancy.severity,
+            currentCalibrationVersion: deployed?.candidateVersion ?? null,
+            deployedAt: deployed?.deployedAt ?? null,
+            note:
+              review.predictionDiscrepancy.status === 'approved'
+                ? 'This correction was approved as a purpose-limited learning example. It does not change this case prediction.'
+                : review.predictionDiscrepancy.status === 'dismissed'
+                  ? 'This correction was reviewed and was not used for calibration.'
+                  : 'This correction is awaiting governance review and does not change this case prediction.',
+          }
+        : null,
+    })
+  } catch (error: any) {
+    logger.error('Failed to load correction impact note', { error: error.message })
+    res.status(500).json({ error: 'Failed to load correction impact.' })
+  }
+})
+
 router.put('/leads/:leadId/prediction-review', authMiddleware, async (req: any, res) => {
   try {
     const auth = await getAuthorizedLead(req, req.params.leadId, { staffCan: 'manage' })
@@ -13237,6 +13318,13 @@ router.put('/leads/:leadId/prediction-review', authMiddleware, async (req: any, 
         ...data,
       },
       update: data,
+    })
+    await materializePredictionDiscrepancy(review.id).catch((error: any) => {
+      logger.error('Failed to materialize prediction discrepancy', {
+        reviewId: review.id,
+        predictionId: prediction.id,
+        error: error?.message,
+      })
     })
     await recordCaseChange({
       assessmentId: auth.lead.assessmentId,
@@ -15555,6 +15643,22 @@ router.patch('/leads/:leadId/tasks/:id', authMiddleware, async (req: any, res) =
     if (!existing || existing.assessmentId !== auth.lead.assessmentId) {
       return res.status(404).json({ error: 'Task not found' })
     }
+    if (
+      status === 'done' &&
+      existing.milestoneType === 'closeout' &&
+      String(existing.title).toLowerCase().includes('record final case outcome')
+    ) {
+      const outcome = await prisma.caseOutcome.findFirst({
+        where: { assessmentId: auth.lead.assessmentId },
+        select: { id: true },
+      })
+      if (!outcome) {
+        return res.status(409).json({
+          error: 'Record the final case outcome before completing this close-out task.',
+          code: 'FINAL_OUTCOME_REQUIRED',
+        })
+      }
+    }
 
     // Only when the caller is actually changing the date. An already-overdue task
     // — an expired SOL, say — stays editable in every other respect (CP-479).
@@ -16678,11 +16782,16 @@ router.post('/leads/:leadId/negotiations', authMiddleware, async (req: any, res)
       acceptanceRationale,
       terms,
       proofFileIds,
-      shareWithClient
+      shareWithClient,
+      decisionExpiresAt,
     } = req.body
 
     if (!eventType) {
       return res.status(400).json({ error: 'eventType is required' })
+    }
+    const parsedDecisionExpiry = decisionExpiresAt ? new Date(decisionExpiresAt) : null
+    if (parsedDecisionExpiry && Number.isNaN(parsedDecisionExpiry.getTime())) {
+      return res.status(400).json({ error: 'decisionExpiresAt must be a valid date' })
     }
 
     const proofIds = await sanitizeProofFileIds(lead.assessmentId, proofFileIds)
@@ -16691,7 +16800,13 @@ router.post('/leads/:leadId/negotiations', authMiddleware, async (req: any, res)
       data: {
         terms: terms ? String(terms) : null,
         proofFileIds: proofIds.length ? JSON.stringify(proofIds) : null,
-        ...(share ? { sharedWithClientAt: new Date(), clientDecision: 'pending' } : {}),
+        ...(share
+          ? {
+              sharedWithClientAt: new Date(),
+              clientDecision: 'pending',
+              clientDecisionExpiresAt: parsedDecisionExpiry,
+            }
+          : {}),
         createdById: req.user?.id ?? null,
         createdByName:
           `${req.user?.firstName || ''} ${req.user?.lastName || ''}`.trim() || req.user?.email || null,
@@ -16765,7 +16880,8 @@ router.patch('/leads/:leadId/negotiations/:id', authMiddleware, async (req: any,
       acceptanceRationale,
       terms,
       proofFileIds,
-      shareWithClient
+      shareWithClient,
+      decisionExpiresAt,
     } = req.body
 
     const existing = await prisma.negotiationEvent.findFirst({
@@ -16775,6 +16891,13 @@ router.patch('/leads/:leadId/negotiations/:id', authMiddleware, async (req: any,
     if (!existing) return res.status(404).json({ error: 'Negotiation entry not found' })
     // Re-sharing reopens the question, e.g. after the carrier revises its terms.
     const share = Boolean(shareWithClient) && existing.clientDecision !== 'pending'
+    const parsedDecisionExpiry =
+      decisionExpiresAt === undefined || decisionExpiresAt === null || decisionExpiresAt === ''
+        ? null
+        : new Date(decisionExpiresAt)
+    if (parsedDecisionExpiry && Number.isNaN(parsedDecisionExpiry.getTime())) {
+      return res.status(400).json({ error: 'decisionExpiresAt must be a valid date' })
+    }
     const proofIds = proofFileIds !== undefined ? await sanitizeProofFileIds(lead.assessmentId, proofFileIds) : null
 
     const record = await prisma.negotiationEvent.update({
@@ -16788,7 +16911,11 @@ router.patch('/leads/:leadId/negotiations/:id', authMiddleware, async (req: any,
               clientDecision: 'pending',
               clientDecisionNote: null,
               clientDecidedAt: null,
+              clientDecisionExpiresAt: parsedDecisionExpiry,
             }
+          : {}),
+        ...(!share && decisionExpiresAt !== undefined
+          ? { clientDecisionExpiresAt: parsedDecisionExpiry }
           : {}),
         ...(eventType !== undefined ? { eventType } : {}),
         ...(amount !== undefined ? { amount: amount ? Number(amount) : null } : {}),
@@ -20264,6 +20391,67 @@ router.post('/leads/:leadId/close', authMiddleware, firmGate('manage'), async (r
       return res.status(400).json({ error: 'Invalid close reason' })
     }
     const reason = rawReason ?? null
+    const finalOutcome = req.body?.finalOutcome
+    if (['settled', 'verdict'].includes(String(reason))) {
+      const amount = Number(finalOutcome?.grossAmount)
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return res.status(400).json({
+          error: 'A positive final amount is required for a settlement or verdict.',
+          code: 'FINAL_OUTCOME_REQUIRED',
+        })
+      }
+    }
+    const outcomeType =
+      reason === 'settled'
+        ? 'settlement'
+        : reason === 'verdict'
+          ? 'verdict'
+          : reason === 'client_withdrew'
+            ? 'withdrawn'
+            : 'dismissed'
+    await recordCaseOutcome({
+      assessmentId: lead.assessmentId,
+      outcomeType,
+      grossAmount: finalOutcome?.grossAmount == null ? null : Number(finalOutcome.grossAmount),
+      netToClient: finalOutcome?.netToClient == null ? null : Number(finalOutcome.netToClient),
+      resolvedAt: finalOutcome?.resolvedAt || new Date(),
+      source: 'attorney_reported',
+      evidenceMetadata: finalOutcome?.evidenceMetadata ?? null,
+      verificationProvenance: {
+        capturedAtCloseout: true,
+        userId: req.user?.id ?? null,
+      },
+      notes: finalOutcome?.notes || null,
+    })
+    const approvedTrustEntries = await prisma.trustLedgerEntry.findMany({
+      where: { assessmentId: lead.assessmentId, status: 'approved' },
+      select: { entryType: true, amount: true },
+    })
+    const trustBalanceCents = approvedTrustEntries.reduce((sum, entry) => {
+      const cents = toCents(entry.amount)
+      return sum + (entry.entryType === 'credit' ? cents : -cents)
+    }, 0n)
+    if (trustBalanceCents !== 0n) {
+      const title = 'Resolve nonzero trust balance before completing close-out'
+      const existing = await prisma.caseTask.findFirst({ where: { assessmentId: lead.assessmentId, title } })
+      if (!existing) {
+        await prisma.caseTask.create({
+          data: {
+            assessmentId: lead.assessmentId,
+            title,
+            taskType: 'milestone',
+            milestoneType: 'closeout',
+            status: 'open',
+            priority: 'high',
+            escalationLevel: 'warning',
+            assignedRole: 'attorney',
+            notes: `Firm-reported trust balance is ${fromCents(trustBalanceCents)}. Reconcile the ledger; this warning does not block closing.`,
+            createdById: req.user?.id ?? null,
+            createdByName: requestActorName(req.user),
+          },
+        })
+      }
+    }
     await prisma.assessment.update({
       where: { id: lead.assessmentId },
       data: { status: 'closed', closedAt: new Date() },
@@ -20283,7 +20471,13 @@ router.post('/leads/:leadId/close', authMiddleware, firmGate('manage'), async (r
       attorneyId: lead.assignedAttorneyId ?? auth.attorney?.id ?? null,
       reason,
     })
-    res.json({ ok: true, caseStage: stage })
+    res.json({
+      ok: true,
+      caseStage: stage,
+      ...(trustBalanceCents !== 0n
+        ? { warning: `Case closed with a nonzero firm-reported trust balance of ${fromCents(trustBalanceCents)}; a reconciliation task was created.` }
+        : {}),
+    })
   } catch (error: any) {
     logger.error('Failed to close case', { error: error.message, leadId: req.params.leadId })
     res.status(500).json({ error: 'Failed to close case' })
@@ -20617,7 +20811,7 @@ router.post('/leads/:leadId/decision', authMiddleware, async (req: any, res) => 
 
     if (
       decision === 'accept' &&
-      (await isRoutingFeeDue(existingLead)) &&
+      (await isRoutingFeeDue(existingLead, attorneyId)) &&
       !(await hasSettledRoutingFee(attorneyId, leadId))
     ) {
       return res.status(402).json({

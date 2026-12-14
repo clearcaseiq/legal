@@ -3,16 +3,18 @@ import * as Notifications from 'expo-notifications'
 import * as Haptics from 'expo-haptics'
 import { useRouter } from 'expo-router'
 import { navigateAttorneyQueueItem, openMobileTarget, type QueueActionType } from '../lib/attorneyQueueNav'
-import { caseTarget, mobileTargetForNotification } from '../lib/webRoutes'
+import { caseTarget, mobileTargetForNotification, plaintiffTargetForNotification } from '../lib/webRoutes'
 import { useAttorneyDashboardData } from '../contexts/AttorneyDashboardContext'
 import { ACCEPT_LEAD_ACTION, DECLINE_LEAD_ACTION } from '../contexts/NotificationContext'
 import { runOrQueue } from '../lib/offlineQueue'
+import { useAuth } from '../contexts/AuthContext'
 
 /**
  * Handles notification taps for deep linking (must render under the authenticated app stack).
  */
 export function PushNavigationHandler() {
   const router = useRouter()
+  const { user } = useAuth()
   const { refresh } = useAttorneyDashboardData()
 
   useEffect(() => {
@@ -23,6 +25,12 @@ export function PushNavigationHandler() {
     const handleResponse = (response: Notifications.NotificationResponse) => {
       const data = response.notification.request.content.data as Record<string, string> | undefined
       const actionId = response.actionIdentifier
+
+      if (user?.role === 'plaintiff') {
+        const target = plaintiffTargetForNotification(data || {})
+        if (target) openMobileTarget(target)
+        return
+      }
 
       // One-tap Accept from the notification's action button.
       if (actionId === ACCEPT_LEAD_ACTION && data?.leadId) {
@@ -108,7 +116,7 @@ export function PushNavigationHandler() {
 
     const sub = Notifications.addNotificationResponseReceivedListener(handleResponse)
     return () => sub.remove()
-  }, [refresh, router])
+  }, [refresh, router, user?.role])
 
   return null
 }

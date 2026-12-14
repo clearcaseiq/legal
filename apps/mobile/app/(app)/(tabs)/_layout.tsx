@@ -12,7 +12,7 @@ export default function TabsLayout() {
   const isAttorney = user?.role !== 'plaintiff'
   const { data, refresh } = useAttorneyDashboardData()
   const msgUnread = data?.messagingSummary?.unreadCount || 0
-  const accountTitle = tMobile(preferredLanguage, 'myProfile')
+  const accountTitle = isAttorney ? tMobile(preferredLanguage, 'myProfile') : 'Account'
 
   useEffect(() => {
     if (!isAttorney) {
@@ -70,12 +70,12 @@ export default function TabsLayout() {
           <TouchableOpacity
             onPress={() => router.replace('/(app)/(tabs)')}
             accessibilityRole="button"
-            accessibilityLabel="Back to dashboard"
+            accessibilityLabel={isAttorney ? 'Back to dashboard' : 'Back to home'}
             hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             style={{ paddingHorizontal: space.md, flexDirection: 'row', alignItems: 'center', gap: 4 }}
           >
             <Ionicons name="home-outline" size={21} color="#fff" />
-            <Text style={{ color: '#fff', fontSize: 13, fontWeight: '700' }}>Dashboard</Text>
+            <Text style={{ color: '#fff', fontSize: 13, fontWeight: '700' }}>{isAttorney ? 'Dashboard' : 'Home'}</Text>
           </TouchableOpacity>
         ),
       }}

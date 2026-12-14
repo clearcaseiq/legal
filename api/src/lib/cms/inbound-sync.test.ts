@@ -319,6 +319,71 @@ describe('what it refuses to import', () => {
     expect(createExternalWriteProposal).not.toHaveBeenCalled()
   })
 
+  it('proposes closure and configured outcome fields without overwriting the case', async () => {
+    connectionOverrides = {
+      config: JSON.stringify({
+        inboundSyncEnabled: true,
+        inboundOutcomeMapping: {
+          amountField: 'custom.final_amount',
+          dateField: 'custom.resolved_on',
+        },
+      }),
+    }
+    findExistingImportedCase.mockResolvedValue({ id: 'asm-existing' })
+    vi.mocked(prisma.assessment.findUnique).mockResolvedValue({
+      claimType: 'auto',
+      status: 'retained',
+      venueState: 'CA',
+      venueCounty: null,
+      facts: JSON.stringify({
+        incident: { date: '2026-03-04', narrative: 'Rear-ended at a stoplight' },
+      }),
+      revision: 4,
+      caseOutcomes: [],
+    } as any)
+    onePage([
+      matter({
+        status: 'Settled',
+        raw: { custom: { final_amount: 225000, resolved_on: '2026-10-12' } },
+      }),
+    ])
+
+    const result = await syncConnectionInbound({ connectionId: 'conn-1' })
+
+    expect(result.updatesProposed).toBe(3)
+    expect(createExternalWriteProposal.mock.calls.map((call) => call[0].field)).toEqual([
+      'status',
+      'outcome.grossAmount',
+      'outcome.resolvedAt',
+    ])
+    expect(prisma.assessment.update).not.toHaveBeenCalled()
+    expect(prisma.caseOutcome.create).not.toHaveBeenCalled()
+  })
+
+  it('dedupes a pending CMS closure proposal', async () => {
+    findExistingImportedCase.mockResolvedValue({ id: 'asm-existing' })
+    vi.mocked(prisma.assessment.findUnique).mockResolvedValue({
+      claimType: 'auto',
+      status: 'retained',
+      venueState: 'CA',
+      venueCounty: null,
+      facts: JSON.stringify({
+        incident: { date: '2026-03-04', narrative: 'Rear-ended at a stoplight' },
+      }),
+      revision: 4,
+      caseOutcomes: [],
+    } as any)
+    vi.mocked(prisma.externalWriteProposal.findMany).mockResolvedValue([
+      { field: 'status', proposedValue: 'closed' },
+    ] as any)
+    onePage([matter({ status: 'Closed' })])
+
+    const result = await syncConnectionInbound({ connectionId: 'conn-1' })
+
+    expect(result.updatesProposed).toBe(0)
+    expect(createExternalWriteProposal).not.toHaveBeenCalled()
+  })
+
   it('keeps going when one matter fails to create', async () => {
     onePage([matter(), matter({ externalId: 'm-2' })])
     createAttorneyOwnedCase

@@ -17,6 +17,7 @@ import {
   type LetterUse,
 } from '../../lib/api'
 import { LetterChecklist, openPdfBlob } from './LetterSafeguards'
+import DeliveryStatusPanel from './DeliveryStatusPanel'
 
 type SendResult = { letter: CaseLetter; emailed: boolean; tasksCompleted: number }
 
@@ -118,7 +119,7 @@ export default function LetterComposerModal({
     return () => {
       cancelled = true
     }
-  }, [previewKey, templateId, templatesReady]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [previewKey, templateId, templatesReady])
 
   const pickTemplate = (next: string | null) => {
     if (next === templateId) return
@@ -268,6 +269,7 @@ export default function LetterComposerModal({
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-100"
             />
           </label>
+          <DeliveryStatusPanel leadId={leadId} />
           {error ? <p className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p> : null}
         </div>
 

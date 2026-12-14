@@ -28,6 +28,19 @@ function resolveApiUrl() {
 
 export const API_URL = resolveApiUrl()
 
+export type CorrectionImpact = {
+  reviewStatus: 'pending' | 'approved' | 'dismissed'
+  severity: 'low' | 'medium' | 'high' | 'critical'
+  currentCalibrationVersion: string | null
+  deployedAt: string | null
+  note: string
+}
+
+export async function getCorrectionImpact(leadId: string): Promise<CorrectionImpact | null> {
+  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/prediction-review/impact`)
+  return data.impact
+}
+
 export function toAbsoluteApiUrl(url: string) {
   if (!url) return API_URL
   if (/^https?:\/\//i.test(url)) return url
@@ -840,6 +853,52 @@ export async function unregisterAttorneyPushToken(expoPushToken: string) {
   })
 }
 
+// The server route predates the claimant app, but it binds devices to the
+// authenticated User row and is safe for either mobile role.
+export const registerPushToken = registerAttorneyPushToken
+export const unregisterPushToken = unregisterAttorneyPushToken
+
+export type PlaintiffNegotiationProof = {
+  id: string
+  originalName: string
+  fileUrl: string | null
+  mimeType?: string | null
+}
+
+export type PlaintiffNegotiationEntry = {
+  id: string
+  eventType: string
+  amount: number | null
+  eventDate: string
+  counterpartyType: string | null
+  insurerName: string | null
+  terms: string | null
+  sharedWithClientAt: string | null
+  clientDecision: 'pending' | 'accepted' | 'declined' | null
+  clientDecisionNote: string | null
+  clientDecidedAt: string | null
+  expiresAt?: string | null
+  proofFiles: PlaintiffNegotiationProof[]
+}
+
+export async function getPlaintiffNegotiations(caseId: string): Promise<PlaintiffNegotiationEntry[]> {
+  const { data } = await api.get(`/v1/case-tracker/case/${caseId}/negotiations`)
+  return Array.isArray(data?.entries) ? data.entries : []
+}
+
+export async function submitPlaintiffNegotiationDecision(
+  caseId: string,
+  eventId: string,
+  decision: 'accepted' | 'declined',
+  note?: string
+): Promise<PlaintiffNegotiationEntry> {
+  const { data } = await api.post(
+    `/v1/case-tracker/case/${caseId}/negotiations/${eventId}/decision`,
+    { decision, note: note?.trim() || undefined }
+  )
+  return data.entry
+}
+
 // Messaging
 export type AttorneyChatRoom = {
   id: string
@@ -1630,6 +1689,7 @@ export type SettlementCost = { id: string; category: string; description: string
 export type SettlementStatus = 'draft' | 'finalized' | 'disbursed'
 
 export type CaseSettlement = {
+  assessmentId: string
   gross: number
   grossIsEstimate: boolean
   predictedMedian?: number
@@ -1691,6 +1751,24 @@ export async function createCaseExpense(leadId: string, payload: { category: str
 
 export async function deleteCaseExpense(leadId: string, id: string): Promise<void> {
   await api.delete(leadPath(leadId, `/expenses/${id}`))
+}
+
+export type MobileSettlementStatement = {
+  id: string
+  version: number
+  status: 'draft' | 'submitted' | 'approved' | 'rejected' | 'void'
+  grossAmount: string
+  netToClient: string
+  approvals: Array<{ role: string; decision: string }>
+}
+
+export async function getCaseSettlementStatements(caseRef: string): Promise<MobileSettlementStatement[]> {
+  const { data } = await api.get(`/v1/cases/${caseRef}/settlement-statements`)
+  return data.statements
+}
+
+export async function approveCaseSettlementStatement(caseRef: string, statementId: string): Promise<void> {
+  await api.post(`/v1/cases/${caseRef}/settlement-statements/${statementId}/decision`, { decision: 'approved' })
 }
 
 export type DemandLetterSummary = {
@@ -1766,6 +1844,33 @@ const demandPath = (leadId: string, demandId?: string, suffix = '') =>
 export async function getDemandLetters(leadId: string): Promise<DemandLetterSummary[]> {
   const { data } = await api.get(demandPath(leadId))
   return Array.isArray(data?.letters) ? data.letters : []
+}
+
+export type MobileDeliveryJob = {
+  id: string
+  providerId: string
+  capability: 'fax' | 'certified_mail' | 'tracked_email' | 'records_retrieval'
+  status: string
+  attemptsCount: number
+  maxAttempts: number
+  lastError?: string | null
+  nextAttemptAt?: string | null
+  createdAt: string
+}
+
+export async function getDeliveryJobs(leadId: string): Promise<MobileDeliveryJob[]> {
+  const { data } = await api.get(leadPath(leadId, '/deliveries'))
+  return Array.isArray(data?.jobs) ? data.jobs : []
+}
+
+export async function retryDeliveryJob(leadId: string, jobId: string): Promise<MobileDeliveryJob> {
+  const { data } = await api.post(leadPath(leadId, `/deliveries/${jobId}/retry`))
+  return data.job
+}
+
+export async function cancelDeliveryJob(leadId: string, jobId: string): Promise<MobileDeliveryJob> {
+  const { data } = await api.post(leadPath(leadId, `/deliveries/${jobId}/cancel`))
+  return data.job
 }
 
 export async function getDemandLetter(leadId: string, demandId: string): Promise<DemandLetter> {

@@ -59,6 +59,36 @@ function serialize(row: any) {
   }
 }
 
+function serializeOutcome(row: any) {
+  const parseJson = (value: string | null) => {
+    if (!value) return null
+    try {
+      return JSON.parse(value)
+    } catch {
+      return null
+    }
+  }
+  return {
+    id: row.id,
+    assessmentId: row.assessmentId,
+    caseName: row.assessment?.caseName || null,
+    claimType: row.assessment?.claimType || null,
+    outcomeType: row.outcomeType,
+    grossAmount: row.grossAmount,
+    netToClient: row.netToClient,
+    resolvedAt: row.resolvedAt,
+    source: row.source,
+    sourceReference: row.sourceReference,
+    verificationStatus: row.verificationStatus,
+    verificationProvenance: parseJson(row.verificationProvenance),
+    evidenceMetadata: parseJson(row.evidenceMetadata),
+    verificationNote: row.verificationNote,
+    verifiedAt: row.verifiedAt,
+    notes: row.notes,
+    submittedAt: row.createdAt,
+  }
+}
+
 /**
  * The review queue. Defaults to pending, oldest first, because the queue is
  * worked front to back and the oldest submission has waited longest.
@@ -195,6 +225,82 @@ router.patch(
     } catch (error: any) {
       logger.error('Failed to review case result', { error: error?.message })
       res.status(500).json({ error: 'Failed to review case result' })
+    }
+  },
+)
+
+router.get('/case-outcomes', authMiddleware, adminMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { take, skip } = parsePagination(req.query as Record<string, unknown>, {
+      defaultLimit: 25,
+      maxLimit: 200,
+    })
+    const requested = typeof req.query.status === 'string' ? req.query.status.trim() : 'pending'
+    const where =
+      requested === 'all'
+        ? {}
+        : {
+            verificationStatus: REVIEW_STATUSES.includes(requested as any)
+              ? requested
+              : 'pending',
+          }
+    const [rows, total, pendingCount] = await Promise.all([
+      prisma.caseOutcome.findMany({
+        where,
+        include: { assessment: { select: { caseName: true, claimType: true } } },
+        orderBy: { createdAt: 'asc' },
+        take,
+        skip,
+      }),
+      prisma.caseOutcome.count({ where }),
+      prisma.caseOutcome.count({ where: { verificationStatus: 'pending' } }),
+    ])
+    const data = rows.map(serializeOutcome)
+    res.json({ success: true, data, pendingCount, ...paginated(data, total, { take, skip }) })
+  } catch (error: any) {
+    logger.error('Failed to list case outcomes for review', { error: error?.message })
+    res.status(500).json({ error: 'Failed to load case outcomes' })
+  }
+})
+
+router.patch(
+  '/case-outcomes/:id/review',
+  authMiddleware,
+  adminMiddleware,
+  requireAdminCapability('network'),
+  async (req: AuthRequest, res) => {
+    try {
+      const parsed = ReviewSchema.safeParse(req.body)
+      if (!parsed.success) {
+        return res.status(400).json({ error: 'Invalid input', details: parsed.error.flatten() })
+      }
+      const existing = await prisma.caseOutcome.findUnique({ where: { id: req.params.id } })
+      if (!existing) return res.status(404).json({ error: 'Case outcome not found' })
+      const verificationStatus = parsed.data.action === 'verify' ? 'verified' : 'rejected'
+      const row = await prisma.caseOutcome.update({
+        where: { id: existing.id },
+        data: {
+          verificationStatus,
+          verificationNote: parsed.data.note || null,
+          verifiedById: req.user?.id || null,
+          verifiedAt: new Date(),
+        },
+        include: { assessment: { select: { caseName: true, claimType: true } } },
+      })
+      await writeAdminAudit(req, {
+        action: `case_outcome_${parsed.data.action}`,
+        entityType: 'case_outcome',
+        entityId: existing.id,
+        metadata: {
+          previousStatus: existing.verificationStatus,
+          nextStatus: verificationStatus,
+          note: parsed.data.note || null,
+        },
+      })
+      res.json({ success: true, outcome: serializeOutcome(row) })
+    } catch (error: any) {
+      logger.error('Failed to review case outcome', { error: error?.message })
+      res.status(500).json({ error: 'Failed to review case outcome' })
     }
   },
 )

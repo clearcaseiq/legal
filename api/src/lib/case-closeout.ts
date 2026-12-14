@@ -31,6 +31,13 @@ interface CloseoutTaskDef {
 }
 
 const CLOSEOUT_CHECKLIST: CloseoutTaskDef[] = [
+  {
+    title: 'Record final case outcome and attach supporting evidence',
+    role: 'attorney',
+    dueInDays: 1,
+    priority: 'high',
+    notes: 'Required close-out record. Capture outcome type, final amount/date, and supporting evidence for verification.',
+  },
   { title: 'Confirm client received signed settlement statement and funds', role: 'attorney', dueInDays: 3, priority: 'high' },
   { title: 'Confirm all lien releases received and filed', role: 'paralegal', dueInDays: 7, priority: 'high' },
   { title: 'Reconcile trust ledger to zero for this matter', role: 'paralegal', dueInDays: 7, priority: 'high' },

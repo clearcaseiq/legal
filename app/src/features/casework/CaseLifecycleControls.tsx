@@ -42,6 +42,9 @@ export default function CaseLifecycleControls({ leadId, caseStage, litigationSta
   const [error, setError] = useState<string | null>(null)
   const [confirmClose, setConfirmClose] = useState(false)
   const [closeReason, setCloseReason] = useState<CaseCloseReason>('settled')
+  const [finalAmount, setFinalAmount] = useState('')
+  const [resolvedAt, setResolvedAt] = useState(() => new Date().toISOString().slice(0, 10))
+  const [outcomeNotes, setOutcomeNotes] = useState('')
   const closed = String(caseStage || '').toUpperCase() === 'CLOSED' || !!closedAt
   const litValue = (litigationStatus as LitigationStatus) || 'none'
   const inLitigation = litValue !== 'none' && litValue !== 'resolved'
@@ -50,7 +53,11 @@ export default function CaseLifecycleControls({ leadId, caseStage, litigationSta
     setBusy('close')
     setError(null)
     try {
-      const r = await closeLeadCase(leadId, closeReason)
+      const r = await closeLeadCase(leadId, closeReason, {
+        grossAmount: finalAmount ? Number(finalAmount) : null,
+        resolvedAt,
+        notes: outcomeNotes.trim() || null,
+      })
       onLocalUpdate?.({ caseStage: r.caseStage ?? 'CLOSED', closedAt: new Date().toISOString() })
       setConfirmClose(false)
     } catch (e: any) {
@@ -183,9 +190,41 @@ export default function CaseLifecycleControls({ leadId, caseStage, litigationSta
                 ))}
               </select>
             </label>
+            {(closeReason === 'settled' || closeReason === 'verdict') && (
+              <label className="block text-xs font-semibold text-slate-600">
+                Final gross amount
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  required
+                  value={finalAmount}
+                  onChange={(e) => setFinalAmount(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm font-normal"
+                />
+              </label>
+            )}
+            <label className="block text-xs font-semibold text-slate-600">
+              Resolution date
+              <input
+                type="date"
+                value={resolvedAt}
+                onChange={(e) => setResolvedAt(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm font-normal"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-slate-600">
+              Outcome notes
+              <textarea
+                rows={2}
+                value={outcomeNotes}
+                onChange={(e) => setOutcomeNotes(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm font-normal"
+              />
+            </label>
           </div>
         }
-        confirmLabel="Close case"
+        confirmLabel="Record outcome and close"
         cancelLabel="Cancel"
         tone="danger"
         busy={busy === 'close'}

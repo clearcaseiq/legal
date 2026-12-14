@@ -54,7 +54,10 @@ export interface RecordOutcomeInput {
   grossAmount?: number | null
   netToClient?: number | null
   resolvedAt?: Date | string | null
-  source?: 'manual' | 'attorney_reported' | 'docket_import'
+  source?: 'manual' | 'attorney_reported' | 'docket_import' | 'cms_import'
+  sourceReference?: string | null
+  verificationProvenance?: Record<string, unknown> | null
+  evidenceMetadata?: unknown
   notes?: string | null
 }
 
@@ -106,8 +109,7 @@ export async function recordCaseOutcome(input: RecordOutcomeInput) {
     }
   }
 
-  return prisma.caseOutcome.create({
-    data: {
+  const data = {
       assessmentId: input.assessmentId,
       outcomeType: input.outcomeType,
       grossAmount: input.grossAmount ?? null,
@@ -117,7 +119,42 @@ export async function recordCaseOutcome(input: RecordOutcomeInput) {
       featuresSnapshot,
       underwritingSnapshot,
       source: input.source ?? 'manual',
+      sourceReference: input.sourceReference ?? null,
+      verificationProvenance: input.verificationProvenance
+        ? JSON.stringify(input.verificationProvenance)
+        : null,
+      evidenceMetadata:
+        input.evidenceMetadata == null ? null : JSON.stringify(input.evidenceMetadata),
       notes: input.notes ?? null,
+    }
+
+  const existing = await prisma.caseOutcome.findFirst({
+    where: { assessmentId: input.assessmentId },
+    orderBy: { updatedAt: 'desc' },
+  })
+  if (!existing) return prisma.caseOutcome.create({ data })
+
+  const materialChanged =
+    existing.outcomeType !== data.outcomeType ||
+    Number(existing.grossAmount ?? 0) !== Number(data.grossAmount ?? 0) ||
+    Number(existing.netToClient ?? 0) !== Number(data.netToClient ?? 0) ||
+    (existing.resolvedAt?.toISOString() ?? null) !== (data.resolvedAt?.toISOString() ?? null) ||
+    existing.source !== data.source ||
+    existing.sourceReference !== data.sourceReference ||
+    existing.evidenceMetadata !== data.evidenceMetadata
+
+  return prisma.caseOutcome.update({
+    where: { id: existing.id },
+    data: {
+      ...data,
+      ...(materialChanged
+        ? {
+            verificationStatus: 'pending',
+            verificationNote: null,
+            verifiedById: null,
+            verifiedAt: null,
+          }
+        : {}),
     },
   })
 }
@@ -126,9 +163,13 @@ export async function recordCaseOutcome(input: RecordOutcomeInput) {
  * Export stored monetary outcomes as labeled calibration samples. Prefers the snapshotted
  * feature vector; falls back to recomputing features from the current assessment.
  */
-export async function exportOutcomeSamples(): Promise<OutcomeSample[]> {
+export async function exportOutcomeSamples(options: { verifiedOnly?: boolean } = {}): Promise<OutcomeSample[]> {
   const rows = await prisma.caseOutcome.findMany({
-    where: { outcomeType: { in: ['settlement', 'verdict'] }, grossAmount: { gt: 0 } },
+    where: {
+      outcomeType: { in: ['settlement', 'verdict'] },
+      grossAmount: { gt: 0 },
+      ...(options.verifiedOnly ? { verificationStatus: 'verified' } : {}),
+    },
     include: { assessment: { include: { evidenceFiles: true, insuranceDetails: true } } },
   })
 

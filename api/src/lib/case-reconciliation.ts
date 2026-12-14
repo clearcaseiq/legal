@@ -36,6 +36,7 @@ import {
   parseFactValue,
   readFactPath,
 } from './case-fact-paths'
+import { recordCaseOutcome } from './case-outcomes'
 
 /** Marks a `field` as a path inside the facts document rather than a column. */
 export const FACT_FIELD_PREFIX = 'facts:'
@@ -81,9 +82,60 @@ export const RECONCILABLE_FIELDS: Record<string, FieldSpec> = {
   },
   status: {
     read: (a) => a.status,
-    apply: (id, value) =>
-      prisma.assessment.update({ where: { id }, data: { status: value ?? 'DRAFT' } }).then(() => undefined),
+    apply: async (id, value) => {
+      await prisma.assessment.update({
+        where: { id },
+        data: {
+          status: value ?? 'DRAFT',
+          ...(value === 'closed' ? { closedAt: new Date() } : {}),
+        },
+      })
+      if (value === 'closed') {
+        const { syncCaseStage } = await import('./case-stage')
+        await syncCaseStage(id, { source: 'system', force: true })
+      }
+    },
     label: 'Case status',
+  },
+  'outcome.grossAmount': {
+    read: () => null,
+    apply: async (id, value) => {
+      const amount = Number(value)
+      if (!Number.isFinite(amount) || amount < 0) throw new Error('Invalid outcome amount')
+      const existing = await prisma.caseOutcome.findFirst({
+        where: { assessmentId: id },
+        orderBy: { updatedAt: 'desc' },
+      })
+      await recordCaseOutcome({
+        assessmentId: id,
+        outcomeType: (existing?.outcomeType as any) || 'settlement',
+        grossAmount: amount,
+        resolvedAt: existing?.resolvedAt ?? null,
+        source: 'cms_import',
+        sourceReference: existing?.sourceReference ?? null,
+      })
+    },
+    label: 'Final gross amount',
+  },
+  'outcome.resolvedAt': {
+    read: () => null,
+    apply: async (id, value) => {
+      const date = value ? new Date(value) : null
+      if (date && Number.isNaN(date.getTime())) throw new Error('Invalid outcome date')
+      const existing = await prisma.caseOutcome.findFirst({
+        where: { assessmentId: id },
+        orderBy: { updatedAt: 'desc' },
+      })
+      await recordCaseOutcome({
+        assessmentId: id,
+        outcomeType: (existing?.outcomeType as any) || 'settlement',
+        grossAmount: existing?.grossAmount ?? null,
+        resolvedAt: date,
+        source: 'cms_import',
+        sourceReference: existing?.sourceReference ?? null,
+      })
+    },
+    label: 'Resolution date',
   },
   venueState: {
     read: (a) => a.venueState,

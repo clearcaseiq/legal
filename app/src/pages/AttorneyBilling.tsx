@@ -7,6 +7,9 @@ import {
   createStripePortalSession,
   getMyAttorneyProfile,
   getPlatformPaymentHistory,
+  getLeadQualityReports,
+  submitLeadQualityDispute,
+  type LeadQualityDispute,
   type PlatformPaymentRecord,
 } from '../lib/api'
 import EmbeddedCardSetup from '../components/EmbeddedCardSetup'
@@ -60,6 +63,12 @@ export default function AttorneyBilling() {
   const [showCardForm, setShowCardForm] = useState(false)
   const [history, setHistory] = useState<Awaited<ReturnType<typeof getPlatformPaymentHistory>> | null>(null)
   const [historyLoading, setHistoryLoading] = useState(true)
+  const [disputes, setDisputes] = useState<LeadQualityDispute[]>([])
+  const [pilotEnabled, setPilotEnabled] = useState(false)
+  const [disputeLeadId, setDisputeLeadId] = useState('')
+  const [disputeType, setDisputeType] = useState<'spam' | 'duplicate' | 'unreachable' | 'wrong_jurisdiction' | 'misrepresented' | 'other'>('unreachable')
+  const [requestedResolution, setRequestedResolution] = useState<'refund' | 'credit'>('refund')
+  const [disputeReason, setDisputeReason] = useState('')
   const status = searchParams.get('status')
 
   useEffect(() => {
@@ -80,6 +89,15 @@ export default function AttorneyBilling() {
       .then((data) => {
         if (!cancelled) setHistory(data)
       })
+
+    getLeadQualityReports()
+      .then((data) => {
+        if (!cancelled) {
+          setDisputes(data.reports || [])
+          setPilotEnabled(Boolean(data.pilotEnabled))
+        }
+      })
+      .catch(() => {})
       .catch(() => {
         if (!cancelled) setHistory(null)
       })
@@ -143,6 +161,27 @@ export default function AttorneyBilling() {
       successUrl: `${origin}/attorney-billing?status=lead_credits_added&session_id={CHECKOUT_SESSION_ID}`,
       cancelUrl: `${origin}/attorney-billing?status=lead_credits_cancelled`,
     }))
+  }
+
+  const submitDispute = async () => {
+    try {
+      setActionLoading('dispute')
+      setError(null)
+      const result = await submitLeadQualityDispute({
+        leadId: disputeLeadId,
+        disputeType,
+        requestedResolution,
+        reportReason: disputeReason,
+        overallQuality: disputeType === 'spam' ? 'spam' : 'poor',
+      })
+      setDisputes((current) => [result.qualityReport, ...current])
+      setDisputeLeadId('')
+      setDisputeReason('')
+    } catch (err: any) {
+      setError(err?.response?.data?.error || 'Unable to submit the dispute.')
+    } finally {
+      setActionLoading(null)
+    }
   }
 
   const statusMessage = status === 'payment_method_saved'
@@ -379,6 +418,57 @@ export default function AttorneyBilling() {
             )}
           </div>
         </section>
+
+        {pilotEnabled && (
+          <section className="mt-5 rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+            <h2 className="text-xl font-semibold text-gray-900">Lead-quality disputes</h2>
+            <p className="mt-2 text-sm text-gray-600">
+              Request review of a paid, accepted case within 30 days. CaseIQ will respond within 72 hours.
+            </p>
+            <div className="mt-4 grid gap-3 md:grid-cols-4">
+              <select className="rounded-lg border border-gray-300 px-3 py-2 text-sm" value={disputeLeadId} onChange={(e) => setDisputeLeadId(e.target.value)}>
+                <option value="">Choose paid case</option>
+                {(history?.payments || []).filter((payment) => payment.paid && payment.leadId).map((payment) => (
+                  <option key={payment.id} value={payment.leadId || ''}>{payment.description || payment.leadId}</option>
+                ))}
+              </select>
+              <select className="rounded-lg border border-gray-300 px-3 py-2 text-sm" value={disputeType} onChange={(e) => setDisputeType(e.target.value as typeof disputeType)}>
+                <option value="unreachable">Claimant unreachable</option>
+                <option value="spam">Spam</option>
+                <option value="duplicate">Duplicate</option>
+                <option value="wrong_jurisdiction">Wrong jurisdiction</option>
+                <option value="misrepresented">Misrepresented</option>
+                <option value="other">Other</option>
+              </select>
+              <select className="rounded-lg border border-gray-300 px-3 py-2 text-sm" value={requestedResolution} onChange={(e) => setRequestedResolution(e.target.value as 'refund' | 'credit')}>
+                <option value="refund">Request refund</option>
+                <option value="credit">Request case credit</option>
+              </select>
+              <button type="button" className="rounded-lg bg-brand-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" disabled={!disputeLeadId || disputeReason.trim().length < 10 || actionLoading !== null} onClick={submitDispute}>
+                {actionLoading === 'dispute' ? 'Submitting…' : 'Submit dispute'}
+              </button>
+            </div>
+            <textarea className="mt-3 min-h-24 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" placeholder="Describe the quality issue (at least 10 characters)" value={disputeReason} onChange={(e) => setDisputeReason(e.target.value)} />
+            {disputes.length > 0 && (
+              <div className="mt-5 space-y-2">
+                {disputes.map((dispute) => (
+                  <div key={dispute.id} className="rounded-lg bg-gray-50 px-4 py-3 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>Case {dispute.leadId} · {dispute.disputeType?.replace(/_/g, ' ')}</span>
+                      <span className="font-semibold capitalize">{dispute.status}{dispute.resolvedResolution ? ` · ${dispute.resolvedResolution}` : ''}</span>
+                    </div>
+                    {dispute.resolution && <p className="mt-1 text-gray-600">{dispute.resolution}</p>}
+                    {dispute.refundPaymentLink && (
+                      <a className="mt-1 inline-block font-medium text-brand-700 hover:underline" href={dispute.refundPaymentLink} target="_blank" rel="noreferrer">
+                        View refund payment
+                      </a>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
       </div>
     </div>
   )

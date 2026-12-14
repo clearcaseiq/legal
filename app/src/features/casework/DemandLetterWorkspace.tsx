@@ -33,6 +33,7 @@ import { useFirmAccess } from '../../hooks/useFirmAccess'
 import DemandIntelligencePanel from './DemandIntelligencePanel'
 import DemandQualityAuditPanel from './DemandQualityAuditPanel'
 import DemandPackageModal from './DemandPackageModal'
+import DeliveryStatusPanel from './DeliveryStatusPanel'
 import {
   approveLeadDemandLetter,
   downloadDemandLetterDocx,
@@ -684,6 +685,7 @@ export default function DemandLetterWorkspace({
       ) : null}
 
       {!active ? intro : null}
+      {active ? <DeliveryStatusPanel leadId={leadId} documentId={active.id} /> : null}
 
       {!active ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center">

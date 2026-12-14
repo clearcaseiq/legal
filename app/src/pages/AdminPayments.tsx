@@ -3,9 +3,14 @@ import { useNavigate } from 'react-router-dom'
 import { ExternalLink } from 'lucide-react'
 import {
   getAdminPayments,
+  getAdminQualityDisputes,
+  getPilotRevenueReport,
   reconcileAdminPayments,
+  resolveAdminQualityDispute,
+  type AdminQualityDispute,
   type AdminPayment,
   type AdminPaymentOutcome,
+  type PilotRevenueReport,
 } from '../lib/api'
 import { getAdminLoginPath, isAdminAuthError } from '../lib/auth'
 import {
@@ -82,6 +87,8 @@ export default function AdminPayments() {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [reconciling, setReconciling] = useState(false)
+  const [disputes, setDisputes] = useState<AdminQualityDispute[]>([])
+  const [revenue, setRevenue] = useState<PilotRevenueReport | null>(null)
 
   const [searchTerm, setSearchTerm] = useState('')
   const [appliedSearch, setAppliedSearch] = useState('')
@@ -129,6 +136,34 @@ export default function AdminPayments() {
   useEffect(() => {
     load()
   }, [load])
+
+  const loadPilot = useCallback(async () => {
+    try {
+      const [queue, report] = await Promise.all([
+        getAdminQualityDisputes(),
+        getPilotRevenueReport(),
+      ])
+      setDisputes(queue.data || [])
+      setRevenue(report.data || null)
+    } catch (err: any) {
+      if (!isAdminAuthError(err)) setError(err.response?.data?.error || 'Failed to load pilot reporting')
+    }
+  }, [])
+
+  useEffect(() => {
+    loadPilot()
+  }, [loadPilot])
+
+  const resolveDispute = async (reportId: string, resolution: 'refund' | 'credit' | 'deny') => {
+    const notes = window.prompt(`Notes for ${resolution} resolution:`)
+    if (!notes || notes.trim().length < 3) return
+    try {
+      await resolveAdminQualityDispute(reportId, { resolution, notes })
+      await Promise.all([loadPilot(), load()])
+    } catch (err: any) {
+      setError(err.response?.data?.error || 'Failed to resolve dispute')
+    }
+  }
 
   const handleReconcile = async () => {
     try {
@@ -309,6 +344,66 @@ export default function AdminPayments() {
           </SectionCard>
         </div>
       )}
+
+      {revenue && (
+        <SectionCard title="$750 pilot revenue">
+          <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            {[
+              ['Gross', money(revenue.gross)],
+              ['Refunds', money(revenue.refunds)],
+              ['Net', money(revenue.net)],
+              ['Skipped', String(revenue.skipped)],
+              ['Paid cases', String(revenue.paidCount)],
+              ['Repeat attorneys', `${revenue.repeatAttorneys} (${Math.round(revenue.repeatRate * 100)}%)`],
+            ].map(([label, value]) => (
+              <div key={label} className="rounded-lg bg-slate-50 p-3 dark:bg-slate-900">
+                <p className="text-xs text-slate-500">{label}</p>
+                <p className="mt-1 font-semibold tabular-nums text-slate-900 dark:text-slate-100">{value}</p>
+              </div>
+            ))}
+          </div>
+          {revenue.cohorts.length > 0 && (
+            <div className="mt-4 flex flex-wrap gap-2 text-xs text-slate-600 dark:text-slate-300">
+              {revenue.cohorts.map((cohort) => (
+                <span key={cohort.cohort} className="rounded-full border border-slate-200 px-3 py-1 dark:border-slate-700">
+                  {cohort.cohort}: {money(cohort.net)} net · {cohort.attorneys} attorneys · {cohort.skipped} skipped
+                </span>
+              ))}
+            </div>
+          )}
+        </SectionCard>
+      )}
+
+      <SectionCard title={`Lead-quality queue (${disputes.filter((item) => !item.sla.terminal).length} open)`}>
+        {disputes.length === 0 ? (
+          <p className="text-sm text-slate-500">No disputes submitted.</p>
+        ) : (
+          <div className="space-y-3">
+            {disputes.map((item) => (
+              <div key={item.id} className="flex flex-col gap-3 rounded-lg border border-slate-200 p-4 dark:border-slate-700 lg:flex-row lg:items-center lg:justify-between">
+                <div>
+                  <p className="font-medium text-slate-900 dark:text-slate-100">
+                    {item.reporter?.name || item.reporter?.email || 'Unknown attorney'} · Case {item.leadId}
+                  </p>
+                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+                    {item.disputeType?.replace(/_/g, ' ')} · requests {item.requestedResolution} · {item.reportReason}
+                  </p>
+                  <p className={`mt-1 text-xs ${item.sla.overdue ? 'font-semibold text-rose-600' : 'text-slate-500'}`}>
+                    {item.status}{item.slaDueAt ? ` · SLA ${new Date(item.slaDueAt).toLocaleString()}` : ''}
+                  </p>
+                </div>
+                {!item.sla.terminal && (
+                  <div className="flex gap-2">
+                    <button className="btn-outline text-xs" onClick={() => resolveDispute(item.id, 'refund')}>Refund</button>
+                    <button className="btn-outline text-xs" onClick={() => resolveDispute(item.id, 'credit')}>Credit</button>
+                    <button className="btn-outline text-xs" onClick={() => resolveDispute(item.id, 'deny')}>Deny</button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </SectionCard>
 
       <SectionCard
         title={`${total.toLocaleString()} transaction${total === 1 ? '' : 's'}`}

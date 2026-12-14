@@ -33,6 +33,15 @@ import {
   deleteLeadLien,
   createLeadExpense,
   deleteLeadExpense,
+  appendCaseTrustEntry,
+  approveCaseTrustEntry,
+  decideCaseSettlementStatement,
+  generateCaseSettlementStatement,
+  getCaseSettlementStatements,
+  getCaseTrustLedger,
+  reverseCaseTrustEntry,
+  runCaseTrustReconciliation,
+  submitCaseSettlementStatement,
 } from '../../lib/api'
 
 type FeeBasis = 'gross' | 'net_of_costs'
@@ -62,6 +71,7 @@ interface SettlementWarning {
 }
 
 interface SettlementData {
+  assessmentId: string
   gross: number
   grossIsEstimate: boolean
   predictedMedian: number
@@ -756,11 +766,104 @@ export default function SettlementPanel({ leadId }: { leadId: string }) {
         )}
       </div>
 
+      <TrustAccounting caseRef={data.assessmentId} />
+
       <p className="text-xs text-slate-400">
         Planning estimate only. Net to client is modeled from the entered gross, the contingency fee, recorded case
         costs, and negotiated lien amounts. Final disbursement depends on the executed settlement and finalized liens;
         confirm statutory (Medicare/Medicaid) and ERISA liens before distributing funds.
       </p>
+    </div>
+  )
+}
+
+function TrustAccounting({ caseRef }: { caseRef: string }) {
+  const [ledger, setLedger] = useState<any>(null)
+  const [statements, setStatements] = useState<any[]>([])
+  const [form, setForm] = useState({ entryType: 'credit' as 'credit' | 'debit', bucket: 'client', amount: '', description: '' })
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+
+  const reload = useCallback(async () => {
+    const [nextLedger, nextStatements] = await Promise.all([
+      getCaseTrustLedger(caseRef),
+      getCaseSettlementStatements(caseRef),
+    ])
+    setLedger(nextLedger)
+    setStatements(nextStatements.statements ?? [])
+  }, [caseRef])
+
+  useEffect(() => { void reload() }, [reload])
+
+  const act = async (action: () => Promise<unknown>) => {
+    setBusy(true)
+    setMessage(null)
+    try {
+      await action()
+      await reload()
+    } catch (error: any) {
+      setMessage(error?.response?.data?.error || 'Could not update trust records.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const latest = statements[0]
+  return (
+    <div className="rounded-2xl border border-sky-200 bg-sky-50/40 p-5 shadow-sm">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900">Trust ledger & settlement statement</h3>
+          <p className="mt-1 text-xs text-sky-800">
+            Records transactions reported by the firm. ClearCaseIQ does not move, hold, or verify bank funds.
+          </p>
+        </div>
+        <div className="text-right">
+          <p className="text-xs uppercase tracking-wide text-slate-500">Approved balance</p>
+          <p className="text-xl font-bold tabular-nums text-slate-900">${ledger?.balance ?? '0.00'}</p>
+        </div>
+      </div>
+
+      <div className="mt-4 grid gap-2 sm:grid-cols-[110px_140px_120px_1fr_auto]">
+        <select value={form.entryType} onChange={(e) => setForm({ ...form, entryType: e.target.value as 'credit' | 'debit' })} className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm">
+          <option value="credit">Credit</option><option value="debit">Debit</option>
+        </select>
+        <select value={form.bucket} onChange={(e) => setForm({ ...form, bucket: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm">
+          <option value="client">Client</option><option value="attorney_fee">Attorney fee</option><option value="case_cost">Case cost</option><option value="lien">Lien</option><option value="other">Other</option>
+        </select>
+        <input type="number" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder="Amount" className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" />
+        <input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="Firm-reported transaction" className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" />
+        <button disabled={busy || !form.amount || !form.description.trim()} onClick={() => act(async () => {
+          await appendCaseTrustEntry(caseRef, { ...form, bucket: form.bucket as any, idempotencyKey: crypto.randomUUID() })
+          setForm({ entryType: 'credit', bucket: 'client', amount: '', description: '' })
+        })} className="rounded-lg bg-sky-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40">Record</button>
+      </div>
+
+      {message && <p className="mt-2 text-xs text-rose-700">{message}</p>}
+      <ul className="mt-3 divide-y divide-sky-100">
+        {(ledger?.entries ?? []).slice().reverse().slice(0, 8).map((entry: any) => (
+          <li key={entry.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
+            <span><strong>{entry.entryType}</strong> · {entry.bucket.replace('_', ' ')} · {entry.description}</span>
+            <span className="flex items-center gap-2">
+              <span className="font-semibold">${entry.amount}</span>
+              <span className="rounded bg-white px-1.5 py-0.5 text-slate-500">{entry.status}</span>
+              {entry.status === 'pending' && <button disabled={busy} onClick={() => act(() => approveCaseTrustEntry(caseRef, entry.id))} className="font-semibold text-sky-700">Approve</button>}
+              {!entry.reversalOfId && <button disabled={busy} onClick={() => act(() => reverseCaseTrustEntry(caseRef, entry.id))} className="text-slate-500">Reverse</button>}
+            </span>
+          </li>
+        ))}
+      </ul>
+
+      <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-sky-100 pt-4">
+        <button disabled={busy} onClick={() => act(() => generateCaseSettlementStatement(caseRef))} className="rounded-lg border border-sky-300 bg-white px-3 py-2 text-xs font-semibold text-sky-800">Generate new version</button>
+        {latest?.status === 'draft' || latest?.status === 'rejected' ? <button disabled={busy} onClick={() => act(() => submitCaseSettlementStatement(caseRef, latest.id))} className="rounded-lg bg-brand-600 px-3 py-2 text-xs font-semibold text-white">Submit v{latest.version}</button> : null}
+        {latest?.status === 'submitted' ? <button disabled={busy} onClick={() => act(() => decideCaseSettlementStatement(caseRef, latest.id, 'approved'))} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white">Attorney approve v{latest.version}</button> : null}
+        <button disabled={busy || latest?.status !== 'approved'} onClick={() => act(async () => {
+          const result: any = await runCaseTrustReconciliation(caseRef)
+          setMessage(result.run.balanced ? 'Reconciliation balanced.' : `Reconciliation difference: $${result.run.differenceTotal}`)
+        })} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-40">Run reconciliation</button>
+        {latest && <span className="text-xs text-slate-500">Current: v{latest.version} · {latest.status}</span>}
+      </div>
     </div>
   )
 }

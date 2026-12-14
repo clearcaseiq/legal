@@ -86,6 +86,9 @@ export const ENV = {
   // Optional JSON of valuation calibration coefficients (see lib/valuation-config.ts).
   // Overrides data/valuation-calibration.json; defaults to identity (no change).
   VALUATION_CALIBRATION: process.env.VALUATION_CALIBRATION,
+  /** Generates persisted calibration candidates only; never activates them. Default off. */
+  CORRECTION_RECALIBRATION_SCHEDULER_ENABLED:
+    process.env.CORRECTION_RECALIBRATION_SCHEDULER_ENABLED === 'true',
   API_URL: process.env.API_URL ?? 'http://localhost:4000',
   /**
    * Public base URL of the web app.

@@ -70,8 +70,10 @@ import {
   CaseActivityCard,
   CaseControlsCard,
   ClientInfoCard,
+  CorrectionImpactCard,
   DamagesCard,
   DemandLettersCard,
+  DeliveryJobsCard,
   ESignCard,
   InsurancePoliciesCard,
   LiabilityCard,
@@ -1488,6 +1490,7 @@ export default function LeadDetailScreen() {
         <InsuranceReviewCard facts={facts} />
         {canWorkCase && id ? (
           <>
+            <CorrectionImpactCard leadId={id} />
             <LiabilityCard leadId={id} />
             <DamagesCard leadId={id} />
             <MedicalTimelineCard leadId={id} />
@@ -1500,6 +1503,7 @@ export default function LeadDetailScreen() {
         {canWorkCase && tab === 'resolution' && id ? (
           <>
             <DemandLettersCard leadId={id} />
+            <DeliveryJobsCard leadId={id} />
             <SettlementCard leadId={id} />
           </>
         ) : null}

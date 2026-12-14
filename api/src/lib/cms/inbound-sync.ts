@@ -275,7 +275,7 @@ export async function syncConnectionInbound(options: InboundSyncOptions): Promis
       result.seen += page.matters.length
 
       for (const matter of page.matters) {
-        await importOneMatter(matter, { connectionId, owner, fallbackState, dryRun, result })
+        await importOneMatter(matter, { connectionId, owner, fallbackState, dryRun, result, config })
       }
 
       cursor = page.nextCursor ?? null
@@ -342,9 +342,10 @@ async function importOneMatter(
     fallbackState: string | null
     dryRun: boolean
     result: InboundSyncResult
+    config: Record<string, unknown> | null
   },
 ): Promise<void> {
-  const { connectionId, owner, fallbackState, dryRun, result } = ctx
+  const { connectionId, owner, fallbackState, dryRun, result, config } = ctx
   const label = labelFor(matter)
 
   const skip = async (reason: InboundSkipReason, detail?: string) => {
@@ -400,6 +401,7 @@ async function importOneMatter(
       connectionId,
       provider: result.provider,
       dryRun,
+      config,
     })
     if (proposed > 0) {
       result.mattersWithUpdates += 1
@@ -449,16 +451,23 @@ async function reconcileExistingMatter(
   assessmentId: string,
   input: AttorneyCaseInput,
   matter: CmsInboundMatter,
-  ctx: { connectionId: string; provider: string; dryRun: boolean },
+  ctx: {
+    connectionId: string
+    provider: string
+    dryRun: boolean
+    config: Record<string, unknown> | null
+  },
 ): Promise<number> {
   const current = await prisma.assessment.findUnique({
     where: { id: assessmentId },
     select: {
       claimType: true,
+      status: true,
       venueState: true,
       venueCounty: true,
       facts: true,
       revision: true,
+      caseOutcomes: { orderBy: { updatedAt: 'desc' }, take: 1 },
     },
   })
   if (!current) return 0
@@ -476,6 +485,15 @@ async function reconcileExistingMatter(
   const pendingValues = new Map(
     pending.map((proposal) => [proposal.field, normalizedValue(proposal.proposedValue)]),
   )
+  const latestOutcome = current.caseOutcomes?.[0]
+  const closed = cmsStatusIsClosed(matter.status)
+  const mapping = outcomeFieldMapping(ctx.config)
+  const mappedAmount = closed && mapping.amountField
+    ? scalarValue(readPath(matter.raw, mapping.amountField))
+    : null
+  const mappedDate = closed && mapping.dateField
+    ? isoDate(scalarValue(readPath(matter.raw, mapping.dateField)))
+    : null
   const candidates = [
     { field: 'claimType', current: current.claimType, proposed: input.claimType },
     { field: 'venueState', current: current.venueState, proposed: input.venueState },
@@ -494,6 +512,25 @@ async function reconcileExistingMatter(
       current: scalarValue(facts?.incident?.narrative),
       proposed: input.narrative || null,
     },
+    ...(closed
+      ? [
+          { field: 'status', current: current.status, proposed: 'closed' },
+          ...(mappedAmount != null
+            ? [{
+                field: 'outcome.grossAmount',
+                current: latestOutcome?.grossAmount ?? null,
+                proposed: mappedAmount,
+              }]
+            : []),
+          ...(mappedDate
+            ? [{
+                field: 'outcome.resolvedAt',
+                current: latestOutcome?.resolvedAt?.toISOString().slice(0, 10) ?? null,
+                proposed: mappedDate,
+              }]
+            : []),
+        ]
+      : []),
   ].filter((candidate) => {
     const proposed = normalizedValue(candidate.proposed)
     return normalizedValue(candidate.current) !== proposed && pendingValues.get(candidate.field) !== proposed
@@ -533,4 +570,30 @@ function safeJson(text: string): Record<string, unknown> | null {
   } catch {
     return null
   }
+}
+
+function cmsStatusIsClosed(value: string | null | undefined): boolean {
+  const status = String(value || '').trim().toLowerCase()
+  return ['closed', 'settled', 'resolved', 'won', 'dismissed', 'withdrawn'].includes(status)
+}
+
+function outcomeFieldMapping(config: Record<string, unknown> | null): {
+  amountField: string | null
+  dateField: string | null
+} {
+  const raw = config?.inboundOutcomeMapping
+  if (!raw || typeof raw !== 'object') return { amountField: null, dateField: null }
+  const mapping = raw as Record<string, unknown>
+  return {
+    amountField: typeof mapping.amountField === 'string' ? mapping.amountField : null,
+    dateField: typeof mapping.dateField === 'string' ? mapping.dateField : null,
+  }
+}
+
+function readPath(raw: Record<string, unknown> | undefined, path: string): unknown {
+  return path.split('.').reduce<unknown>((value, segment) => {
+    return value && typeof value === 'object'
+      ? (value as Record<string, unknown>)[segment]
+      : undefined
+  }, raw)
 }

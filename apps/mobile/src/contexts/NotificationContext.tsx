@@ -4,7 +4,8 @@ import * as Device from 'expo-device'
 import Constants from 'expo-constants'
 import { AppState, Platform } from 'react-native'
 import * as SecureStore from 'expo-secure-store'
-import { registerAttorneyPushToken } from '../lib/api'
+import { registerPushToken } from '../lib/api'
+import { shouldRegisterPushDevice } from '../lib/pushRegistration'
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -131,9 +132,9 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
       const auth = await SecureStore.getItemAsync('auth_token')
       const sessionRole = await SecureStore.getItemAsync('session_role')
-      if (auth && sessionRole === 'attorney') {
+      if (shouldRegisterPushDevice(Boolean(auth), sessionRole as 'attorney' | 'plaintiff' | null)) {
         try {
-          await registerAttorneyPushToken(token, Platform.OS)
+          await registerPushToken(token, Platform.OS)
         } catch (regErr) {
           if (__DEV__) {
             console.warn('[ClearCaseIQ] Server push registration failed:', regErr)

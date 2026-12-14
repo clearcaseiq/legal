@@ -244,7 +244,9 @@ export default function AccountScreen() {
         <View style={styles.brandRow}>
           <BrandWordmark variant="compact" />
         </View>
-        <Text style={styles.profileHeading}>{tMobile(preferredLanguage, 'myProfile')}</Text>
+        <Text style={styles.profileHeading}>
+          {isAttorney ? tMobile(preferredLanguage, 'myProfile') : 'My client account'}
+        </Text>
         <TouchableOpacity
           style={styles.avatar}
           onPress={!isAttorney ? openPhotoOptions : undefined}

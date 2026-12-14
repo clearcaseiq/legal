@@ -60,7 +60,7 @@ export async function getAcceptBlocker(introductionId: string, attorneyId: strin
     }
   }
 
-  if ((await isRoutingFeeDue(lead)) && !(await hasSettledRoutingFee(attorneyId, lead.id))) {
+  if ((await isRoutingFeeDue(lead, attorneyId)) && !(await hasSettledRoutingFee(attorneyId, lead.id))) {
     return {
       code: 'ROUTING_FEE_REQUIRED',
       message: 'This case has a routing fee. Accept it in CaseIQ to pay and take the case.',

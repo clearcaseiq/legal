@@ -16,6 +16,7 @@
  *
  *   # From recorded CaseOutcome rows in the database
  *   ts-node scripts/calibrate-valuation.ts --from-db
+ *   ts-node scripts/calibrate-valuation.ts --from-db --verified-only
  *
  *   # Persist the recommendation to data/valuation-calibration.json (picked up at runtime)
  *   ts-node scripts/calibrate-valuation.ts --from-db --write
@@ -65,7 +66,7 @@ async function loadSamples(): Promise<OutcomeSample[]> {
   if (getArg('from-db') !== undefined) {
     // Imported lazily so a JSON-only run needs no DB connection.
     const { exportOutcomeSamples } = await import('../src/lib/case-outcomes')
-    return exportOutcomeSamples()
+    return exportOutcomeSamples({ verifiedOnly: getArg('verified-only') !== undefined })
   }
   throw new Error('Provide --input=<file.json> or --from-db')
 }

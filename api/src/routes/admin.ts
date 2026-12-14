@@ -16,6 +16,7 @@ import docs from './admin-docs'
 import payments from './admin-payments'
 import invitations from './admin-invitations'
 import attorneyActivity from './admin-attorney-activity'
+import correctionLearning from './admin-correction-learning'
 
 const router: ExpressRouter = Router()
 
@@ -32,5 +33,6 @@ router.use(docs)
 router.use(payments)
 router.use(invitations)
 router.use(attorneyActivity)
+router.use(correctionLearning)
 
 export default router

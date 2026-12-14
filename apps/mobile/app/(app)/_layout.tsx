@@ -1,26 +1,39 @@
-import { Stack, router } from 'expo-router'
+import { Redirect, Stack, router, useSegments } from 'expo-router'
 import { Text, TouchableOpacity, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import { colors, space } from '../../src/theme/tokens'
 import { PushNavigationHandler } from '../../src/components/PushNavigationHandler'
 import { AttorneyDashboardProvider } from '../../src/contexts/AttorneyDashboardContext'
+import { useAuth } from '../../src/contexts/AuthContext'
+import { canRoleOpenRoute, routeFromSegments } from '../../src/lib/routeGuards'
 
 function DashboardHeaderButton() {
+  const { user } = useAuth()
+  const label = user?.role === 'plaintiff' ? 'Home' : 'Dashboard'
   return (
     <TouchableOpacity
       onPress={() => router.replace('/(app)/(tabs)')}
       accessibilityRole="button"
-      accessibilityLabel="Back to dashboard"
+      accessibilityLabel={`Back to ${label.toLowerCase()}`}
       hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
       style={{ paddingHorizontal: space.sm, flexDirection: 'row', alignItems: 'center', gap: 4 }}
     >
       <Ionicons name="home-outline" size={22} color="#fff" />
-      <Text style={{ color: '#fff', fontSize: 13, fontWeight: '700' }}>Dashboard</Text>
+      <Text style={{ color: '#fff', fontSize: 13, fontWeight: '700' }}>{label}</Text>
     </TouchableOpacity>
   )
 }
 
 export default function AppLayout() {
+  const { user } = useAuth()
+  const segments = useSegments()
+  const role = user?.role
+  const currentRoute = routeFromSegments(segments)
+
+  if (role && !canRoleOpenRoute(role, currentRoute)) {
+    return <Redirect href="/(app)/(tabs)" />
+  }
+
   return (
     <AttorneyDashboardProvider>
       <View style={{ flex: 1 }}>
@@ -48,6 +61,36 @@ export default function AppLayout() {
             options={{
               headerShown: true,
               title: 'Conversation',
+              headerStyle: { backgroundColor: colors.nav },
+              headerTintColor: '#fff',
+              headerBackTitle: 'Back',
+            }}
+          />
+          <Stack.Screen
+            name="offers"
+            options={{
+              headerShown: true,
+              title: 'Offers',
+              headerStyle: { backgroundColor: colors.nav },
+              headerTintColor: '#fff',
+              headerBackTitle: 'Back',
+            }}
+          />
+          <Stack.Screen
+            name="offer/[eventId]"
+            options={{
+              headerShown: true,
+              title: 'Offer details',
+              headerStyle: { backgroundColor: colors.nav },
+              headerTintColor: '#fff',
+              headerBackTitle: 'Back',
+            }}
+          />
+          <Stack.Screen
+            name="intake"
+            options={{
+              headerShown: true,
+              title: 'Intake',
               headerStyle: { backgroundColor: colors.nav },
               headerTintColor: '#fff',
               headerBackTitle: 'Back',

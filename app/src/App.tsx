@@ -266,6 +266,8 @@ const AdminFieldMappings = lazy(() => import('./pages/admin/AdminFieldMappings')
 const AdminNotificationTiming = lazy(() => import('./pages/admin/AdminNotificationTiming'))
 const AdminManualReview = lazy(() => import('./pages/admin/AdminManualReview'))
 const AdminRoutingFeedback = lazy(() => import('./pages/admin/AdminRoutingFeedback'))
+const AdminCorrectionLearning = lazy(() => import('./pages/admin/AdminCorrectionLearning'))
+const AdminCalibrationRunDetail = lazy(() => import('./pages/admin/AdminCalibrationRunDetail'))
 const AdminCommunications = lazy(() => import('./pages/admin/AdminCommunications'))
 const AdminDocuments = lazy(() => import('./pages/admin/AdminDocuments'))
 const AdminAnalytics = lazy(() => import('./pages/admin/AdminAnalytics'))
@@ -609,6 +611,8 @@ function App() {
                 <Route path="notification-timing" element={<AdminNotificationTiming />} />
                 <Route path="manual-review" element={<AdminManualReview />} />
                 <Route path="routing-feedback" element={<AdminRoutingFeedback />} />
+                <Route path="correction-learning" element={<AdminCorrectionLearning />} />
+                <Route path="correction-learning/runs/:id" element={<AdminCalibrationRunDetail />} />
                 <Route path="communications" element={<AdminCommunications />} />
                 <Route path="documents" element={<AdminDocuments />} />
                 <Route path="analytics" element={<AdminAnalytics />} />

@@ -9,6 +9,13 @@ import {
   resolveConflictCheckAndCompleteTasks,
   type ConflictPhase,
 } from '../lib/conflict-check'
+import {
+  DISPUTE_SLA_HOURS,
+  DISPUTE_WINDOW_DAYS,
+  getDisputeEntitlement,
+  isLeadQualityPilotEnabled,
+} from '../lib/lead-quality-disputes'
+import { notifyAdmins } from '../lib/platform-notifications'
 
 const router = Router()
 
@@ -16,59 +23,78 @@ const resolveAttorneyId = (req: any) => resolveRequestAttorneyId(req, prisma)
 
 // Quality Report endpoints
 
-// Report lead quality issue
+const qualityReportSchema = z.object({
+  leadId: z.string().min(1),
+  disputeType: z.enum(['spam', 'duplicate', 'unreachable', 'wrong_jurisdiction', 'misrepresented', 'other']),
+  requestedResolution: z.enum(['refund', 'credit']),
+  overallQuality: z.enum(['excellent', 'good', 'fair', 'poor', 'spam']).default('poor'),
+  qualityScore: z.number().min(0).max(100).optional(),
+  issues: z.array(z.string()).optional(),
+  reportReason: z.string().trim().min(10).max(2000),
+})
+
+// Report a paid, accepted lead-quality dispute.
 router.post('/report', authMiddleware, async (req: any, res) => {
   try {
     const attorneyId = await resolveAttorneyId(req)
     if (!attorneyId) {
       return res.status(403).json({ error: 'No attorney record found for this account' })
     }
-    const { leadId, overallQuality, qualityScore, issues, isSpam, isDuplicate, reportReason } = req.body
-
-    // Validate lead exists and attorney has access
-    const lead = await prisma.leadSubmission.findFirst({
-      where: {
-        id: leadId,
-        OR: leadAccessOr(attorneyId)
-      }
-    })
-
-    if (!lead) {
+    const requestedLeadId = typeof req.body?.leadId === 'string' ? req.body.leadId : ''
+    const accessibleLead = requestedLeadId
+      ? await prisma.leadSubmission.findFirst({
+          where: { id: requestedLeadId, OR: leadAccessOr(attorneyId) },
+          select: { id: true },
+        })
+      : null
+    if (!accessibleLead) {
       return res.status(404).json({ error: 'Lead not found or access denied' })
     }
+    const parsed = qualityReportSchema.safeParse(req.body)
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid dispute', details: parsed.error.flatten() })
+    }
+    const input = parsed.data
+    const entitlement = await getDisputeEntitlement(attorneyId, input.leadId)
+    if (!entitlement.eligible) {
+      const status = entitlement.code === 'PILOT_DISABLED' ? 403 : entitlement.code === 'WINDOW_EXPIRED' ? 410 : 422
+      return res.status(status).json({ error: entitlement.message, code: entitlement.code })
+    }
+
+    const slaDueAt = new Date(Date.now() + DISPUTE_SLA_HOURS * 60 * 60 * 1000)
 
     const qualityReport = await prisma.qualityReport.create({
       data: {
-        leadId,
-        overallQuality,
-        qualityScore,
-        issues: issues ? JSON.stringify(issues) : null,
-        isSpam,
-        isDuplicate,
+        leadId: input.leadId,
+        overallQuality: input.overallQuality,
+        qualityScore: input.qualityScore,
+        issues: input.issues ? JSON.stringify(input.issues) : null,
+        isSpam: input.disputeType === 'spam',
+        isDuplicate: input.disputeType === 'duplicate',
         reportedBy: attorneyId,
-        reportReason
+        reportReason: input.reportReason,
+        disputeType: input.disputeType,
+        requestedResolution: input.requestedResolution,
+        slaDueAt,
       }
     })
 
-    // If marked as spam or duplicate, automatically issue credit
-    let creditIssued = 0
-    if (isSpam || isDuplicate) {
-      creditIssued = 50 // $50 credit for spam/duplicate leads
-      await prisma.qualityReport.update({
-        where: { id: qualityReport.id },
-        data: { 
-          creditIssued,
-          status: 'resolved',
-          resolution: 'Credit issued for spam/duplicate lead'
-        }
-      })
-    }
-
-    res.json({
-      qualityReport,
-      creditIssued
+    await notifyAdmins({
+      subject: 'Lead-quality dispute needs review',
+      message: `A ${input.disputeType.replace(/_/g, ' ')} dispute was submitted for lead ${input.leadId}.`,
+      metadata: {
+        eventType: 'lead_quality.dispute_submitted',
+        reportId: qualityReport.id,
+        leadId: input.leadId,
+        attorneyId,
+      },
     })
+
+    res.status(201).json({ qualityReport })
   } catch (error: any) {
+    if (error?.code === 'P2002') {
+      return res.status(409).json({ error: 'You already submitted a dispute for this lead.', code: 'DUPLICATE_REPORT' })
+    }
     logger.error('Failed to report lead quality', { error: error.message })
     res.status(500).json({ error: 'Failed to report quality issue' })
   }
@@ -106,12 +132,19 @@ router.get('/reports', authMiddleware, async (req: any, res) => {
     const totalCount = await prisma.qualityReport.count({
       where: whereClause
     })
+    const attorney = await prisma.attorney.findUnique({
+      where: { id: attorneyId },
+      select: { lawFirmId: true },
+    })
+    const pilotEnabled = await isLeadQualityPilotEnabled(attorney?.lawFirmId)
 
     res.json({
       reports,
       totalCount,
       page: parseInt(page as string),
-      limit: parseInt(limit as string)
+      limit: parseInt(limit as string),
+      pilotEnabled,
+      reportWindowDays: DISPUTE_WINDOW_DAYS,
     })
   } catch (error: any) {
     logger.error('Failed to get quality reports', { error: error.message })

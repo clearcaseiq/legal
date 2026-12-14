@@ -272,3 +272,24 @@ export function mobileTargetForNotification(n: {
   }
   return mobileTargetForWebPath(n.link)
 }
+
+/** Claimant-safe notification destinations. Never returns an attorney/firm route. */
+export function plaintiffTargetForNotification(data: Record<string, string | undefined>): MobileTarget | null {
+  const type = String(data.type || data.eventType || '').toLowerCase()
+  if ((type.includes('offer') || type.includes('negotiation')) && data.eventId && (data.caseId || data.assessmentId)) {
+    return {
+      pathname: '/(app)/offer/[eventId]',
+      params: { eventId: data.eventId, caseId: data.caseId || data.assessmentId || '' },
+    }
+  }
+  if (type.includes('offer') || type.includes('negotiation')) return { pathname: '/(app)/offers' }
+  if ((type.includes('message') || type === 'chat_message') && data.chatRoomId) {
+    return { pathname: '/(app)/chat/[roomId]', params: { roomId: data.chatRoomId } }
+  }
+  if (type.includes('document')) return { pathname: '/(app)/(tabs)/calendar' }
+  if (type.includes('signature') || type.includes('sign')) {
+    const sign = mobileTargetForWebPath(data.link)
+    return sign?.pathname === '/(app)/sign-session' ? sign : null
+  }
+  return { pathname: '/(app)/(tabs)' }
+}

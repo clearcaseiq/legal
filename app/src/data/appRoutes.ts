@@ -57,6 +57,9 @@ export const KNOWN_ROUTE_PREFIXES = [
   '/payment',
   '/respond',
   '/results',
+  // Tokenized ClearCaseIQ Sign sessions are public routes. The token remains
+  // the credential; unknown tokens are rejected by the signing API.
+  '/sign',
   '/smart-recommendations',
   // Embedded video rooms, `/video/:kind/:id`. Clients reach these from an
   // emailed link, so a full page load has to answer with the app.

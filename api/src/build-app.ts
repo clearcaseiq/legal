@@ -22,6 +22,7 @@ import tours from './routes/tours'
 import financing from './routes/financing'
 import smartRecommendations from './routes/smart-recommendations'
 import attorneyDashboard from './routes/attorney-dashboard'
+import delivery from './routes/delivery'
 import demandAudits from './routes/demand-audits'
 import insuranceWorkbench from './routes/insurance-workbench'
 import leadQuality from './routes/lead-quality'
@@ -96,6 +97,7 @@ export function buildApp(): Express {
   app.use('/v1/smart-recommendations', smartRecommendations)
   app.use('/v1/attorney-dashboard', insuranceWorkbench)
   app.use('/v1/attorney-dashboard', demandAudits)
+  app.use('/v1/attorney-dashboard', delivery)
   app.use('/v1/attorney-dashboard', attorneyDashboard)
   app.use('/v1/lead-quality', leadQuality)
   app.use('/v1/attorney-profile', attorneyProfile)

@@ -258,3 +258,65 @@ describe('admin case-result review', () => {
     })
   })
 })
+
+describe('admin final-outcome review', () => {
+  const outcome = {
+    id: 'outcome-1',
+    assessmentId: 'asm-1',
+    outcomeType: 'settlement',
+    grossAmount: 175000,
+    netToClient: null,
+    resolvedAt: new Date('2026-03-01'),
+    source: 'attorney_reported',
+    sourceReference: null,
+    verificationStatus: 'pending',
+    verificationProvenance: null,
+    evidenceMetadata: null,
+    verificationNote: null,
+    verifiedAt: null,
+    notes: null,
+    createdAt: new Date('2026-03-02'),
+    assessment: { caseName: 'Reyes matter', claimType: 'auto' },
+  }
+
+  beforeEach(() => {
+    resetUniversalPrismaMock()
+    signedInAs(adminUser)
+    vi.mocked(prisma.caseOutcome.findMany).mockResolvedValue([outcome] as any)
+    vi.mocked(prisma.caseOutcome.count).mockResolvedValue(1)
+    vi.mocked(prisma.caseOutcome.findUnique).mockResolvedValue(outcome as any)
+    vi.mocked(prisma.caseOutcome.update).mockImplementation((args: any) =>
+      Promise.resolve({ ...outcome, ...args.data }),
+    )
+  })
+
+  it('keeps the pending queue and decisions admin-only', async () => {
+    signedInAs(attorneyUser)
+    expect((await request(app).get('/v1/admin/case-outcomes').set(attorneyAuth)).status).toBe(403)
+    expect(
+      (
+        await request(app)
+          .patch('/v1/admin/case-outcomes/outcome-1/review')
+          .set(attorneyAuth)
+          .send({ action: 'verify' })
+      ).status,
+    ).toBe(403)
+  })
+
+  it('records verification provenance for an admin decision', async () => {
+    const res = await request(app)
+      .patch('/v1/admin/case-outcomes/outcome-1/review')
+      .set(adminAuth)
+      .send({ action: 'verify' })
+    expect(res.status).toBe(200)
+    expect(prisma.caseOutcome.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          verificationStatus: 'verified',
+          verifiedById: adminUser.id,
+          verifiedAt: expect.any(Date),
+        }),
+      }),
+    )
+  })
+})

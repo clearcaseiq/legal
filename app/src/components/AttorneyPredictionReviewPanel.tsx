@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Brain, ChevronDown, ChevronUp, Loader2, Save } from 'lucide-react'
 import {
   getAttorneyPredictionReview,
+  getCorrectionImpact,
   saveAttorneyPredictionReview,
+  type CorrectionImpact,
   type AttorneyPredictionReviewResponse,
 } from '../lib/api'
 
@@ -26,6 +28,7 @@ export default function AttorneyPredictionReviewPanel({ leadId }: { leadId: stri
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
+  const [impact, setImpact] = useState<CorrectionImpact | null>(null)
   const [liabilityDisagrees, setLiabilityDisagrees] = useState(false)
   const [liabilityScore, setLiabilityScore] = useState('')
   const [liabilityNotes, setLiabilityNotes] = useState('')
@@ -67,6 +70,9 @@ export default function AttorneyPredictionReviewPanel({ leadId }: { leadId: stri
         }
       })
       .finally(() => !cancelled && setLoading(false))
+    getCorrectionImpact(leadId)
+      .then((value) => !cancelled && setImpact(value))
+      .catch(() => undefined)
     return () => {
       cancelled = true
     }
@@ -111,6 +117,7 @@ export default function AttorneyPredictionReviewPanel({ leadId }: { leadId: stri
         },
       })
       setData((current) => (current ? { ...current, review: response.review } : current))
+      getCorrectionImpact(leadId).then(setImpact).catch(() => undefined)
       setSaved(true)
     } catch (err: any) {
       setError(err?.response?.data?.error || 'Could not save the AI assessment review.')
@@ -157,6 +164,14 @@ export default function AttorneyPredictionReviewPanel({ leadId }: { leadId: stri
             . Original range: ${Number(bands.p25 || 0).toLocaleString()} – $
             {Number(bands.p75 || 0).toLocaleString()}.
           </div>
+          {impact ? (
+            <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900">
+              <span className="font-semibold">Learning impact:</span> {impact.note}
+              {impact.currentCalibrationVersion
+                ? ` Current calibration: ${impact.currentCalibrationVersion}.`
+                : ''}
+            </div>
+          ) : null}
 
           <ReviewSection
             title="Liability"

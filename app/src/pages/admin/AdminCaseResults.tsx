@@ -22,6 +22,7 @@ import {
 } from '../../lib/api'
 import { formatDate } from '../../lib/formatters'
 import { PageHeader, Pagination, SectionCard } from '../../features/shared/ui'
+import AdminCaseOutcomeReview from './AdminCaseOutcomeReview'
 
 const STATUS_TONE: Record<AdminCaseResult['status'], string> = {
   pending: 'bg-amber-100 text-amber-800',
@@ -149,6 +150,8 @@ export default function AdminCaseResults() {
           {error}
         </div>
       )}
+
+      <AdminCaseOutcomeReview />
 
       <SectionCard
         title={`${pendingCount.toLocaleString()} awaiting review`}

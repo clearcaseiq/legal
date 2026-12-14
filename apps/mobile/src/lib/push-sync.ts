@@ -1,6 +1,6 @@
 import * as SecureStore from 'expo-secure-store'
 import { Platform } from 'react-native'
-import { registerAttorneyPushToken, unregisterAttorneyPushToken } from './api'
+import { registerPushToken, unregisterPushToken } from './api'
 
 async function waitForStoredPushToken(maxMs = 8_000): Promise<string | null> {
   const deadline = Date.now() + maxMs
@@ -26,7 +26,7 @@ export async function syncPushTokenAfterLogin(): Promise<void> {
       }
       return
     }
-    await registerAttorneyPushToken(token, Platform.OS)
+    await registerPushToken(token, Platform.OS)
   } catch (err: unknown) {
     const ax = err as { response?: { data?: { error?: string; detail?: string; code?: string } } }
     const detail = ax?.response?.data?.detail || ax?.response?.data?.error
@@ -46,7 +46,7 @@ export async function clearPushTokenOnLogout(): Promise<void> {
   const token = await SecureStore.getItemAsync('expo_push_token')
   if (token) {
     try {
-      await unregisterAttorneyPushToken(token)
+      await unregisterPushToken(token)
     } catch {
       /* no-op */
     }

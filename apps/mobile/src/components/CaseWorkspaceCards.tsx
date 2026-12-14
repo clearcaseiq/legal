@@ -35,14 +35,18 @@ import {
   getCaseLiability,
   getCaseMedicalTimeline,
   getCaseSettlement,
+  getCaseSettlementStatements,
   getCaseWorkflow,
+  getCorrectionImpact,
   getClientContact,
   getClientInvite,
   getContactLog,
   getDemandLetters,
+  getDeliveryJobs,
   getLeadNotes,
   getZoomStatus,
   markDemandLetterSent,
+  retryDeliveryJob,
   confirmEnvelopeEngagement,
   correctSignerEmail,
   listEnvelopeSignEvents,
@@ -83,16 +87,20 @@ import {
   setCaseSettlementStatus,
   updateCaseLien,
   updateCaseSettlement,
+  approveCaseSettlementStatement,
   type SettlementStatus,
   type CaseCollaboration,
   type CaseLiability,
   type CaseSettlement,
+  type MobileSettlementStatement,
   type CaseWorkflow,
+  type CorrectionImpact,
   type ClientContact,
   type ClientInviteState,
   type DamageItem,
   type DamagesSummary,
   type DemandLetterSummary,
+  type MobileDeliveryJob,
   type DocumentEnvelope,
   type InsurancePolicy,
   type LiabilityDefendant,
@@ -298,12 +306,37 @@ const EXPENSE_FIELDS: FormField[] = [
   { key: 'amount', label: 'Amount', kind: 'money' },
 ]
 
+export function CorrectionImpactCard({ leadId }: { leadId: string }) {
+  const load = useCallback(() => getCorrectionImpact(leadId), [leadId])
+  const { data, error, loading, reload } = useCaseData<CorrectionImpact | null>(load)
+  if (!loading && !error && !data) return null
+  return (
+    <CardShell title="Correction learning impact" loading={loading} error={error} onRetry={reload}>
+      {data ? (
+        <View>
+          <Text style={styles.paragraph}>{data.note}</Text>
+          {data.currentCalibrationVersion ? (
+            <Text style={styles.hint}>Current calibration: {data.currentCalibrationVersion}</Text>
+          ) : null}
+          <Text style={styles.hint}>Read-only governance status · no protected case data</Text>
+        </View>
+      ) : null}
+    </CardShell>
+  )
+}
+
 export function SettlementCard({ leadId }: { leadId: string }) {
   const load = useCallback(() => getCaseSettlement(leadId), [leadId])
   const { data, error, loading, reload } = useCaseData<CaseSettlement>(load)
   const { open, element } = useSheet(reload)
   const [statusBusy, setStatusBusy] = useState(false)
+  const [statements, setStatements] = useState<MobileSettlementStatement[]>([])
   const locked = data ? data.status !== 'draft' : false
+
+  useEffect(() => {
+    if (!data?.assessmentId) return
+    void getCaseSettlementStatements(data.assessmentId).then(setStatements).catch(() => setStatements([]))
+  }, [data?.assessmentId, data?.status])
 
   const editScenario = () =>
     data &&
@@ -506,6 +539,37 @@ export function SettlementCard({ leadId }: { leadId: string }) {
               </>
             ) : null}
           </View>
+          <View style={styles.subBlock}>
+            <Text style={styles.subLabel}>Trust record</Text>
+            <Text style={styles.hint}>
+              Records transactions reported by the firm. ClearCaseIQ does not move, hold, or verify bank funds.
+            </Text>
+            {statements.length ? (
+              <>
+                <Row label={`Statement v${statements[0].version}`} value={titleCase(statements[0].status)} strong />
+                <Row label="Net to client" value={money(Number(statements[0].netToClient))} />
+                {statements[0].status === 'submitted' ? (
+                  <View style={styles.actionRow}>
+                    <ActionButton
+                      label="Attorney approve"
+                      busy={statusBusy}
+                      onPress={async () => {
+                        setStatusBusy(true)
+                        try {
+                          await approveCaseSettlementStatement(data.assessmentId, statements[0].id)
+                          setStatements(await getCaseSettlementStatements(data.assessmentId))
+                        } catch (err) {
+                          Alert.alert('Could not approve the statement', getApiErrorMessage(err))
+                        } finally {
+                          setStatusBusy(false)
+                        }
+                      }}
+                    />
+                  </View>
+                ) : null}
+              </>
+            ) : <Empty text="No versioned settlement statement yet." />}
+          </View>
           {data.status !== 'draft' ? (
             <Text style={styles.hint}>
               {data.status === 'disbursed'
@@ -595,6 +659,54 @@ export function DemandLettersCard({ leadId }: { leadId: string }) {
         onClose={() => setEditor(null)}
         onChanged={() => void reload()}
       />
+    </CardShell>
+  )
+}
+
+export function DeliveryJobsCard({ leadId }: { leadId: string }) {
+  const load = useCallback(() => getDeliveryJobs(leadId), [leadId])
+  const { data, error, loading, reload } = useCaseData<MobileDeliveryJob[]>(load)
+  const [busy, setBusy] = useState<string | null>(null)
+
+  return (
+    <CardShell
+      title="Delivery status"
+      badge={data ? String(data.length) : null}
+      leadId={leadId}
+      webSection="demand"
+      loading={loading}
+      error={error}
+      onRetry={() => void reload()}
+    >
+      {data && data.length === 0 ? <Empty text="No tracked deliveries or retrieval jobs." /> : null}
+      {data?.map((job) => (
+        <View key={job.id} style={styles.listItem}>
+          <View style={styles.listItemBody}>
+            <Text style={styles.listItemTitle}>{titleCase(job.capability)}</Text>
+            <Text style={styles.listItemMeta}>
+              {titleCase(job.status)} · {titleCase(job.providerId)} · attempt {job.attemptsCount}/{job.maxAttempts}
+            </Text>
+            {job.lastError ? <Text style={styles.errorText}>{job.lastError}</Text> : null}
+          </View>
+          {job.status === 'failed' ? (
+            <ActionButton
+              label="Retry"
+              busy={busy === job.id}
+              onPress={async () => {
+                setBusy(job.id)
+                try {
+                  await retryDeliveryJob(leadId, job.id)
+                  await reload()
+                } catch (err) {
+                  Alert.alert('Could not retry delivery', getApiErrorMessage(err))
+                } finally {
+                  setBusy(null)
+                }
+              }}
+            />
+          ) : null}
+        </View>
+      ))}
     </CardShell>
   )
 }

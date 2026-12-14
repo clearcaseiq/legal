@@ -21,8 +21,201 @@ import { prisma } from '../lib/prisma'
 import type { Prisma } from '@prisma/client'
 import { reconcilePlatformPaymentRows } from './payments'
 import { ENV } from '../env'
+import { z } from 'zod'
+import { creditRoutingFeeSubscriptionCase, refundRoutingFeeCard } from '../lib/routing-fee'
+import {
+  buildPilotRevenueReport,
+  disputeSlaStatus,
+  LEAD_QUALITY_PILOT_KEY,
+} from '../lib/lead-quality-disputes'
+import { deliverDirectNotification } from '../lib/platform-notifications'
 
 const router: ExpressRouter = Router()
+
+const resolveDisputeSchema = z.object({
+  resolution: z.enum(['refund', 'credit', 'deny']),
+  notes: z.string().trim().min(3).max(2000),
+})
+
+router.get(
+  '/quality-disputes',
+  authMiddleware,
+  adminMiddleware,
+  requireAdminCapability('oversight'),
+  async (req: AuthRequest, res) => {
+    try {
+      const status = typeof req.query.status === 'string' ? req.query.status : ''
+      const rows = await prisma.qualityReport.findMany({
+        where: status ? { status } : undefined,
+        include: {
+          lead: { select: { id: true, assessmentId: true, submittedAt: true } },
+          resolvedBy: { select: { id: true, email: true } },
+        },
+        orderBy: [{ slaDueAt: 'asc' }, { createdAt: 'asc' }],
+        take: 200,
+      })
+      const reporterIds = [...new Set(rows.map((row) => row.reportedBy).filter(Boolean))] as string[]
+      const reporters = await prisma.attorney.findMany({
+        where: { id: { in: reporterIds } },
+        select: { id: true, name: true, email: true, lawFirm: { select: { name: true } } },
+      })
+      const byId = new Map(reporters.map((attorney) => [attorney.id, attorney]))
+      res.json({
+        success: true,
+        data: rows.map((row) => ({
+          ...row,
+          reporter: row.reportedBy ? byId.get(row.reportedBy) || null : null,
+          sla: disputeSlaStatus(row),
+        })),
+      })
+    } catch (error) {
+      logger.error('Failed to list lead-quality disputes', { error })
+      res.status(500).json({ error: 'Internal server error' })
+    }
+  },
+)
+
+router.post(
+  '/quality-disputes/:reportId/resolve',
+  authMiddleware,
+  adminMiddleware,
+  requireAdminCapability('oversight'),
+  async (req: AuthRequest, res) => {
+    try {
+      const parsed = resolveDisputeSchema.safeParse(req.body)
+      if (!parsed.success) return res.status(400).json({ error: 'Invalid resolution', details: parsed.error.flatten() })
+
+      const report = await prisma.qualityReport.findUnique({ where: { id: req.params.reportId } })
+      if (!report) return res.status(404).json({ error: 'Dispute not found' })
+      if (['resolved', 'dismissed'].includes(report.status)) {
+        return res.json({ success: true, data: report, idempotent: true })
+      }
+
+      const claimed = await prisma.qualityReport.updateMany({
+        where: { id: report.id, status: { in: ['pending', 'investigating'] } },
+        data: { status: 'investigating' },
+      })
+      if (!claimed.count) {
+        const current = await prisma.qualityReport.findUnique({ where: { id: report.id } })
+        return res.json({ success: true, data: current, idempotent: true })
+      }
+
+      const { resolution, notes } = parsed.data
+      let refunded = false
+      let refundPaymentLink: string | null = null
+      if (resolution !== 'deny' && report.reportedBy) {
+        const payment = await prisma.platformPayment.findFirst({
+          where: {
+            attorneyId: report.reportedBy,
+            type: { in: ['routing_fee', 'routing_fee_subscription_credit'] },
+            metadata: { contains: `"leadId":"${report.leadId}"` },
+          },
+          orderBy: { createdAt: 'desc' },
+        })
+        if (resolution === 'credit' && payment?.type !== 'routing_fee_subscription_credit') {
+          await prisma.qualityReport.update({ where: { id: report.id }, data: { status: 'pending' } })
+          return res.status(409).json({
+            error: 'Credit is only available when the disputed case used a subscription case credit; use refund for card payments.',
+          })
+        }
+        if (resolution === 'refund' && payment?.type !== 'routing_fee') {
+          await prisma.qualityReport.update({ where: { id: report.id }, data: { status: 'pending' } })
+          return res.status(409).json({
+            error: 'Refund is only available for a card-paid routing fee; use credit for a subscription case.',
+          })
+        }
+        if (resolution === 'credit') {
+          const outcome = await creditRoutingFeeSubscriptionCase(report.reportedBy, report.leadId)
+          refunded = outcome.credited || payment?.status === 'released'
+        } else {
+          const outcome = await refundRoutingFeeCard(report.reportedBy, report.leadId, 'LEAD_QUALITY_REFUND')
+          refunded = outcome.refunded || payment?.status === 'refunded'
+        }
+        if (!refunded) {
+          await prisma.qualityReport.update({ where: { id: report.id }, data: { status: 'pending' } })
+          return res.status(409).json({ error: 'No refundable routing payment was found.' })
+        }
+        refundPaymentLink = payment?.stripePaymentIntentId
+          ? `https://dashboard.stripe.com/payments/${payment.stripePaymentIntentId}`
+          : null
+      }
+
+      const resolvedAt = new Date()
+      const finalStatus = resolution === 'deny' ? 'dismissed' : 'resolved'
+      const updated = await prisma.qualityReport.update({
+        where: { id: report.id },
+        data: {
+          status: finalStatus,
+          resolution: notes,
+          resolvedResolution: resolution,
+          refundPaymentLink,
+          resolvedById: req.user?.id || null,
+          resolvedAt,
+          slaBreachedAt: report.slaDueAt && resolvedAt > report.slaDueAt ? resolvedAt : null,
+        },
+      })
+
+      await writeAdminAudit(req, {
+        action: 'lead_quality_dispute_resolved',
+        entityType: 'quality_report',
+        entityId: report.id,
+        metadata: { resolution, leadId: report.leadId, refunded },
+      })
+
+      if (report.reportedBy) {
+        const attorney = await prisma.attorney.findUnique({
+          where: { id: report.reportedBy },
+          select: { id: true, email: true },
+        })
+        if (attorney?.email) {
+          await deliverDirectNotification({
+            type: 'email',
+            recipient: attorney.email,
+            attorneyId: attorney.id,
+            role: 'attorney',
+            subject: 'Your lead-quality dispute was resolved',
+            message: `Resolution: ${resolution}. ${notes}`,
+            metadata: { eventType: 'lead_quality.dispute_resolved', reportId: report.id, leadId: report.leadId },
+          }).catch((error) => logger.warn('Failed to notify dispute reporter', { error }))
+        }
+      }
+
+      res.json({ success: true, data: updated, idempotent: false })
+    } catch (error) {
+      logger.error('Failed to resolve lead-quality dispute', { error })
+      res.status(500).json({ error: 'Internal server error' })
+    }
+  },
+)
+
+router.get(
+  '/revenue/pilot',
+  authMiddleware,
+  adminMiddleware,
+  requireAdminCapability('oversight'),
+  async (_req: AuthRequest, res) => {
+    try {
+      const rows = await prisma.platformPayment.findMany({
+        where: {
+          type: 'routing_fee',
+          metadata: { contains: LEAD_QUALITY_PILOT_KEY },
+        },
+        select: {
+          amount: true,
+          status: true,
+          createdAt: true,
+          attorneyId: true,
+          attorney: { select: { lawFirmId: true } },
+        },
+        orderBy: { createdAt: 'asc' },
+      })
+      res.json({ success: true, data: buildPilotRevenueReport(rows) })
+    } catch (error) {
+      logger.error('Failed to build pilot revenue report', { error })
+      res.status(500).json({ error: 'Internal server error' })
+    }
+  },
+)
 
 /**
  * A row's status decides whether it is money. Getting this wrong in either

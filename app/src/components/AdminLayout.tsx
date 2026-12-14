@@ -93,6 +93,7 @@ const navGroups: {
       { path: '/admin/analytics', id: 'analytics', label: 'Analytics', icon: BarChart3 },
       { path: '/admin/payments', id: 'payments', label: 'Transactions', icon: Receipt },
       { path: '/admin/routing-feedback', id: 'routingFeedback', label: 'Routing Feedback', icon: BrainCircuit },
+      { path: '/admin/correction-learning', id: 'correctionLearning', label: 'Correction Learning', icon: BrainCircuit },
       { path: '/admin/communications', id: 'communications', label: 'Communications', icon: MessageSquare },
       { path: '/admin/blog', id: 'blog', label: 'Blog', icon: Newspaper },
       { path: '/admin/documents', id: 'documents', label: 'Documents & OCR', icon: FileSearch },

@@ -98,6 +98,7 @@ model User {
   emailVerificationTokens    EmailVerificationToken[]
   blogPosts                  BlogPost[]
   pageLinks                  PageLink[]
+  resolvedQualityReports     QualityReport[]
 
   @@map("users")
 }
@@ -402,6 +403,11 @@ model Assessment {
   timeEntries         TimeEntry[]
   questionAnswers     CaseQuestionAnswer[]
   aiRuns              AiRun[]
+  trustLedgerEntries       TrustLedgerEntry[]
+  settlementStatements     SettlementStatement[]
+  trustReconciliationRuns  TrustReconciliationRun[]
+  predictionDiscrepancies   PredictionDiscrepancy[]
+  deliveryJobs              DeliveryJob[]
 
   // Data authority: the canonical change feed and the inbound reconciliation queue.
   changeEvents           CaseChangeEvent[]
@@ -1025,6 +1031,7 @@ model NegotiationEvent {
   sharedWithClientAt  DateTime?
   // pending | accepted | declined — the plaintiff's answer; null when never shared.
   clientDecision      String?
+  clientDecisionExpiresAt DateTime?
   clientDecisionNote  String?
   clientDecidedAt     DateTime?
   createdById         String?
@@ -1371,6 +1378,7 @@ model Prediction {
   createdAt          DateTime         @default(now())
 
   attorneyCaseReviews AttorneyCaseReview[]
+  predictionDiscrepancies PredictionDiscrepancy[]
 
   @@index([assessmentId, assessmentRevision])
   @@index([triggerEventId])
@@ -1398,6 +1406,13 @@ model CaseOutcome {
   // two engines take different inputs and only this one is worth calibrating.
   underwritingSnapshot String?    @db.Text // JSON UnderwritingInput
   source               String     @default("manual") // manual | attorney_reported | docket_import
+  sourceReference      String?
+  verificationStatus  String     @default("pending")
+  verificationProvenance String? @db.Text
+  evidenceMetadata     String?    @db.Text
+  verificationNote    String?    @db.Text
+  verifiedById        String?
+  verifiedAt          DateTime?
   notes                String?    @db.Text
   createdAt            DateTime   @default(now())
   updatedAt            DateTime   @updatedAt
@@ -1405,6 +1420,8 @@ model CaseOutcome {
   @@index([assessmentId])
   @@index([outcomeType])
   @@index([resolvedAt])
+  @@index([verificationStatus, createdAt])
+  @@index([source, sourceReference])
   @@map("case_outcomes")
 }
 
@@ -1995,6 +2012,7 @@ model DemandLetter {
   packages    DemandPackage[]
   audits      DemandAudit[]
   resolutions DemandAuditResolution[]
+  deliveryJobs DeliveryJob[]
 
   @@index([assessmentId])
   @@map("demand_letters")
@@ -2043,6 +2061,8 @@ model DemandPackage {
   completedAt           DateTime?
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
+
+  deliveryJobs DeliveryJob[]
 
   @@index([demandLetterId, createdAt])
   @@index([assessmentId])
@@ -2557,6 +2577,7 @@ model AttorneyCaseReview {
   notes              String?    @db.Text
   createdAt          DateTime   @default(now())
   updatedAt          DateTime   @updatedAt
+  predictionDiscrepancy PredictionDiscrepancy?
 
   @@index([attorneyId])
   @@index([caseId])
@@ -3439,6 +3460,7 @@ model LeadSubmission {
   documentRequests    DocumentRequest[]
   documentEnvelopes   DocumentEnvelope[]
   caseLetters         CaseLetter[]
+  deliveryJobs        DeliveryJob[]
 
   // Attorney and firm dashboards read their own pipeline by status.
   @@index([assignedAttorneyId, status])
@@ -3959,6 +3981,7 @@ model DocumentRequest {
   updatedAt DateTime @updatedAt
 
   externalUploads ExternalDocumentUpload[]
+  deliveryJobs    DeliveryJob[]
 
   @@index([leadId])
   @@index([secureToken])
@@ -4013,6 +4036,8 @@ model CaseLetter {
   lastFollowUpAt       DateTime?
 
   createdAt DateTime @default(now())
+
+  deliveryJobs DeliveryJob[]
 
   @@index([leadId])
   @@map("case_letters")
@@ -4957,7 +4982,7 @@ model ConflictCheck {
 
 model QualityReport {
   id     String         @id @default(cuid())
-  leadId String         @unique
+  leadId String
   lead   LeadSubmission @relation(fields: [leadId], references: [id], onDelete: Cascade)
 
   // Quality Assessment
@@ -4977,10 +5002,22 @@ model QualityReport {
   status       String  @default("pending") // 'pending', 'investigating', 'resolved', 'dismissed'
   resolution   String?
   creditIssued Float   @default(0)
+  disputeType          String?
+  requestedResolution String?
+  resolvedResolution  String?
+  refundPaymentLink   String?
+  resolvedById        String?
+  resolvedBy          User?     @relation(fields: [resolvedById], references: [id], onDelete: SetNull)
+  resolvedAt          DateTime?
+  slaDueAt            DateTime?
+  slaBreachedAt       DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  @@unique([leadId, reportedBy])
+  @@index([status, slaDueAt])
+  @@index([reportedBy, createdAt])
   @@map("quality_reports")
 }
 
@@ -6464,4 +6501,254 @@ model ClearCaseIqSchemaChange {
   appliedBy String
 
   @@map("clearcaseiq_schema_changes")
+}
+
+model TrustLedgerEntry {
+  id             String     @id @default(cuid())
+  assessmentId   String
+  assessment     Assessment @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
+  entryType      String
+  bucket         String
+  amount         Decimal    @db.Decimal(19, 2)
+  description    String
+  effectiveAt    DateTime
+  status         String     @default("pending")
+  approvedById   String?
+  approvedByName String?
+  approvedAt     DateTime?
+  reportedById   String?
+  reportedByName String?
+  idempotencyKey String?
+  reversalOfId   String?    @unique
+  reversalOf     TrustLedgerEntry? @relation("TrustLedgerReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversal       TrustLedgerEntry? @relation("TrustLedgerReversal")
+  createdAt      DateTime   @default(now())
+
+  @@unique([assessmentId, idempotencyKey])
+  @@index([assessmentId, effectiveAt, createdAt])
+  @@map("trust_ledger_entries")
+}
+
+model SettlementStatement {
+  id              String     @id @default(cuid())
+  assessmentId    String
+  assessment      Assessment @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
+  version         Int
+  snapshotJson    String     @db.Text
+  snapshotHash    String
+  grossAmount     Decimal    @db.Decimal(19, 2)
+  netToClient     Decimal    @db.Decimal(19, 2)
+  status          String     @default("draft")
+  generatedById   String?
+  generatedByName String?
+  submittedAt     DateTime?
+  approvedAt      DateTime?
+  rejectedAt      DateTime?
+  voidedAt        DateTime?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  approvals SettlementApproval[]
+
+  @@unique([assessmentId, version])
+  @@index([assessmentId, status, createdAt])
+  @@map("settlement_statements")
+}
+
+model SettlementApproval {
+  id          String              @id @default(cuid())
+  statementId String
+  statement   SettlementStatement @relation(fields: [statementId], references: [id], onDelete: Restrict)
+  role        String
+  decision    String
+  actorId     String?
+  actorName   String?
+  note        String?             @db.Text
+  decidedAt   DateTime            @default(now())
+  createdAt   DateTime            @default(now())
+
+  @@unique([statementId, role])
+  @@index([statementId, decision])
+  @@map("settlement_approvals")
+}
+
+model TrustReconciliationRun {
+  id              String     @id @default(cuid())
+  assessmentId    String
+  assessment      Assessment @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
+  statementId     String?
+  expectedJson    String     @db.Text
+  actualJson      String     @db.Text
+  differencesJson String     @db.Text
+  expectedTotal   Decimal    @db.Decimal(19, 2)
+  actualTotal     Decimal    @db.Decimal(19, 2)
+  differenceTotal Decimal    @db.Decimal(19, 2)
+  balanced        Boolean
+  runById         String?
+  runByName       String?
+  createdAt       DateTime   @default(now())
+
+  @@index([assessmentId, createdAt])
+  @@index([assessmentId, balanced])
+  @@map("trust_reconciliation_runs")
+}
+
+model PredictionDiscrepancy {
+  id              String             @id @default(cuid())
+  reviewId        String             @unique
+  review          AttorneyCaseReview @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  predictionId    String
+  prediction      Prediction         @relation(fields: [predictionId], references: [id], onDelete: Restrict)
+  assessmentId    String
+  assessment      Assessment         @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  valuationDelta  Json?
+  liabilityDelta  Json?
+  evidenceDelta   Json?
+  acceptanceDelta Json
+  severity        String
+  status          String             @default("pending")
+  reviewUpdatedAt DateTime
+  materializedAt  DateTime           @default(now())
+  decidedAt       DateTime?
+  decidedById     String?
+  dismissalReason String?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  approvedExample ApprovedCorrectionExample?
+
+  @@index([status, severity, createdAt])
+  @@index([assessmentId])
+  @@index([predictionId])
+  @@map("prediction_discrepancies")
+}
+
+model ApprovedCorrectionExample {
+  id            String                @id @default(cuid())
+  discrepancyId String                @unique
+  discrepancy   PredictionDiscrepancy @relation(fields: [discrepancyId], references: [id], onDelete: Restrict)
+  purpose       String                @default("valuation_calibration_v1")
+  snapshot      Json
+  snapshotHash  String                @db.VarChar(64)
+  weight        Float                 @default(1)
+  holdout       Boolean
+  approvedById  String
+  approvedAt    DateTime              @default(now())
+  createdAt     DateTime              @default(now())
+
+  @@index([purpose, holdout])
+  @@index([snapshotHash])
+  @@map("approved_correction_examples")
+}
+
+model CalibrationRun {
+  id                       String   @id @default(cuid())
+  activeKey                String?  @unique
+  status                   String   @default("pending_approval")
+  datasetHash              String   @db.VarChar(64)
+  datasetSize              Int
+  trainingSize             Int
+  holdoutSize              Int
+  candidateVersion         String
+  candidateCalibration     Json
+  baselineCalibration      Json
+  beforeMetrics            Json
+  afterMetrics             Json
+  holdoutBeforeMetrics     Json
+  holdoutAfterMetrics      Json
+  createdById              String?
+  createdAt                DateTime @default(now())
+  approvedById             String?
+  approvedAt               DateTime?
+  deployedAt               DateTime?
+  rejectedAt               DateTime?
+  rejectionReason          String?
+  rolledBackAt             DateTime?
+  rolledBackById           String?
+  rollbackReason           String?
+
+  @@index([status, createdAt])
+  @@index([datasetHash])
+  @@map("calibration_runs")
+}
+
+model DeliveryJob {
+  id                 String           @id @default(cuid())
+  assessmentId       String
+  assessment         Assessment       @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  leadId             String?
+  lead               LeadSubmission?  @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  documentRequestId  String?
+  documentRequest    DocumentRequest? @relation(fields: [documentRequestId], references: [id], onDelete: SetNull)
+  caseLetterId       String?
+  caseLetter         CaseLetter?      @relation(fields: [caseLetterId], references: [id], onDelete: SetNull)
+  demandLetterId     String?
+  demandLetter       DemandLetter?    @relation(fields: [demandLetterId], references: [id], onDelete: SetNull)
+  demandPackageId    String?
+  demandPackage      DemandPackage?   @relation(fields: [demandPackageId], references: [id], onDelete: SetNull)
+  providerId         String
+  capability         String
+  status             String           @default("queued")
+  idempotencyKey     String           @unique
+  containsPhi        Boolean          @default(false)
+  destination        Json?
+  payload            Json?
+  externalId         String?
+  retrievalReference String?
+  attemptsCount      Int              @default(0)
+  maxAttempts        Int              @default(5)
+  nextAttemptAt      DateTime?
+  lastAttemptAt      DateTime?
+  completedAt        DateTime?
+  cancelledAt        DateTime?
+  cancelledById      String?
+  lastError          String?
+  createdById        String?
+  createdByEmail     String?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  attempts      DeliveryAttempt[]
+  statusHistory DeliveryStatusHistory[]
+
+  @@index([assessmentId, createdAt])
+  @@index([leadId, createdAt])
+  @@index([status, nextAttemptAt])
+  @@index([documentRequestId])
+  @@index([caseLetterId])
+  @@index([demandLetterId])
+  @@map("delivery_jobs")
+}
+
+model DeliveryAttempt {
+  id            String      @id @default(cuid())
+  deliveryJobId String
+  deliveryJob   DeliveryJob @relation(fields: [deliveryJobId], references: [id], onDelete: Cascade)
+  attemptNumber Int
+  status        String
+  providerStatus String?
+  externalId    String?
+  error         String?
+  response      Json?
+  startedAt     DateTime    @default(now())
+  finishedAt    DateTime?
+
+  @@unique([deliveryJobId, attemptNumber])
+  @@index([deliveryJobId, startedAt])
+  @@map("delivery_attempts")
+}
+
+model DeliveryStatusHistory {
+  id            String      @id @default(cuid())
+  deliveryJobId String
+  deliveryJob   DeliveryJob @relation(fields: [deliveryJobId], references: [id], onDelete: Cascade)
+  fromStatus    String?
+  toStatus      String
+  source        String      @default("system")
+  detail        String?
+  createdById   String?
+  createdAt     DateTime    @default(now())
+
+  @@index([deliveryJobId, createdAt])
+  @@map("delivery_status_history")
 }

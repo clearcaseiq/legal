@@ -1729,7 +1729,38 @@ export async function getLeadQualityConflictChecks(params?: Record<string, strin
 
 export async function getLeadQualityReports(params?: Record<string, string | number | boolean>) {
   const { data } = await api.get('/v1/lead-quality/reports', { params })
-  return data as { reports: any[]; totalCount: number }
+  return data as {
+    reports: LeadQualityDispute[]
+    totalCount: number
+    pilotEnabled: boolean
+    reportWindowDays: number
+  }
+}
+
+export type LeadQualityDispute = {
+  id: string
+  leadId: string
+  disputeType: string | null
+  requestedResolution: 'refund' | 'credit' | null
+  resolvedResolution: 'refund' | 'credit' | 'deny' | null
+  reportReason: string | null
+  status: string
+  resolution: string | null
+  refundPaymentLink: string | null
+  slaDueAt: string | null
+  resolvedAt: string | null
+  createdAt: string
+}
+
+export async function submitLeadQualityDispute(input: {
+  leadId: string
+  disputeType: 'spam' | 'duplicate' | 'unreachable' | 'wrong_jurisdiction' | 'misrepresented' | 'other'
+  requestedResolution: 'refund' | 'credit'
+  reportReason: string
+  overallQuality?: 'poor' | 'spam'
+}) {
+  const { data } = await api.post('/v1/lead-quality/report', input)
+  return data as { qualityReport: LeadQualityDispute }
 }
 
 export async function runLeadConflictCheck(
@@ -3709,6 +3740,70 @@ export type CaseLetter = {
   tracking?: { uploads: number; lastUploadAt: string | null; filed: number; processed: number } | null
 }
 
+export type DeliveryCapability = 'fax' | 'certified_mail' | 'tracked_email' | 'records_retrieval'
+export type DeliveryJob = {
+  id: string
+  providerId: string
+  capability: DeliveryCapability
+  status: string
+  caseLetterId?: string | null
+  documentRequestId?: string | null
+  demandLetterId?: string | null
+  attemptsCount: number
+  maxAttempts: number
+  lastError?: string | null
+  nextAttemptAt?: string | null
+  createdAt: string
+}
+export type DeliveryProvider = {
+  id: 'manual' | 'deterministic_mock'
+  label: string
+  capabilities: DeliveryCapability[]
+  hipaaCapable: boolean
+  configured: boolean
+  automated: boolean
+  enabled: boolean
+  notes?: string
+}
+
+const deliveryPath = (leadId: string) => `/v1/attorney-dashboard/leads/${leadId}/deliveries`
+
+export async function listDeliveryProviders(leadId: string) {
+  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/delivery/providers`)
+  return data as { providers: DeliveryProvider[]; manualFallback: boolean }
+}
+
+export async function listDeliveryJobs(leadId: string) {
+  const { data } = await api.get(deliveryPath(leadId))
+  return (data as { jobs: DeliveryJob[] }).jobs
+}
+
+export async function enqueueDeliveryJob(
+  leadId: string,
+  body: {
+    providerId: DeliveryProvider['id']
+    capability: DeliveryCapability
+    caseLetterId?: string
+    demandLetterId?: string
+    documentRequestId?: string
+    containsPhi?: boolean
+    idempotencyKey?: string
+  },
+) {
+  const { data } = await api.post(deliveryPath(leadId), body)
+  return data as { job: DeliveryJob; created: boolean }
+}
+
+export async function retryDeliveryJob(leadId: string, jobId: string) {
+  const { data } = await api.post(`${deliveryPath(leadId)}/${jobId}/retry`)
+  return (data as { job: DeliveryJob }).job
+}
+
+export async function cancelDeliveryJob(leadId: string, jobId: string) {
+  const { data } = await api.post(`${deliveryPath(leadId)}/${jobId}/cancel`)
+  return (data as { job: DeliveryJob }).job
+}
+
 export type LetterCheck = { key: string; label: string; status: 'ok' | 'warn' | 'block'; detail: string }
 
 export type RepresentationStatus = {
@@ -4172,13 +4267,79 @@ export async function setLeadSettlementStatus(
   return data
 }
 
+export async function getCaseTrustLedger(caseRef: string) {
+  const { data } = await api.get(`/v1/cases/${caseRef}/trust-ledger`)
+  return data
+}
+
+export async function appendCaseTrustEntry(caseRef: string, payload: {
+  entryType: 'credit' | 'debit'
+  bucket: 'client' | 'attorney_fee' | 'case_cost' | 'lien' | 'other'
+  amount: string
+  description: string
+  idempotencyKey?: string
+}) {
+  const { data } = await api.post(`/v1/cases/${caseRef}/trust-ledger`, payload)
+  return data
+}
+
+export async function approveCaseTrustEntry(caseRef: string, entryId: string) {
+  const { data } = await api.post(`/v1/cases/${caseRef}/trust-ledger/${entryId}/approve`)
+  return data
+}
+
+export async function reverseCaseTrustEntry(caseRef: string, entryId: string) {
+  const { data } = await api.post(`/v1/cases/${caseRef}/trust-ledger/${entryId}/reverse`)
+  return data
+}
+
+export async function getCaseSettlementStatements(caseRef: string) {
+  const { data } = await api.get(`/v1/cases/${caseRef}/settlement-statements`)
+  return data
+}
+
+export async function generateCaseSettlementStatement(caseRef: string) {
+  const { data } = await api.post(`/v1/cases/${caseRef}/settlement-statements/generate`)
+  return data
+}
+
+export async function submitCaseSettlementStatement(caseRef: string, statementId: string) {
+  const { data } = await api.post(`/v1/cases/${caseRef}/settlement-statements/${statementId}/submit`)
+  return data
+}
+
+export async function decideCaseSettlementStatement(caseRef: string, statementId: string, decision: 'approved' | 'rejected') {
+  const { data } = await api.post(`/v1/cases/${caseRef}/settlement-statements/${statementId}/decision`, { decision })
+  return data
+}
+
+export async function runCaseTrustReconciliation(caseRef: string) {
+  const { data } = await api.post(`/v1/cases/${caseRef}/trust-reconciliations`)
+  return data
+}
+
 // Case lifecycle: close / reopen / litigation sub-track
 export type LitigationStatus = 'none' | 'pre_suit' | 'filed' | 'discovery' | 'mediation' | 'trial' | 'resolved'
 
 export type CaseCloseReason = 'settled' | 'verdict' | 'dropped' | 'client_withdrew' | 'referred_out' | 'other'
 
-export async function closeLeadCase(leadId: string, reason?: CaseCloseReason) {
-  const { data } = await api.post(`/v1/attorney-dashboard/leads/${leadId}/close`, reason ? { reason } : {})
+export type FinalCaseOutcomeInput = {
+  grossAmount?: number | null
+  netToClient?: number | null
+  resolvedAt?: string | null
+  notes?: string | null
+  evidenceMetadata?: unknown
+}
+
+export async function closeLeadCase(
+  leadId: string,
+  reason?: CaseCloseReason,
+  finalOutcome?: FinalCaseOutcomeInput,
+) {
+  const { data } = await api.post(`/v1/attorney-dashboard/leads/${leadId}/close`, {
+    ...(reason ? { reason } : {}),
+    ...(finalOutcome ? { finalOutcome } : {}),
+  })
   return data as { ok: boolean; caseStage: string | null }
 }
 
@@ -4417,6 +4578,59 @@ export async function saveAttorneyPredictionReview(
 ): Promise<{ predictionId: string; review: AttorneyPredictionReviewResponse['review'] }> {
   const { data } = await api.put(`/v1/attorney-dashboard/leads/${leadId}/prediction-review`, payload)
   return data
+}
+
+export type CorrectionImpact = {
+  reviewStatus: 'pending' | 'approved' | 'dismissed'
+  severity: 'low' | 'medium' | 'high' | 'critical'
+  currentCalibrationVersion: string | null
+  deployedAt: string | null
+  note: string
+}
+
+export async function getCorrectionImpact(leadId: string): Promise<CorrectionImpact | null> {
+  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/prediction-review/impact`)
+  return data.impact
+}
+
+export async function getCorrectionLearningQueue(status = 'pending') {
+  const { data } = await api.get('/v1/admin/correction-learning/discrepancies', { params: { status } })
+  return data as { discrepancies: any[] }
+}
+
+export async function approveCorrectionExample(id: string, weight: number) {
+  const { data } = await api.post(`/v1/admin/correction-learning/discrepancies/${id}/approve`, { weight })
+  return data
+}
+
+export async function dismissCorrectionDiscrepancy(id: string, reason: string) {
+  const { data } = await api.post(`/v1/admin/correction-learning/discrepancies/${id}/dismiss`, { reason })
+  return data
+}
+
+export async function getCalibrationRuns() {
+  const { data } = await api.get('/v1/admin/correction-learning/runs')
+  return data as { runs: any[] }
+}
+
+export async function getCalibrationRun(id: string) {
+  const { data } = await api.get(`/v1/admin/correction-learning/runs/${id}`)
+  return data as { run: any }
+}
+
+export async function createCalibrationRun() {
+  const { data } = await api.post('/v1/admin/correction-learning/runs')
+  return data as { run: any }
+}
+
+export async function deployCalibrationRun(id: string) {
+  const { data } = await api.post(`/v1/admin/correction-learning/runs/${id}/deploy`)
+  return data as { run: any }
+}
+
+export async function rollbackCalibrationRun(id: string, reason: string) {
+  const { data } = await api.post(`/v1/admin/correction-learning/runs/${id}/rollback`, { reason })
+  return data as { run: any }
 }
 
 // ---- Document findings ------------------------------------------------------
@@ -4772,6 +4986,7 @@ export interface NegotiationEntry {
   clientDecision: NegotiationClientDecision | null
   clientDecisionNote: string | null
   clientDecidedAt: string | null
+  expiresAt?: string | null
   createdByName?: string | null
 }
 
@@ -6751,6 +6966,52 @@ export async function reviewAdminCaseResult(
   return data
 }
 
+export type AdminCaseOutcome = {
+  id: string
+  assessmentId: string
+  caseName: string | null
+  claimType: string | null
+  outcomeType: 'settlement' | 'verdict' | 'dismissed' | 'withdrawn'
+  grossAmount: number | null
+  netToClient: number | null
+  resolvedAt: string | null
+  source: 'manual' | 'attorney_reported' | 'docket_import' | 'cms_import'
+  sourceReference: string | null
+  verificationStatus: 'pending' | 'verified' | 'rejected'
+  verificationProvenance: Record<string, unknown> | null
+  evidenceMetadata: unknown
+  verificationNote: string | null
+  verifiedAt: string | null
+  notes: string | null
+  submittedAt: string
+}
+
+export async function getAdminCaseOutcomes(params?: {
+  limit?: number
+  offset?: number
+  status?: string
+}) {
+  const search = new URLSearchParams()
+  if (params?.limit != null) search.append('limit', String(params.limit))
+  if (params?.offset != null) search.append('offset', String(params.offset))
+  if (params?.status) search.append('status', params.status)
+  const { data } = await api.get<{
+    data: AdminCaseOutcome[]
+    pendingCount: number
+    total: number
+  }>(`/v1/admin/case-outcomes?${search.toString()}`)
+  return data
+}
+
+export async function reviewAdminCaseOutcome(
+  id: string,
+  action: 'verify' | 'reject',
+  note?: string,
+) {
+  const { data } = await api.patch(`/v1/admin/case-outcomes/${id}/review`, { action, note })
+  return data as { success: boolean; outcome: AdminCaseOutcome }
+}
+
 export async function updateAdminAttorneyStatus(
   attorneyId: string,
   isActive: boolean,
@@ -7302,6 +7563,48 @@ export async function getAdminPayments(params?: {
 export async function reconcileAdminPayments() {
   const { data } = await api.post('/v1/admin/payments/reconcile')
   return data
+}
+
+export type AdminQualityDispute = LeadQualityDispute & {
+  reporter: { id: string; name: string | null; email: string | null; lawFirm?: { name: string } | null } | null
+  sla: { terminal: boolean; breached: boolean; overdue: boolean }
+}
+
+export async function getAdminQualityDisputes(status?: string) {
+  const { data } = await api.get('/v1/admin/quality-disputes', { params: status ? { status } : undefined })
+  return data as { success: true; data: AdminQualityDispute[] }
+}
+
+export async function resolveAdminQualityDispute(
+  reportId: string,
+  input: { resolution: 'refund' | 'credit' | 'deny'; notes: string },
+) {
+  const { data } = await api.post(`/v1/admin/quality-disputes/${reportId}/resolve`, input)
+  return data as { success: true; data: AdminQualityDispute; idempotent: boolean }
+}
+
+export type PilotRevenueReport = {
+  gross: number
+  refunds: number
+  net: number
+  skipped: number
+  paidCount: number
+  repeatAttorneys: number
+  repeatRate: number
+  cohorts: Array<{
+    cohort: string
+    gross: number
+    refunds: number
+    net: number
+    skipped: number
+    attorneys: number
+    repeatAttorneys: number
+  }>
+}
+
+export async function getPilotRevenueReport() {
+  const { data } = await api.get('/v1/admin/revenue/pilot')
+  return data as { success: true; data: PilotRevenueReport }
 }
 
 export type AdminInvitationOutcome =

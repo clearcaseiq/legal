@@ -212,6 +212,7 @@ it('three screens: what happened -> injuries & costs -> review', async () => {
   await flush(50)
   expect(document.body.textContent).toContain('Contra Costa, CA')
   await change(document.getElementById('contact-email') as HTMLInputElement, 'repro@example.com')
+  await change(document.getElementById('contact-phone') as HTMLInputElement, '4155550123')
   await flush(50)
 
   // The story is optional and collapsed until asked for.

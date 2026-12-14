@@ -16,6 +16,8 @@
     "submit:production:ios": "node ../../node_modules/eas-cli/bin/run submit --profile production --platform ios --latest",
     "release:ios": "powershell -ExecutionPolicy Bypass -File ./scripts/ios-app-store-release.ps1",
     "icons:generate": "node ./scripts/generate-app-icons.mjs",
+    "validate:release": "node ./scripts/validate-release-readiness.mjs",
+    "validate:release:plaintiff": "node ./scripts/validate-release-readiness.mjs --plaintiff",
     "setup:push": "eas init",
     "setup:push:all": "powershell -ExecutionPolicy Bypass -File ./scripts/setup-push-notifications.ps1",
     "eas": "eas"
