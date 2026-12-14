@@ -44,3 +44,33 @@ CREATE TABLE IF NOT EXISTS llm_groundings (
 
 CREATE INDEX IF NOT EXISTS llm_groundings_assessment_idx
   ON llm_groundings (assessment_id);
+
+-- Provenance for Legal Knowledge Engine ingest runs (statutes, case law, etc.).
+-- Every indexed chunk should be traceable to a row here via metadata.ingest_id.
+CREATE TABLE IF NOT EXISTS legal_source_ingestions (
+  id BIGSERIAL PRIMARY KEY,
+  source TEXT NOT NULL,
+  source_url TEXT,
+  source_version TEXT,
+  content_sha256 TEXT,
+  jurisdiction TEXT NOT NULL DEFAULT 'CA',
+  license TEXT NOT NULL,
+  codes JSONB NOT NULL DEFAULT '[]'::jsonb,
+  section_count INT NOT NULL DEFAULT 0,
+  chunk_count INT NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'started',
+  started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  completed_at TIMESTAMPTZ,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+
+CREATE INDEX IF NOT EXISTS legal_source_ingestions_source_idx
+  ON legal_source_ingestions (source, started_at DESC);
+
+CREATE INDEX IF NOT EXISTS legal_document_chunks_metadata_ingest_idx
+  ON legal_document_chunks ((metadata->>'ingest_id'));
+
+-- PI filter over the full corpus (store everything; filter at query time).
+CREATE INDEX IF NOT EXISTS legal_document_chunks_pi_relevant_idx
+  ON legal_document_chunks ((metadata->>'pi_relevant'))
+  WHERE (metadata->>'pi_relevant') = 'true';

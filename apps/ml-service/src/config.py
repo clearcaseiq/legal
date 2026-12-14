@@ -18,6 +18,8 @@ class Settings:
     model_registry_dir: Path = Path(os.getenv("MODEL_REGISTRY_DIR", ROOT_DIR / "artifacts" / "models"))
     legal_corpus_cache_dir: Path = Path(os.getenv("LEGAL_CORPUS_CACHE_DIR", ROOT_DIR / "artifacts" / "corpus"))
     legal_corpus_jsonl: Path = Path(os.getenv("LEGAL_CORPUS_JSONL", ROOT_DIR / "artifacts" / "corpus" / "legal_corpus.jsonl"))
+    # All *.jsonl under this dir are loaded for JSONL fallback search (statutes + case law).
+    legal_corpus_dir: Path = Path(os.getenv("LEGAL_CORPUS_DIR", ROOT_DIR / "artifacts" / "corpus"))
     pgvector_table: str = os.getenv("PGVECTOR_TABLE", "legal_document_chunks")
     pgvector_embedding_dim: int = int(os.getenv("PGVECTOR_EMBEDDING_DIM", "1024"))
     predictive_model_version: str = os.getenv("PREDICTIVE_MODEL_VERSION", "shadow-v1")

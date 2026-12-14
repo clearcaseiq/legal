@@ -179,6 +179,8 @@ data/ml-labels/
 *.pkl
 *.sqlite
 *.db
+# ML Legal Knowledge Engine local downloads / JSONL shards (Leginfo, CourtListener)
+apps/ml-service/artifacts/
 
 # OS/editor
 .DS_Store

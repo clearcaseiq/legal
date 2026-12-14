@@ -9,6 +9,9 @@ class RetrievalFilter(BaseModel):
     jurisdiction: str | None = None
     claim_type: str | None = None
     source: str | None = None
+    # When true, only return chunks tagged pi_relevant in metadata.
+    # Full corpus is always stored; PI is a filter, not a separate collection.
+    pi_only: bool | None = None
 
 
 class RetrievalDocument(BaseModel):

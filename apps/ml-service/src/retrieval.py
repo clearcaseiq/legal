@@ -27,6 +27,24 @@ def _load_jsonl(path: Path) -> list[RetrievalDocument]:
     return documents
 
 
+def _load_corpus_documents() -> list[RetrievalDocument]:
+    """Load the primary JSONL plus any sibling corpus/*.jsonl shard files."""
+    documents = _load_jsonl(settings.legal_corpus_jsonl)
+    corpus_dir = settings.legal_corpus_dir
+    if not corpus_dir.exists():
+        return documents
+    seen = {document.external_id for document in documents}
+    for path in sorted(corpus_dir.glob("*.jsonl")):
+        if path.resolve() == settings.legal_corpus_jsonl.resolve():
+            continue
+        for document in _load_jsonl(path):
+            if document.external_id in seen:
+                continue
+            seen.add(document.external_id)
+            documents.append(document)
+    return documents
+
+
 class RetrievalStore:
     def __init__(self) -> None:
         self._model: SentenceTransformer | None = None
@@ -59,10 +77,12 @@ class RetrievalStore:
                     FROM {settings.pgvector_table}
                     WHERE (%s IS NULL OR jurisdiction = %s)
                       AND (%s IS NULL OR claim_type = %s)
-                      AND (%s IS NULL OR source = %s)
+                      AND (%s IS NULL OR source = %s OR source LIKE %s)
+                      AND (%s IS NOT TRUE OR COALESCE((metadata->>'pi_relevant')::boolean, false) = true)
                     ORDER BY embedding <=> %s::vector
                     LIMIT %s
                 """
+                source_like = f"{filters.source}%" if filters.source else None
                 rows = conn.execute(
                     sql,
                     (
@@ -73,6 +93,8 @@ class RetrievalStore:
                         filters.claim_type,
                         filters.source,
                         filters.source,
+                        source_like,
+                        filters.pi_only,
                         query_embedding,
                         top_k,
                     ),
@@ -91,14 +113,22 @@ class RetrievalStore:
                 ]
                 return RetrievalSearchResponse(matches=matches, backend="pgvector" if matches else "empty")
         except Exception:
-            documents = _load_jsonl(settings.legal_corpus_jsonl)
+            documents = _load_corpus_documents()
             if filters:
                 documents = [
                     document
                     for document in documents
                     if (not filters.jurisdiction or document.jurisdiction == filters.jurisdiction)
                     and (not filters.claim_type or document.claim_type == filters.claim_type)
-                    and (not filters.source or document.source == filters.source)
+                    and (
+                        not filters.source
+                        or document.source == filters.source
+                        or document.source.startswith(f"{filters.source}")
+                    )
+                    and (
+                        not filters.pi_only
+                        or bool(document.metadata.get("pi_relevant"))
+                    )
                 ]
             return search_jsonl_corpus(query, documents, top_k)
 
