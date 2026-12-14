@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
-"""Ingest NY/TX/(FL) case law from docketx us-caselaw-* packs.
+"""Ingest US case law from docketx ``us-caselaw-*`` packs (full corpus + PI tags).
 
+Store **all** opinions; ``tag_pi()`` sets ``pi_relevant``. Filter later with
+``--pi-only`` on embed / ``RetrievalFilter.pi_only`` at query time.
+
+  # Matrix / discovery
+  python pipelines/ingest_state_case_law.py --list
+  python pipelines/ingest_state_case_law.py --wave priority --jsonl-only --replace
+
+  # One state (full text, not PI-filtered)
+  python pipelines/ingest_state_case_law.py --states wa --jsonl-only --replace
+
+  # Legacy PI sample path (prefer full ingest + embed --pi-only)
   python pipelines/ingest_state_case_law.py --states ny,tx --pi-only --jsonl-only --limit 3000 --replace
 """
 
@@ -23,37 +34,95 @@ from src.legal_knowledge.provenance import (  # noqa: E402
 )
 from src.legal_knowledge.state_caselaw import (  # noqa: E402
     STATE_CASELAW,
+    WAVE_PRIORITY_PI,
     download_state_caselaw_pack,
     iter_state_opinions,
+    list_known_packs,
     opinion_to_state_documents,
+    resolve_wave,
+    source_for_pack,
 )
 
 
+def _resolve_packs(args: argparse.Namespace) -> list[str]:
+    if args.wave:
+        return resolve_wave(args.wave)
+    if args.states.strip().lower() in {"all", "usa", "*"}:
+        return resolve_wave("all")
+    return [s.strip().lower() for s in args.states.split(",") if s.strip()]
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Ingest multi-state case law")
-    parser.add_argument("--states", default="ny,tx", help="Comma-separated (ny,tx,fl)")
+    parser = argparse.ArgumentParser(description="Ingest multi-jurisdiction US case law (docketx)")
+    parser.add_argument(
+        "--states",
+        default="ny,tx,fl",
+        help="Comma-separated pack keys, or 'all'. Ignored when --wave is set.",
+    )
+    parser.add_argument(
+        "--wave",
+        default="",
+        help="Pack wave: priority|states|federal|all (overrides --states)",
+    )
+    parser.add_argument("--list", action="store_true", help="Print known packs and exit")
     parser.add_argument("--jsonl-only", action="store_true")
     parser.add_argument("--replace", action="store_true")
-    parser.add_argument("--pi-only", action="store_true")
-    parser.add_argument("--limit", type=int, default=0, help="Max opinions per state")
+    parser.add_argument(
+        "--pi-only",
+        action="store_true",
+        help="Write only PI-tagged chunks (prefer full ingest + embed --pi-only)",
+    )
+    parser.add_argument("--limit", type=int, default=0, help="Max opinions per pack (0 = all)")
+    parser.add_argument(
+        "--base-only",
+        action="store_true",
+        help="Skip delta files; download base snapshot (+ multipart parts) only",
+    )
+    parser.add_argument(
+        "--no-discover",
+        action="store_true",
+        help="Do not query HF tree API; use default file names",
+    )
     args = parser.parse_args()
 
-    states = [s.strip().lower() for s in args.states.split(",") if s.strip()]
-    for state in states:
-        if state not in STATE_CASELAW:
-            print(f"skip unsupported state pack: {state}", flush=True)
+    if args.list:
+        print(f"known_packs={len(list_known_packs())}")
+        print(f"wave_priority={','.join(WAVE_PRIORITY_PI)}")
+        for pack in list_known_packs():
+            dataset, jur = STATE_CASELAW[pack]
+            print(f"  {pack:16} jur={jur:4} {dataset}")
+        return
+
+    packs = _resolve_packs(args)
+    print(
+        f"Ingesting packs={packs} pi_only={args.pi_only} limit={args.limit or '∞'} "
+        f"deltas={not args.base_only}",
+        flush=True,
+    )
+
+    for pack in packs:
+        if pack not in STATE_CASELAW:
+            print(f"skip unsupported pack: {pack}", flush=True)
             continue
-        paths = download_state_caselaw_pack(state, settings.legal_corpus_cache_dir)
+        paths = download_state_caselaw_pack(
+            pack,
+            settings.legal_corpus_cache_dir,
+            include_deltas=not args.base_only,
+            discover=not args.no_discover,
+        )
         if not paths:
-            print(f"no files for {state}", flush=True)
+            print(f"no files for {pack}", flush=True)
             continue
-        out = settings.legal_corpus_cache_dir / f"courtlistener_{state}.jsonl"
+
+        source = source_for_pack(pack)
+        out = settings.legal_corpus_cache_dir / f"{source}.jsonl"
+        dataset = STATE_CASELAW[pack][0]
         ingest_id = record_ingestion_start(
-            source_url=f"https://huggingface.co/datasets/docketx/us-caselaw-{state}",
-            source_version=f"docketx/us-caselaw-{state}",
+            source_url=f"https://huggingface.co/datasets/{dataset}",
+            source_version=dataset,
             content_sha256=None,
-            codes=[f"{state.upper()}-case_law"],
-            metadata={"provider": "courtlistener", "state": state},
+            codes=[f"{pack.upper()}-case_law"],
+            metadata={"provider": "courtlistener", "pack": pack},
         )
         if args.replace and out.exists():
             out.unlink()
@@ -69,7 +138,7 @@ def main() -> None:
                 seen.add(opinion.opinion_id)
                 docs = opinion_to_state_documents(
                     opinion,
-                    state=state,
+                    state=pack,
                     ingest_id=ingest_id,
                     source_file=path.name,
                 )
@@ -88,7 +157,7 @@ def main() -> None:
                         pi_chunks += 1
                 opinions += 1
                 if opinions % 2000 == 0:
-                    print(f"  [{state}] opinions={opinions} chunks={chunks} pi={pi_chunks}", flush=True)
+                    print(f"  [{pack}] opinions={opinions} chunks={chunks} pi={pi_chunks}", flush=True)
                 if args.limit and opinions >= args.limit:
                     break
 
@@ -97,23 +166,27 @@ def main() -> None:
             section_count=opinions,
             chunk_count=chunks,
             status="completed",
-            metadata={"pi_chunks": pi_chunks, "state": state},
+            metadata={"pi_chunks": pi_chunks, "pack": pack},
         )
         write_manifest(
-            settings.legal_corpus_cache_dir / f"courtlistener_{state}_manifest.json",
+            settings.legal_corpus_cache_dir / f"{source}_manifest.json",
             build_manifest(
                 ingest_id=ingest_id,
-                source_url=f"https://huggingface.co/datasets/docketx/us-caselaw-{state}",
-                source_version=f"docketx/us-caselaw-{state}",
+                source_url=f"https://huggingface.co/datasets/{dataset}",
+                source_version=dataset,
                 content_sha256=None,
-                codes=[f"{state.upper()}-case_law"],
+                codes=[f"{pack.upper()}-case_law"],
                 section_count=opinions,
                 chunk_count=chunks,
                 status="completed",
-                extra={"pi_chunks": pi_chunks, "output": str(out)},
+                extra={
+                    "pi_chunks": pi_chunks,
+                    "output": str(out),
+                    "pi_only_write": args.pi_only,
+                },
             ),
         )
-        print(f"Done [{state}]: opinions={opinions} chunks={chunks} pi={pi_chunks} → {out}", flush=True)
+        print(f"Done [{pack}]: opinions={opinions} chunks={chunks} pi={pi_chunks} → {out}", flush=True)
 
 
 if __name__ == "__main__":

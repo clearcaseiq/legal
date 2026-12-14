@@ -38,10 +38,32 @@ as a separate HTTP client.
 
 ### USA expansion (same pattern)
 
-1. For each state / federal source in `LDH_USA_PRIORITY_SOURCES`, run the LDH
-   collector → JSONL → `ingest_ldh_jsonl.py`.
-2. Keep tagging with `tag_pi()` so `pi_only=true` works nationwide.
-3. Optionally call Search API with `country: ["US"]` while bulk ingest catches up.
+**Preferred path (docketx CourtListener packs, CC0):** store **full** opinions,
+tag with `tag_pi()`, filter PI at embed/query — do **not** build a separate
+PI-only collection.
+
+```bash
+cd apps/ml-service
+python pipelines/ingest_state_case_law.py --list
+# Priority PI jurisdictions (CA/NY/TX/FL + major states + SCOTUS + fed appellate)
+python pipelines/ingest_state_case_law.py --wave priority --jsonl-only --replace
+# Or every state + federal pack (~55+):
+python pipelines/ingest_state_case_law.py --wave all --jsonl-only --replace
+
+# Windows helper
+# .\scripts\ingest-usa-caselaw-matrix.ps1 -Wave priority
+
+# Embed PI only into pgvector
+python pipelines/embed_corpus_jsonl.py --pi-only --files courtlistener_wa.jsonl
+```
+
+`STATE_CASELAW` covers all `docketx/us-caselaw-{state}` packs plus SCOTUS /
+federal / territories / tribal. Pack file lists are discovered from the HF
+datasets API (base snapshot + deltas).
+
+Optional LDH path: for each source in `LDH_USA_PRIORITY_SOURCES`, run the LDH
+collector → JSONL → `ingest_ldh_jsonl.py`, or call Search API with
+`country: ["US"]` while bulk ingest catches up.
 
 ## What shipped
 
