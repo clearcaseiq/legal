@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,55 @@ from .schemas import RetrievalDocument, RetrievalFilter, RetrievalMatch, Retriev
 from .service import search_jsonl_corpus
 
 logger = logging.getLogger(__name__)
+
+# Known SOL section tokens — when the query names them, boost matching citations.
+_SOL_SECTION_RE = re.compile(
+    r"\b(?:ccp\s*)?335\.1\b|\b340\.5\b|\b911\.2\b|\bcplr\s*214(?:\([^)]+\))?\b|\b214\(5\)\b|"
+    r"\b16\.003\b|\b74\.251\b|\b95\.11\b",
+    re.I,
+)
+
+
+def _query_sol_tokens(query: str) -> list[str]:
+    return [m.group(0).lower().replace(" ", "") for m in _SOL_SECTION_RE.finditer(query or "")]
+
+
+def _authority_boost(match: RetrievalMatch, tokens: list[str]) -> float:
+    if not tokens:
+        return 0.0
+    citation = match.citation or ""
+    eid = match.external_id or ""
+    hay = f"{citation} {match.title or ''} {eid}".lower()
+    boost = 0.0
+    for token in tokens:
+        key = token.replace("cplr", "").replace("ccp", "").replace("(", "").replace(")", "")
+        if key and key in hay.replace(" ", ""):
+            boost = max(boost, 0.12)
+        if "335.1" in token and "335.1" in hay:
+            boost = max(boost, 0.25)
+        if "16.003" in token and "16.003" in hay:
+            boost = max(boost, 0.22)
+        if "95.11" in token and "95.11" in hay:
+            boost = max(boost, 0.2)
+        if "214" in token:
+            # Prefer base CPLR/CVP 214 over lettered variants (214-A, 214-F, …).
+            if re.search(r"ny_cvp_214:", eid, re.I) and not re.search(r"ny_cvp_214-[a-z]", eid, re.I):
+                boost = max(boost, 0.28)
+            elif re.search(r"§\s*214\b", citation) and not re.search(r"§\s*214-[a-z]", citation, re.I):
+                boost = max(boost, 0.28)
+    return boost
+
+
+def _rerank_with_authority(matches: list[RetrievalMatch], query: str, top_k: int) -> list[RetrievalMatch]:
+    tokens = _query_sol_tokens(query)
+    if not tokens or not matches:
+        return matches[:top_k]
+    scored = []
+    for match in matches:
+        boosted = round(float(match.score) + _authority_boost(match, tokens), 4)
+        scored.append(match.model_copy(update={"score": boosted}))
+    scored.sort(key=lambda m: m.score, reverse=True)
+    return scored[:top_k]
 
 
 def _load_jsonl(path: Path) -> list[RetrievalDocument]:
@@ -139,6 +189,8 @@ class RetrievalStore:
                 if filters.pi_only:
                     where.append("COALESCE((metadata->>'pi_relevant')::boolean, false) = true")
                 where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+                # Over-fetch when SOL tokens are present so authority boost can surface exact sections.
+                fetch_k = top_k * 8 if _query_sol_tokens(query) else top_k
                 sql = f"""
                     SELECT external_id, source, title, citation, body, metadata,
                            1 - (embedding <=> %s) AS score
@@ -147,7 +199,7 @@ class RetrievalStore:
                     ORDER BY embedding <=> %s
                     LIMIT %s
                 """
-                params.extend([query_vec, top_k])
+                params.extend([query_vec, fetch_k])
                 rows = conn.execute(sql, tuple(params)).fetchall()
                 matches = [
                     RetrievalMatch(
@@ -161,6 +213,7 @@ class RetrievalStore:
                     )
                     for row in rows
                 ]
+                matches = _rerank_with_authority(matches, query, top_k)
                 return RetrievalSearchResponse(matches=matches, backend="pgvector" if matches else "empty")
         except Exception as exc:
             logger.warning("pgvector search failed; trying local/jsonl fallback: %s", exc)

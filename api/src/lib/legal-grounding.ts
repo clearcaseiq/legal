@@ -199,17 +199,26 @@ export async function searchSolCitations(input: {
   const query =
     jurisdiction === 'CA'
       ? `California Code of Civil Procedure statute of limitations ${claim} CCP 335.1 filing deadline`
-      : `${jurisdiction} statute of limitations ${claim} personal injury filing deadline`
+      : jurisdiction === 'NY'
+        ? `New York CPLR 214(5) CVP Law § 214 personal injury statute of limitations ${claim} filing deadline`
+        : jurisdiction === 'TX'
+          ? `Texas Civil Practice and Remedies Code 16.003 personal injury statute of limitations ${claim} filing deadline`
+          : jurisdiction === 'FL'
+            ? `Florida Statutes 95.11 negligence personal injury statute of limitations ${claim} filing deadline`
+            : `${jurisdiction} statute of limitations ${claim} personal injury filing deadline`
+  const topK = input.topK || 4
+  const curated = localSolCitations(jurisdiction, input.claimType)
   const fromMl = await searchPiLegalContext({
     query,
     state: jurisdiction,
     claimType: input.claimType,
-    topK: input.topK || 4,
+    topK,
     preferStatutes: true,
   })
-  if (fromMl.length) return fromMl
-  // Curated multi-state fallback so SOL / coach stay cite-backed before pgvector is warm.
-  return localSolCitations(jurisdiction, input.claimType).slice(0, input.topK || 4)
+  // Curated SOL authority leads; ML fills supporting cites without displacing known statutes
+  // (e.g. CCP 335.1 / CPLR 214(5) over near-neighbor sections).
+  if (!fromMl.length) return curated.slice(0, topK)
+  return dedupeCitations([...curated, ...fromMl], topK)
 }
 
 /** Append citation lines to coach "why" copy (deterministic; no invented law). */

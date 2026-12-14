@@ -57,9 +57,29 @@ describe('legal-grounding', () => {
         filters: expect.objectContaining({ jurisdiction: 'CA', pi_only: true }),
       }),
     )
-    expect(cites).toHaveLength(1)
+    expect(cites.length).toBeGreaterThanOrEqual(1)
     expect(cites[0].citation).toContain('335.1')
     expect(cites[0].url).toContain('sectionNum=335.1')
+  })
+
+  it('keeps curated SOL authority ahead of near-neighbor ML hits', async () => {
+    vi.mocked(searchGroundedLegalContext).mockResolvedValue({
+      backend: 'pgvector',
+      matches: [
+        {
+          external_id: 'leginfo:CCP:337.1:0:xyz',
+          source: 'leginfo_ca',
+          title: 'Code of Civil Procedure § 337.1',
+          citation: 'Cal. Code Civ. Proc. § 337.1',
+          excerpt: 'Within four years…',
+          score: 0.95,
+          metadata: { doc_type: 'legislation', pi_relevant: true },
+        },
+      ],
+    })
+    const cites = await searchSolCitations({ state: 'CA', claimType: 'auto', topK: 3 })
+    expect(cites[0].citation).toContain('335.1')
+    expect(cites.some((c) => c.citation.includes('337.1'))).toBe(true)
   })
 
   it('appends authority lines without inventing law', () => {
