@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import { calculateSOL, getSOLStatus } from '../lib/solRules'
+import { searchSolCitations } from '../lib/legal-grounding'
 import { logger } from '../lib/logger'
 import { z } from 'zod'
 
@@ -36,12 +37,24 @@ router.post('/calculate', async (req, res) => {
       daysRemaining: result.daysRemaining 
     })
 
+    const citations = await searchSolCitations({
+      state: venue.state,
+      claimType,
+      topK: 4,
+    }).catch((error) => {
+      logger.warn('SOL citation lookup failed', {
+        error: error instanceof Error ? error.message : String(error),
+      })
+      return []
+    })
+
     res.json({
       ...result,
       status,
       incident_date: incidentDate,
       venue,
-      claim_type: claimType
+      claim_type: claimType,
+      citations,
     })
   } catch (error) {
     // "No SOL rule found" is an expected, handled condition (a venue/claim-type combo

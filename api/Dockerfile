@@ -41,6 +41,8 @@ COPY --from=builder /repo/api/dist ./dist
 COPY --from=builder /repo/api/prisma ./prisma
 COPY --from=builder /repo/api/package.json ./package.json
 COPY --from=builder /repo/api/docker-entrypoint.sh ./docker-entrypoint.sh
+# Curated public-domain SOL authority used when ML retrieval is cold.
+COPY --from=builder /repo/api/data ./data
 # Operational scripts (data imports, audits, backfills) are run with `docker exec`
 # against a live container, so they have to ship in the runtime image. They are
 # TypeScript and executed via tsx, which is present because the copied

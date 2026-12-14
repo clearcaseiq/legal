@@ -206,11 +206,15 @@ async function loadGroundedContext(assessmentId: string, caseData: CaseAnalysisR
     caseData.incident.narrative,
   ].filter(Boolean).join(' ')
 
+  const { normalizeJurisdictionCode } = await import('../lib/legal-grounding')
+  const jurisdiction = normalizeJurisdictionCode(caseData.venue.state)
   const response = await searchGroundedLegalContext({
     query,
     filters: {
-      jurisdiction: caseData.venue.state,
-      claim_type: caseData.claimType,
+      jurisdiction,
+      // Full PI corpus is tagged; do not require exact claim_type match on chunks.
+      claim_type: null,
+      pi_only: true,
     },
     topK: ENV.ML_RETRIEVAL_TOP_K,
   })
@@ -240,7 +244,7 @@ ${groundedContext.matches.map((match, index) => (
 ${match.excerpt}`
 )).join('\n\n')}
 
-Use the grounded legal context above before making assumptions. Reference its venue and outcome signals in your reasoning when relevant.
+Use the grounded legal context above before making assumptions. Prefer these primary sources over general knowledge. When you rely on a source, mention its citation. Do not invent statute numbers or case names that are not listed.
 `
     : ''
 

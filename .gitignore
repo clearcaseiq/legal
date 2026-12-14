@@ -171,6 +171,9 @@ debug.log
 Data/
 !app/src/data/
 !app/src/data/**
+# Curated public-domain SOL authority (Windows matches Data/ case-insensitively).
+!api/data/
+!api/data/**
 data/ml-exports/
 data/ml-labels/
 *.parquet

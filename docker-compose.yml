@@ -76,6 +76,8 @@ services:
       MLFLOW_TRACKING_URI: http://mlflow:5001
       PREDICTIVE_MODEL_VERSION: shadow-v1
       LEGAL_CORPUS_JSONL: /app/artifacts/corpus/legal_corpus.jsonl
+      LEGAL_CORPUS_DIR: /app/artifacts/corpus
+      LEGAL_CORPUS_CACHE_DIR: /app/artifacts/corpus
     depends_on:
       db:
         condition: service_healthy
@@ -83,7 +85,9 @@ services:
       - ./apps/ml-service/src:/app/src
       - ./apps/ml-service/pipelines:/app/pipelines
       - ./apps/ml-service/sql:/app/sql
-      - ./artifacts/ml:/app/artifacts
+      # Local Legal Knowledge Engine shards (statutes + case law JSONL).
+      - ./apps/ml-service/artifacts:/app/artifacts
+      - ./artifacts/ml:/app/artifacts/ml
     networks:
       - injury-network
 

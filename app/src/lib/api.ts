@@ -3313,6 +3313,14 @@ export interface CaseIntelligence {
 export type CoachPriority = 'critical' | 'high' | 'medium' | 'low'
 export type CoachCategory = CaseIntelligenceGap['category'] | 'deadline' | 'strategy'
 
+export interface CoachCitation {
+  citation: string
+  title?: string | null
+  url?: string | null
+  excerpt?: string | null
+  source?: string | null
+}
+
 export interface CoachInsight {
   key: string
   title: string
@@ -3323,6 +3331,8 @@ export interface CoachInsight {
   impact: string
   valueImpact: 'high' | 'medium' | 'low'
   actions: CaseIntelligenceGapAction[]
+  /** Primary-authority cites from the Legal Knowledge Engine (SOL insights). */
+  citations?: CoachCitation[]
   autoTaskId?: string
   autoTaskCreated?: boolean
 }

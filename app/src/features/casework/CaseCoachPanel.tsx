@@ -14,6 +14,8 @@ import {
   CalendarClock,
   CheckCircle2,
   ArrowRight,
+  BookOpen,
+  ExternalLink,
 } from 'lucide-react'
 import {
   getCaseCoach,
@@ -164,6 +166,33 @@ export default function CaseCoachPanel({
                 )}
               </div>
               <p className="mt-1 text-xs leading-5 text-slate-500">{insight.why}</p>
+              {insight.citations && insight.citations.length > 0 && (
+                <ul className="mt-2 space-y-1.5 rounded-lg bg-slate-50 px-3 py-2 ring-1 ring-inset ring-slate-100">
+                  {insight.citations.slice(0, 4).map((cite) => (
+                    <li key={`${cite.citation}:${cite.url || ''}`} className="text-[11px] leading-4 text-slate-600">
+                      <span className="inline-flex items-start gap-1.5 font-semibold text-slate-800">
+                        <BookOpen className="mt-0.5 h-3 w-3 shrink-0 text-brand-600" />
+                        {cite.url ? (
+                          <a
+                            href={cite.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-brand-700 underline-offset-2 hover:underline"
+                          >
+                            {cite.citation}
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : (
+                          <span>{cite.citation}</span>
+                        )}
+                      </span>
+                      {cite.excerpt ? (
+                        <p className="mt-0.5 pl-4 text-slate-500 line-clamp-2">{cite.excerpt}</p>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-100">
                   <ArrowRight className="h-3 w-3" /> {insight.impact}

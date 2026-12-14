@@ -1,0 +1,228 @@
+/**
+ * Cite-backed legal retrieval for SOL + case coach.
+ *
+ * Queries the ML retrieval service (pgvector or JSONL fallback) for California
+ * PI authority and returns attorney-facing citation cards. Fail-soft: returns []
+ * when ML is off or unreachable. CA SOL also has a curated public-domain
+ * fallback so cite-backed answers work before embeddings are indexed.
+ */
+import { readFileSync } from 'fs'
+import path from 'path'
+import { ENV } from '../env'
+import { searchGroundedLegalContext, type GroundedContextMatch } from './ml-service'
+
+type SolAuthorityRow = {
+  claimTypes: string[]
+  citation: string
+  title: string
+  excerpt: string
+  url: string
+  source: string
+}
+
+let cachedSolAuthority: SolAuthorityRow[] | null = null
+
+function loadCaSolAuthority(): SolAuthorityRow[] {
+  if (cachedSolAuthority) return cachedSolAuthority
+  const candidates = [
+    // Compiled: api/dist/lib → api/data
+    path.resolve(__dirname, '../../data/ca-sol-authority.json'),
+    // Vitest / tsx from api/src/lib → api/data
+    path.resolve(__dirname, '../../../data/ca-sol-authority.json'),
+    path.resolve(process.cwd(), 'data/ca-sol-authority.json'),
+    path.resolve(process.cwd(), 'api/data/ca-sol-authority.json'),
+  ]
+  for (const filePath of candidates) {
+    try {
+      cachedSolAuthority = JSON.parse(readFileSync(filePath, 'utf8')) as SolAuthorityRow[]
+      return cachedSolAuthority
+    } catch {
+      /* try next */
+    }
+  }
+  cachedSolAuthority = []
+  return cachedSolAuthority
+}
+
+function localCaSolCitations(claimType?: string | null): LegalCitation[] {
+  const key = String(claimType || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_')
+  const rows = loadCaSolAuthority().filter((row) => {
+    if (row.claimTypes.includes('*')) return true
+    if (!key) return row.claimTypes.includes('personal_injury')
+    return row.claimTypes.some((t) => t.toLowerCase() === key || t.toLowerCase() === 'personal_injury')
+  })
+  // Prefer claim-specific rows, then wildcard.
+  const specific = rows.filter((r) => !r.claimTypes.includes('*'))
+  const wildcard = rows.filter((r) => r.claimTypes.includes('*'))
+  const ordered = [...specific, ...wildcard]
+  return ordered.slice(0, 4).map((row) => ({
+    citation: row.citation,
+    title: row.title,
+    excerpt: row.excerpt,
+    url: row.url,
+    source: row.source,
+    score: 1,
+    externalId: `local:${row.citation}`,
+  }))
+}
+
+export type LegalCitation = {
+  citation: string
+  title: string
+  excerpt: string
+  url: string | null
+  source: string
+  score: number
+  externalId: string
+}
+
+const STATE_NAME_TO_CODE: Record<string, string> = {
+  CALIFORNIA: 'CA',
+  TEXAS: 'TX',
+  'NEW YORK': 'NY',
+  FLORIDA: 'FL',
+  ARIZONA: 'AZ',
+  NEVADA: 'NV',
+  WASHINGTON: 'WA',
+  OREGON: 'OR',
+  COLORADO: 'CO',
+  ILLINOIS: 'IL',
+  PENNSYLVANIA: 'PA',
+  GEORGIA: 'GA',
+  'NORTH CAROLINA': 'NC',
+  'NEW JERSEY': 'NJ',
+  OHIO: 'OH',
+  MICHIGAN: 'MI',
+  VIRGINIA: 'VA',
+  MASSACHUSETTS: 'MA',
+  MARYLAND: 'MD',
+  TENNESSEE: 'TN',
+}
+
+/** Normalize venue strings like "California" / "ca" → "CA". */
+export function normalizeJurisdictionCode(state: string | null | undefined): string | null {
+  const raw = String(state || '').trim()
+  if (!raw) return null
+  if (raw.length === 2) return raw.toUpperCase()
+  const fromName = STATE_NAME_TO_CODE[raw.toUpperCase()]
+  return fromName || raw.toUpperCase().slice(0, 2)
+}
+
+function formatClaimType(claimType?: string | null): string {
+  return String(claimType || 'personal injury').replace(/_/g, ' ')
+}
+
+function toCitation(match: GroundedContextMatch): LegalCitation {
+  const meta = (match.metadata || {}) as Record<string, unknown>
+  const url =
+    (typeof meta.canonical_url === 'string' && meta.canonical_url) ||
+    (typeof meta.url === 'string' && meta.url) ||
+    null
+  return {
+    citation: match.citation || match.title || match.external_id,
+    title: match.title || match.citation || 'Legal source',
+    excerpt: match.excerpt,
+    url,
+    source: match.source,
+    score: match.score,
+    externalId: match.external_id,
+  }
+}
+
+function dedupeCitations(items: LegalCitation[], limit: number): LegalCitation[] {
+  const seen = new Set<string>()
+  const out: LegalCitation[] = []
+  for (const item of items) {
+    const key = item.citation.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(item)
+    if (out.length >= limit) break
+  }
+  return out
+}
+
+/** General PI grounding for analysis / coach (statutes + opinions). */
+export async function searchPiLegalContext(input: {
+  query: string
+  state?: string | null
+  claimType?: string | null
+  topK?: number
+  /** Prefer statutes over case law when both match (SOL answers). */
+  preferStatutes?: boolean
+}): Promise<LegalCitation[]> {
+  if (!ENV.ML_RETRIEVAL_ENABLED) return []
+  const jurisdiction = normalizeJurisdictionCode(input.state)
+  const response = await searchGroundedLegalContext({
+    query: input.query,
+    filters: {
+      jurisdiction,
+      claim_type: null,
+      pi_only: true,
+    },
+    topK: input.topK || ENV.ML_RETRIEVAL_TOP_K,
+  })
+  if (!response?.matches?.length) return []
+
+  let matches = response.matches
+  if (input.preferStatutes) {
+    matches = [...matches].sort((a, b) => {
+      const aStat = a.source.includes('leginfo') || String(a.metadata?.doc_type || '') === 'legislation' ? 1 : 0
+      const bStat = b.source.includes('leginfo') || String(b.metadata?.doc_type || '') === 'legislation' ? 1 : 0
+      return bStat - aStat || b.score - a.score
+    })
+  }
+  return dedupeCitations(matches.map(toCitation), input.topK || ENV.ML_RETRIEVAL_TOP_K)
+}
+
+/**
+ * Targeted SOL authority for a venue/claim type.
+ * Example query for CA auto: "California Code of Civil Procedure 335.1 personal injury statute of limitations"
+ */
+export async function searchSolCitations(input: {
+  state?: string | null
+  claimType?: string | null
+  topK?: number
+}): Promise<LegalCitation[]> {
+  const jurisdiction = normalizeJurisdictionCode(input.state) || 'CA'
+  const claim = formatClaimType(input.claimType)
+  const query =
+    jurisdiction === 'CA'
+      ? `California Code of Civil Procedure statute of limitations ${claim} CCP 335.1 filing deadline`
+      : `${jurisdiction} statute of limitations ${claim} personal injury filing deadline`
+  const fromMl = await searchPiLegalContext({
+    query,
+    state: jurisdiction,
+    claimType: input.claimType,
+    topK: input.topK || 4,
+    preferStatutes: true,
+  })
+  if (fromMl.length) return fromMl
+  // Curated CA fallback so SOL / coach stay cite-backed before pgvector is warm.
+  if (jurisdiction === 'CA') {
+    return localCaSolCitations(input.claimType).slice(0, input.topK || 4)
+  }
+  return []
+}
+
+/** Append citation lines to coach "why" copy (deterministic; no invented law). */
+export function appendCitationsToWhy(why: string, citations: LegalCitation[]): string {
+  if (!citations.length) return why
+  const lines = citations
+    .slice(0, 3)
+    .map((c) => (c.url ? `${c.citation} — ${c.url}` : c.citation))
+  return `${why} Authority: ${lines.join('; ')}.`
+}
+
+export function formatCitationsForPrompt(citations: LegalCitation[]): string {
+  if (!citations.length) return ''
+  return citations
+    .map(
+      (c, i) =>
+        `${i + 1}. ${c.title}${c.citation ? ` (${c.citation})` : ''}${c.url ? ` ${c.url}` : ''}\n${c.excerpt}`,
+    )
+    .join('\n\n')
+}

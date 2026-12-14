@@ -13,6 +13,8 @@ from .pi_seed import seed_section_keys
 
 # Codes that are disproportionately useful for California personal injury.
 PI_PRIMARY_CODES = frozenset({"CIV", "CCP", "GOV", "INS", "EVID", "VEH", "LAB", "HSC"})
+# CCR title prefixes used by the Admin Code adapter (e.g. CCR8, CCR10, CCR22).
+PI_CCR_TITLE_PREFIXES = frozenset({"CCR8", "CCR10", "CCR11", "CCR13", "CCR16", "CCR17", "CCR22", "CCR25"})
 
 PI_KEYWORD_PATTERNS: tuple[tuple[str, str], ...] = (
     ("personal_injury", r"\bpersonal injury\b|\binjury to (?:a |an |the )?(?:person|individual)\b"),
@@ -66,6 +68,11 @@ def tag_pi(
         score += 0.35
         reasons.append("pi_primary_code")
 
+    if code in PI_CCR_TITLE_PREFIXES:
+        tags.append(f"ccr:{code.lower()}")
+        score += 0.4
+        reasons.append("pi_ccr_title")
+
     haystack = f"{title or ''}\n{body or ''}"
     for tag, pattern in PI_KEYWORD_PATTERNS:
         if re.search(pattern, haystack, flags=re.IGNORECASE):
@@ -77,6 +84,10 @@ def tag_pi(
     if doc_type == "case_law" and any(t in tags for t in ("negligence", "personal_injury", "damages", "wrongful_death")):
         score += 0.15
         reasons.append("case_law_pi_theme")
+
+    if doc_type == "doctrine" and score >= 0.2:
+        score += 0.1
+        reasons.append("doctrine_advisory")
 
     score = min(score, 1.0)
     # Seed always relevant; otherwise require a modest score so the full

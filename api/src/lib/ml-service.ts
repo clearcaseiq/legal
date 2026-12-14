@@ -5,6 +5,8 @@ type RetrievalFilters = {
   jurisdiction?: string | null
   claim_type?: string | null
   source?: string | null
+  /** When true, only return chunks tagged pi_relevant in the legal corpus. */
+  pi_only?: boolean | null
 }
 
 export type MlPredictionResponse = {

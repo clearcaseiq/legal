@@ -30,8 +30,9 @@ as a separate HTTP client.
 | LDH source | Content | ClearCaseIQ action |
 |---|---|---|
 | `US/CA-Legislation` | All 29 CA codes + Constitution (~162k sections) via Leginfo zip | Prefer our `ingest_ca_leginfo_statutes.py` (same dump) **or** LDH JSONL → `ingest_ldh_jsonl.py` |
-| `US/CA-Courts` | CA Supreme / Court of Appeal opinions (CourtListener) | LDH collect → JSONL ingest (Phase 2) |
-| `US/CA-AdminCode` | California Code of Regulations | LDH JSONL ingest |
+| `US/CA-Courts` | CA Supreme / Court of Appeal opinions (CourtListener) | First-party `ingest_ca_case_law.py` (`docketx/us-caselaw-ca`) |
+| `US/CA-AdminCode` | California Code of Regulations | No OAL bulk dump — use `--seed` + LDH/third-party JSONL via `ingest_ca_ccr.py` |
+| `US/CA-AGOpinions` | CA Attorney General formal opinions | First-party `ingest_ca_ag_opinions.py` (oag.ca.gov) |
 | `US/CourtListenerBulk` | National opinions bulk | Filter courts `cal*` for CA; later all US |
 
 ### USA expansion (same pattern)
@@ -49,6 +50,9 @@ as a separate HTTP client.
 | PI tagging | `apps/ml-service/src/legal_knowledge/pi_tags.py` |
 | LDH adapter + Search client | `apps/ml-service/src/legal_knowledge/ldh.py` |
 | CA full-corpus ingest | `apps/ml-service/pipelines/ingest_ca_leginfo_statutes.py` |
+| CA case law ingest | `apps/ml-service/pipelines/ingest_ca_case_law.py` |
+| CA AG opinions ingest | `apps/ml-service/pipelines/ingest_ca_ag_opinions.py` |
+| CA CCR seed / JSONL | `apps/ml-service/pipelines/ingest_ca_ccr.py` |
 | LDH JSONL ingest | `apps/ml-service/pipelines/ingest_ldh_jsonl.py` |
 | Provenance | `legal_source_ingestions` in `sql/init_pgvector.sql` |
 | Query filter | `RetrievalFilter.pi_only` |
@@ -85,6 +89,37 @@ python pipelines/ingest_ca_case_law.py --api --max-clusters 100 --jsonl-only
 ```
 
 JSONL fallback search loads **all** `artifacts/corpus/*.jsonl` shards (statutes + case law).
+
+## Run — CA AG opinions (LDH US/CA-AGOpinions equivalent)
+
+Official public PDFs from oag.ca.gov (public domain). Index Q&A is always
+collected; full PDF text needs `pypdf` (`pip install pypdf`).
+
+```bash
+cd apps/ml-service
+# Fast path: recent years, index question + conclusion only
+python pipelines/ingest_ca_ag_opinions.py --jsonl-only --years 2024,2025,2026 --no-pdf --replace
+
+# Broader pull (rate-limited; optional PDF text)
+python pipelines/ingest_ca_ag_opinions.py --jsonl-only --limit 100
+```
+
+## Run — CA Code of Regulations (LDH US/CA-AdminCode equivalent)
+
+OAL does **not** publish a structured bulk dump of the CCR. Until LDH or
+another open JSONL export is available:
+
+```bash
+cd apps/ml-service
+# Curated PI citation seed (Cal/OSHA, insurance claims, SNF, child care, …)
+python pipelines/ingest_ca_ccr.py --seed --jsonl-only --replace
+
+# When you have an LDH / crawler export:
+python pipelines/ingest_ca_ccr.py --input ./artifacts/ldh/US-CA-AdminCode.jsonl --jsonl-only
+```
+
+Do not scrape the Westlaw/Barclays online CCR into the product binary without
+counsel review of ToS.
 
 ## Run — Legal Data Hunter collectors (other sources)
 
@@ -125,6 +160,37 @@ retrieval_store.search(
 )
 ```
 
+## Product wiring (SOL + case coach)
+
+The API attaches primary-authority citations when `ML_RETRIEVAL_ENABLED=true`
+and `ML_SERVICE_URL` points at the ML service:
+
+- `POST /v1/sol/calculate` → `citations[]`
+- Case coach SOL insights → `citations[]` + authority line in `why`
+- Case analysis ChatGPT grounding → `pi_only` + normalized jurisdiction
+
+Helpers live in `api/src/lib/legal-grounding.ts`.
+
+## Embed into pgvector
+
+```bash
+# Start local pgvector (repo root) — requires Docker Desktop
+docker compose up -d db
+
+# Host-side embed (PI statutes first)
+cd apps/ml-service
+set DATABASE_URL=postgresql://postgres:postgres@localhost:5432/injury_intelligence
+python pipelines/embed_corpus_jsonl.py --pi-only --sources leginfo_ca
+
+# Optional: sample of PI case law
+python pipelines/embed_corpus_jsonl.py --pi-only --sources courtlistener_ca --limit 5000
+```
+
+`ON CONFLICT (external_id)` makes re-runs safe.
+
+Until pgvector is warm, CA SOL/coach still return citations from
+`api/data/ca-sol-authority.json` (Leginfo public-domain excerpts).
+
 ## Provenance / license
 
 - CA Leginfo statutes: public domain (Gov. Code § 10248.5)
@@ -135,5 +201,5 @@ retrieval_store.search(
 
 ```bash
 cd apps/ml-service
-python -m pytest tests/test_leginfo_parser.py tests/test_ldh_and_pi_tags.py -q
+python -m pytest tests/test_leginfo_parser.py tests/test_ldh_and_pi_tags.py tests/test_ag_opinions_and_ccr.py -q
 ```

@@ -22,9 +22,18 @@ import {
   hasTreatmentCompletionSignal,
   reportedTreatmentGapDays,
 } from './demand-readiness'
+import { appendCitationsToWhy, searchSolCitations } from './legal-grounding'
 
 export type CoachPriority = 'critical' | 'high' | 'medium' | 'low'
 export type CoachCategory = GapCategory | 'deadline' | 'strategy'
+
+export interface CoachCitation {
+  citation: string
+  title: string
+  excerpt: string
+  url: string | null
+  source: string
+}
 
 export interface CoachInsight {
   key: string
@@ -41,6 +50,8 @@ export interface CoachInsight {
   valueImpact: ValueImpact
   /** One-click remediation actions (reuse the gap-action task primitive). */
   actions: GapAction[]
+  /** Primary-authority citations from the Legal Knowledge Engine (when available). */
+  citations?: CoachCitation[]
   /** Set when the coach auto-generated (or found an existing) task for this action. */
   autoTaskId?: string
   autoTaskCreated?: boolean
@@ -355,6 +366,38 @@ export async function buildCaseCoach(assessmentId: string): Promise<CaseCoachRes
   const headline = ranked.length
     ? ranked[0].title
     : 'No urgent actions. The file is on track.'
+
+  // Attach primary-authority SOL citations when the Legal Knowledge Engine is on.
+  // Fail-soft: coach still returns if retrieval is unavailable.
+  const solInsight = ranked.find((i) => i.key === 'sol_urgency' || i.key === 'sol_expired')
+  if (solInsight) {
+    try {
+      const assessment = await prisma.assessment.findUnique({
+        where: { id: assessmentId },
+        select: { venueState: true, claimType: true },
+      })
+      const citations = await searchSolCitations({
+        state: assessment?.venueState || 'CA',
+        claimType: assessment?.claimType || intel.claimType,
+        topK: 3,
+      })
+      if (citations.length) {
+        solInsight.citations = citations.map((c) => ({
+          citation: c.citation,
+          title: c.title,
+          excerpt: c.excerpt,
+          url: c.url,
+          source: c.source,
+        }))
+        solInsight.why = appendCitationsToWhy(solInsight.why, citations)
+      }
+    } catch (error: any) {
+      logger.warn('SOL citation grounding skipped', {
+        assessmentId,
+        error: error?.message || String(error),
+      })
+    }
+  }
 
   logger.info('Built case coach', { assessmentId, insights: ranked.length })
 

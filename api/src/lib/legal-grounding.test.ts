@@ -1,0 +1,87 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../env', () => ({
+  ENV: {
+    ML_RETRIEVAL_ENABLED: true,
+    ML_RETRIEVAL_TOP_K: 4,
+    ML_SERVICE_URL: 'http://ml.test',
+    ML_REQUEST_TIMEOUT_MS: 1000,
+  },
+}))
+
+vi.mock('./ml-service', () => ({
+  searchGroundedLegalContext: vi.fn(),
+}))
+
+import { searchGroundedLegalContext } from './ml-service'
+import {
+  appendCitationsToWhy,
+  normalizeJurisdictionCode,
+  searchSolCitations,
+} from './legal-grounding'
+
+describe('legal-grounding', () => {
+  beforeEach(() => {
+    vi.mocked(searchGroundedLegalContext).mockReset()
+  })
+
+  it('normalizes state names to codes', () => {
+    expect(normalizeJurisdictionCode('California')).toBe('CA')
+    expect(normalizeJurisdictionCode('ca')).toBe('CA')
+    expect(normalizeJurisdictionCode('TX')).toBe('TX')
+  })
+
+  it('requests PI-only SOL citations and maps matches', async () => {
+    vi.mocked(searchGroundedLegalContext).mockResolvedValue({
+      backend: 'pgvector',
+      matches: [
+        {
+          external_id: 'leginfo:CCP:335.1:0:abc',
+          source: 'leginfo_ca',
+          title: 'Two-year personal injury SOL',
+          citation: 'Cal. Code Civ. Proc. § 335.1',
+          excerpt: 'Within two years: An action for injury…',
+          score: 0.91,
+          metadata: {
+            canonical_url: 'https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CCP&sectionNum=335.1',
+            doc_type: 'legislation',
+            pi_relevant: true,
+          },
+        },
+      ],
+    })
+
+    const cites = await searchSolCitations({ state: 'California', claimType: 'auto_accident', topK: 3 })
+    expect(searchGroundedLegalContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filters: expect.objectContaining({ jurisdiction: 'CA', pi_only: true }),
+      }),
+    )
+    expect(cites).toHaveLength(1)
+    expect(cites[0].citation).toContain('335.1')
+    expect(cites[0].url).toContain('sectionNum=335.1')
+  })
+
+  it('appends authority lines without inventing law', () => {
+    const why = appendCitationsToWhy('The statute of limitations leaves 45 days.', [
+      {
+        citation: 'Cal. Code Civ. Proc. § 335.1',
+        title: 'SOL',
+        excerpt: 'Within two years…',
+        url: 'https://example.test/335.1',
+        source: 'leginfo_ca',
+        score: 0.9,
+        externalId: 'x',
+      },
+    ])
+    expect(why).toContain('Authority:')
+    expect(why).toContain('335.1')
+  })
+
+  it('falls back to curated CA SOL authority when ML returns nothing', async () => {
+    vi.mocked(searchGroundedLegalContext).mockResolvedValue({ backend: 'empty', matches: [] })
+    const cites = await searchSolCitations({ state: 'CA', claimType: 'auto_accident' })
+    expect(cites.some((c) => c.citation.includes('335.1'))).toBe(true)
+    expect(cites[0].url).toContain('leginfo.legislature.ca.gov')
+  })
+})

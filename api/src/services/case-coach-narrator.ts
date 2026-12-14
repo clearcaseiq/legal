@@ -28,7 +28,13 @@ function buildPrompt(intelIn: CaseIntelligence, coach: CaseCoachResult): string 
   const { intel } = prepareCaseIntelligenceForLlm(intelIn)
   const known = intel.known.map((k) => `- ${k.label}: ${k.value}`).join('\n')
   const items = coach.insights
-    .map((i) => `- [${i.key}] (${i.priority}) ${i.title} | impact: ${i.impact} | why: ${i.why}`)
+    .map((i) => {
+      const cites = (i.citations || [])
+        .slice(0, 2)
+        .map((c) => c.citation)
+        .join('; ')
+      return `- [${i.key}] (${i.priority}) ${i.title} | impact: ${i.impact} | why: ${i.why}${cites ? ` | authority: ${cites}` : ''}`
+    })
     .join('\n')
 
   return `You are a senior personal-injury attorney coaching a colleague on a retained case.
@@ -47,6 +53,7 @@ ${items || '(none)'}
 Your job: rewrite ONLY the prose so it reads like sharp, practical coaching.
 - Keep every key exactly as given.
 - Do NOT change any numbers, dates, dollar amounts, or deadlines.
+- If an action lists authority citations, you may name those citations; do not invent other statutes or cases.
 - Each "why" must be one or two tight sentences, concrete and specific to this case.
 - Also write a single "headline": the one most important thing to do next (<= 90 chars).
 
