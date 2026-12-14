@@ -33,6 +33,7 @@ as a separate HTTP client.
 | `US/CA-Courts` | CA Supreme / Court of Appeal opinions (CourtListener) | First-party `ingest_ca_case_law.py` (`docketx/us-caselaw-ca`) |
 | `US/CA-AdminCode` | California Code of Regulations | No OAL bulk dump — use `--seed` + LDH/third-party JSONL via `ingest_ca_ccr.py` |
 | `US/CA-AGOpinions` | CA Attorney General formal opinions | First-party `ingest_ca_ag_opinions.py` (oag.ca.gov) |
+| `US/CA-WCAB` | WCAB en banc / significant / panel decisions | First-party `ingest_ca_wcab.py` (dir.ca.gov) |
 | `US/CourtListenerBulk` | National opinions bulk | Filter courts `cal*` for CA; later all US |
 
 ### USA expansion (same pattern)
@@ -53,6 +54,7 @@ as a separate HTTP client.
 | CA case law ingest | `apps/ml-service/pipelines/ingest_ca_case_law.py` |
 | CA AG opinions ingest | `apps/ml-service/pipelines/ingest_ca_ag_opinions.py` |
 | CA CCR seed / JSONL | `apps/ml-service/pipelines/ingest_ca_ccr.py` |
+| CA WCAB ingest | `apps/ml-service/pipelines/ingest_ca_wcab.py` |
 | LDH JSONL ingest | `apps/ml-service/pipelines/ingest_ldh_jsonl.py` |
 | Provenance | `legal_source_ingestions` in `sql/init_pgvector.sql` |
 | Query filter | `RetrievalFilter.pi_only` |
@@ -120,6 +122,20 @@ python pipelines/ingest_ca_ccr.py --input ./artifacts/ldh/US-CA-AdminCode.jsonl 
 
 Do not scrape the Westlaw/Barclays online CCR into the product binary without
 counsel review of ToS.
+
+## Run — CA WCAB decisions (LDH US/CA-WCAB equivalent)
+
+Public DIR listings (en banc, significant panel, ordinary panel). Index/summary
+text is collected by default; pass `--fetch-pdf` with `pypdf` for full PDF text.
+
+```bash
+cd apps/ml-service
+# Full listings (captions + en banc/SPD summaries)
+python pipelines/ingest_ca_wcab.py --jsonl-only --replace
+
+# Precedential only
+python pipelines/ingest_ca_wcab.py --jsonl-only --series en_banc,significant_panel --replace
+```
 
 ## Run — Legal Data Hunter collectors (other sources)
 
@@ -201,5 +217,5 @@ Until pgvector is warm, CA SOL/coach still return citations from
 
 ```bash
 cd apps/ml-service
-python -m pytest tests/test_leginfo_parser.py tests/test_ldh_and_pi_tags.py tests/test_ag_opinions_and_ccr.py -q
+python -m pytest tests/test_leginfo_parser.py tests/test_ldh_and_pi_tags.py tests/test_ag_opinions_and_ccr.py tests/test_wcab.py -q
 ```
