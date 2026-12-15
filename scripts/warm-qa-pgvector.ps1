@@ -1,20 +1,30 @@
 ﻿# Warm QA RDS pgvector from this machine's local corpus JSONL.
 # Requires outbound access to QA RDS (VPN/SSM tunnel) and QA DATABASE_URL.
 #
-#   $env:DATABASE_URL = 'postgresql://...@clearcaseiq-qa....rds.amazonaws.com:5432/clearcaseiq?sslmode=require'
-#   .\scripts\warm-qa-pgvector.ps1
+# Do NOT paste the password into chat. Either:
+#   1) Put DATABASE_URL=... in repo-root .env.qa.local (gitignored), or
+#   2) Set $env:DATABASE_URL in your own shell, then:
+#        .\scripts\warm-qa-pgvector.ps1
 #
 # Optional: LKE_QA_LIMIT (default 8000) caps total chunks for a first warm.
 
 $ErrorActionPreference = "Stop"
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$qaEnvFile = Join-Path $repoRoot ".env.qa.local"
+if ((-not $env:DATABASE_URL -or $env:DATABASE_URL -match '127\.0\.0\.1|localhost') -and (Test-Path $qaEnvFile)) {
+  Get-Content $qaEnvFile | ForEach-Object {
+    if ($_ -match '^\s*DATABASE_URL\s*=\s*(.+)\s*$') {
+      $env:DATABASE_URL = $Matches[1].Trim().Trim('"').Trim("'")
+    }
+  }
+}
 if (-not $env:DATABASE_URL) {
-  throw "Set DATABASE_URL to the QA RDS connection string before warming."
+  throw "Set DATABASE_URL to the QA RDS connection string (shell or .env.qa.local) before warming."
 }
 if ($env:DATABASE_URL -match '127\.0\.0\.1|localhost') {
-  throw "DATABASE_URL looks local. Point it at QA RDS (or an SSM tunnel to QA)."
+  throw "DATABASE_URL looks local. Point it at QA RDS (or an SSM tunnel to QA) via shell or .env.qa.local."
 }
 
-$repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location (Join-Path $repoRoot "apps\ml-service")
 $limit = if ($env:LKE_QA_LIMIT) { [int]$env:LKE_QA_LIMIT } else { 8000 }
 
