@@ -34,10 +34,12 @@ set +a
 : "${DATABASE_URL:?DATABASE_URL missing in .env.qa}"
 export DEPLOY_ENV="${DEPLOY_ENV:-qa}"
 
-# 2) pgvector schema on QA RDS (api container has psql client via prisma/node;
-#    use a one-shot postgres client from the running api network if available)
+# 2) pgvector schema on QA RDS via the compose project network
+# (repo-dir checkout often names it legal_clearcaseiq; older hosts used clearcaseiq_clearcaseiq).
 echo "==> applying init_pgvector.sql"
-docker run --rm --network clearcaseiq_clearcaseiq \
+COMPOSE_NET="$(docker network ls --format '{{.Name}}' | grep -E '_clearcaseiq$' | head -n1 || true)"
+COMPOSE_NET="${COMPOSE_NET:-legal_clearcaseiq}"
+docker run --rm --network "$COMPOSE_NET" \
   -v "$APP_DIR/apps/ml-service/sql/init_pgvector.sql:/sql/init.sql:ro" \
   -e DATABASE_URL \
   postgres:16-alpine \
