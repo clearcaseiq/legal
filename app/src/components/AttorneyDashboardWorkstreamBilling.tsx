@@ -12,7 +12,7 @@ const SUBSCRIPTION_PLANS = [
     label: 'Starter',
     price: '$299/mo',
     includedCases: '1 accepted case/mo',
-    description: 'Best for solo attorneys testing CaseIQ routing.',
+    description: 'Best for solo attorneys testing ClearCaseIQ routing.',
   },
   {
     id: 'growth',
@@ -101,7 +101,7 @@ export default function AttorneyDashboardWorkstreamBilling({
       <div className="rounded-md border border-emerald-200 bg-emerald-50 p-4">
         <h4 className="text-sm font-semibold text-emerald-950 mb-2">Stripe Platform Billing</h4>
         <p className="text-xs text-emerald-800">
-          Use Stripe Checkout for CaseIQ subscriptions, saved payment methods, and lead credits.
+          Use Stripe Checkout for ClearCaseIQ subscriptions, saved payment methods, and lead credits.
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
           <button

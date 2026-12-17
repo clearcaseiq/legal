@@ -173,7 +173,7 @@ export const DEFAULT_MATCHING_RULES: MatchingRulesConfig = {
       label: 'Starter',
       monthlyPriceCents: 29900,
       includedCasesPerMonth: 1,
-      description: 'For solo attorneys testing CaseIQ with predictable monthly access.',
+      description: 'For solo attorneys testing ClearCaseIQ with predictable monthly access.',
       features: ['1 accepted case included monthly', 'Saved payment method for overages'],
       enabled: true,
     },

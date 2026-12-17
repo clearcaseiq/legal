@@ -177,7 +177,7 @@ export default function AttorneyBillingScreen() {
       <SettingsCard
         icon="receipt-outline"
         title="Fees & Payments"
-        subtitle="Everything you’ve paid CaseIQ — routing fees, subscriptions, lead credits, and featured placement. Stripe also emails a receipt after each charge."
+        subtitle="Everything you’ve paid ClearCaseIQ — routing fees, subscriptions, lead credits, and featured placement. Stripe also emails a receipt after each charge."
       >
         <View style={settingsStyles.wrap}>
           <StatTile label="Total paid" value={historyLoading ? '—' : formatMoney(history?.summary.totalPaid ?? 0)} tone={colors.text} />

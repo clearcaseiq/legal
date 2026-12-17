@@ -32,7 +32,7 @@ export function paymentStatusTone(record: PlatformPaymentRecord): 'success' | 'n
 
 /** Banner for the `?status=` Stripe returns to. */
 export function billingStatusMessage(status: string | null | undefined): { tone: 'success' | 'warning'; text: string } | null {
-  if (status === 'payment_method_saved') return { tone: 'success', text: 'Payment method saved. Stripe will use this card for future CaseIQ charges.' }
+  if (status === 'payment_method_saved') return { tone: 'success', text: 'Payment method saved. Stripe will use this card for future ClearCaseIQ charges.' }
   if (status === 'subscription_started') return { tone: 'success', text: 'Subscription started. Your CaseIQ plan is now being processed by Stripe.' }
   if (status === 'lead_credits_added') return { tone: 'success', text: 'Lead credits checkout completed.' }
   if (status?.includes('cancelled')) return { tone: 'warning', text: 'Stripe checkout was cancelled. No billing changes were made.' }

@@ -185,7 +185,7 @@ export default function AttorneyBilling() {
   }
 
   const statusMessage = status === 'payment_method_saved'
-    ? 'Payment method saved. Stripe will use this card for future CaseIQ charges.'
+    ? 'Payment method saved. Stripe will use this card for future ClearCaseIQ charges.'
     : status === 'subscription_started'
       ? 'Subscription started. Your CaseIQ plan is now being processed by Stripe.'
       : status === 'lead_credits_added'
@@ -345,7 +345,7 @@ export default function AttorneyBilling() {
             <div>
               <h2 className="text-xl font-semibold text-gray-900">Fees &amp; Payments</h2>
               <p className="mt-2 max-w-2xl text-sm text-gray-600">
-                Everything you&rsquo;ve paid CaseIQ &mdash; routing fees, subscriptions, lead credits, and featured placement. Stripe also emails a receipt after each charge.
+                Everything you&rsquo;ve paid ClearCaseIQ &mdash; routing fees, subscriptions, lead credits, and featured placement. Stripe also emails a receipt after each charge.
               </p>
             </div>
           </div>

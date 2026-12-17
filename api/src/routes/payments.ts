@@ -370,7 +370,7 @@ router.post('/platform/subscription-checkout-session', authMiddleware, async (re
         unit_amount: subscriptionTier.monthlyPriceCents,
         recurring: { interval: 'month' as const },
         product_data: {
-          name: `CaseIQ ${subscriptionTier.label} subscription`,
+          name: `ClearCaseIQ ${subscriptionTier.label} subscription`,
           description: subscriptionTier.description,
         },
       },
@@ -419,7 +419,7 @@ router.post('/platform/lead-credit-checkout-session', authMiddleware, async (req
           price_data: {
             currency: 'usd',
             unit_amount: toCents(amount),
-            product_data: { name: 'CaseIQ lead credits' },
+            product_data: { name: 'ClearCaseIQ lead credits' },
           },
         }
 
@@ -602,7 +602,7 @@ router.post('/platform/routing-fee-session', authMiddleware, async (req: AuthReq
             currency: 'usd',
             unit_amount: caseFee.priceCents,
             product_data: {
-              name: `CaseIQ ${caseFee.label.toLowerCase()}`,
+              name: `ClearCaseIQ ${caseFee.label.toLowerCase()}`,
               description: caseFee.description || 'Due when accepting this case.',
             },
           },

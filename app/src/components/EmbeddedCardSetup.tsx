@@ -110,7 +110,7 @@ export default function EmbeddedCardSetup({ onSuccess, onCancel }: Props) {
   if (succeeded) {
     return (
       <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-        Card saved. Stripe will use this card for future CaseIQ charges.
+        Card saved. Stripe will use this card for future ClearCaseIQ charges.
       </div>
     )
   }

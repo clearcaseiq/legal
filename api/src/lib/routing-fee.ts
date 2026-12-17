@@ -29,7 +29,7 @@ export async function getEffectiveRoutingFee(attorneyId?: string | null) {
         id: 'routing_fee_750_pilot',
         label: '$1 case fee',
         priceCents: PILOT_ROUTING_FEE_CENTS,
-        description: 'Pilot flat fee for an accepted CaseIQ case.',
+        description: 'Pilot flat fee for an accepted ClearCaseIQ case.',
         enabled: true,
       }
     : getCaseRoutingFee(rules)
