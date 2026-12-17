@@ -1,3 +1,4 @@
+import { currentAppPath, signingHref } from '../sign/signingHref'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Mail, PenLine } from 'lucide-react'
@@ -62,9 +63,7 @@ export default function CountersignQueueCard() {
             </div>
             {item.countersignUrl ? (
               <a
-                href={item.countersignUrl}
-                target="_blank"
-                rel="noopener noreferrer"
+                href={signingHref(item.countersignUrl, currentAppPath())}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-700"
               >
                 <PenLine className="h-3.5 w-3.5" /> Countersign

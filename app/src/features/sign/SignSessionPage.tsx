@@ -598,11 +598,6 @@ export default function SignSessionPage() {
       navigate(requested)
       return
     }
-    const stored = getStoredRole()
-    if (stored) {
-      navigate(signingReturnPath(session?.recipient.role))
-      return
-    }
     if (location.key !== 'default') {
       navigate(-1)
       return
@@ -641,7 +636,7 @@ export default function SignSessionPage() {
         <h1 className="text-xl font-semibold text-slate-900">Unable to open signing link</h1>
         <p className="mt-2 text-sm text-slate-600">{error}</p>
         <div className="mt-6 flex justify-center">
-          <BackButton onClick={leaveSigning} label="Back to tasks" />
+          <BackButton onClick={leaveSigning} label="Back" />
         </div>
       </div>
     )
@@ -729,7 +724,7 @@ export default function SignSessionPage() {
           </ol>
         ) : null}
         <div className="mt-6 flex justify-center">
-          <BackButton onClick={leaveSigning} label="Back to tasks" />
+          <BackButton onClick={leaveSigning} label="Back" />
         </div>
         {showDownloads ? (
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2">

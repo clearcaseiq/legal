@@ -2,6 +2,7 @@
  * Firm dashboard list of ClearCaseIQ Sign envelopes + confirm-engagement (A14–A15).
  * Workstream B: HIPAA / police show type badges; void/remind/download/events for open/completed.
  */
+import { currentAppPath, signingHref } from './signingHref'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Copy, ExternalLink, FileSignature, Loader2 } from 'lucide-react'
@@ -259,7 +260,7 @@ export function SignEnvelopesSection() {
                         <button
                           type="button"
                           className={btnOutline}
-                          onClick={() => window.open(env.countersignUrl!, '_blank', 'noopener')}
+                          onClick={() => window.location.assign(signingHref(env.countersignUrl!, currentAppPath()))}
                           title="Open attorney countersign link"
                         >
                           <ExternalLink className="h-3.5 w-3.5" /> Open

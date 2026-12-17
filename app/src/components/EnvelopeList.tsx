@@ -3,6 +3,7 @@
  * the row layout and step trail that upload requests share so both kinds of
  * request read the same way.
  */
+import { currentAppPath, signingHref } from '../features/sign/signingHref'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Ban,
@@ -587,7 +588,7 @@ export function EnvelopeRow({
     )
   } else if (open && env.clientSignedAt && env.countersignUrl) {
     primary = (
-      <a href={env.countersignUrl} target="_blank" rel="noopener noreferrer" className={`${rowButtonCls} border-amber-200 text-amber-700`}>
+      <a href={signingHref(env.countersignUrl, currentAppPath())} className={`${rowButtonCls} border-amber-200 text-amber-700`}>
         <PenLine className="h-3.5 w-3.5" /> Countersign
       </a>
     )
