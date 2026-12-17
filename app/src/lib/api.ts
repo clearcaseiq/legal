@@ -1089,6 +1089,23 @@ export async function getAttorneyChatRooms() {
 
 type PollConfig = { signal?: AbortSignal; retries?: number }
 
+// Badges in the workspace nav and the header bell read the same counters at
+// the same moments (page load, tab shown). One request answers both.
+const SHARED_GET_TTL_MS = 5000
+const sharedGets = new Map<string, { at: number; promise: Promise<any> }>()
+
+function sharedGet<T>(url: string, config?: PollConfig): Promise<T> {
+  const hit = sharedGets.get(url)
+  if (hit && Date.now() - hit.at < SHARED_GET_TTL_MS) return hit.promise
+  // No caller signal here: one caller unmounting must not cancel the other's answer.
+  const promise = api.get<T>(url, { retries: config?.retries }).then((res) => res.data)
+  sharedGets.set(url, { at: Date.now(), promise })
+  promise.catch(() => {
+    if (sharedGets.get(url)?.promise === promise) sharedGets.delete(url)
+  })
+  return promise
+}
+
 export async function getAttorneyUnreadCount(config?: PollConfig) {
   const { data } = await api.get('/v1/attorney-dashboard/messaging/unread-count', config)
   return data
@@ -1123,16 +1140,17 @@ export async function getAttorneyNotifications(limit = 30, config?: PollConfig):
 }
 
 export async function getAttorneyNotificationUnreadCount(config?: PollConfig): Promise<{ count: number }> {
-  const { data } = await api.get('/v1/attorney-dashboard/notifications/unread-count', config)
-  return data
+  return sharedGet('/v1/attorney-dashboard/notifications/unread-count', config)
 }
 
 export async function markAttorneyNotificationRead(id: string): Promise<{ updated: number; unreadCount: number }> {
+  sharedGets.delete('/v1/attorney-dashboard/notifications/unread-count')
   const { data } = await api.post(`/v1/attorney-dashboard/notifications/${id}/read`, {})
   return data
 }
 
 export async function markAllAttorneyNotificationsRead(): Promise<{ updated: number; unreadCount: number }> {
+  sharedGets.delete('/v1/attorney-dashboard/notifications/unread-count')
   const { data } = await api.post('/v1/attorney-dashboard/notifications/read-all', {})
   return data
 }
@@ -1944,8 +1962,8 @@ export async function createLeadComment(
   return data
 }
 
-export async function getLead(leadId: string) {
-  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}`)
+export async function getLead(leadId: string, config?: PollConfig) {
+  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}`, config)
   return data
 }
 

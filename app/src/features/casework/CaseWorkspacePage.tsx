@@ -125,6 +125,7 @@ import ClientInfoPanel from './ClientInfoPanel'
 import type { ClaimantContact } from '../../lib/api'
 import { useRealtimeEvent } from '../../lib/realtime'
 import { createEchoSafeRefetch } from '../../lib/echoSafeRefetch'
+import { markCaseLoad } from '../../lib/caseLoadTiming'
 import { useVisibilityPoll } from '../../hooks/useVisibilityPoll'
 import { joinClaimantName, resolveClaimantContact } from '../../lib/claimantContact'
 import ChatDrawer from '../../components/ChatDrawer'
@@ -568,65 +569,63 @@ export default function CaseWorkspacePage() {
     setLoading(true)
     setNotFound(false)
     setError(null)
+    const mark = (label: string) => markCaseLoad(leadId, label)
+    mark('start')
+
+    // Everything starts at once. Only the case itself gates the page; tasks,
+    // the command center and contact details fill in when they arrive, so a
+    // slow AI summary no longer holds the whole workspace on "Loading".
+    getLeadTasks(leadId, { retries: 0 })
+      .then((rows) => {
+        if (cancelled) return
+        setTasks((Array.isArray(rows) ? rows : []) as TaskRow[])
+        setTasksError(null)
+        mark('tasks')
+      })
+      .catch((err: any) => {
+        if (!cancelled) setTasksError(err?.response?.data?.error || err?.message || 'Could not load tasks')
+      })
+    getLeadCommandCenter(leadId, { retries: 0 })
+      .then((center) => {
+        if (cancelled) return
+        setCc(center)
+        mark('command-center')
+      })
+      .catch(() => {
+        /* command center optional */
+      })
+    // Best-effort: the header falls back to the lead payload without it, but
+    // this is the copy the platform texts and mails, so prefer it when we can.
+    getClaimantContact(leadId)
+      .then((c) => {
+        if (!cancelled) setContactOverride(c)
+      })
+      .catch(() => {
+        /* header degrades to the lead payload */
+      })
+
+    // The dashboard entry carries the full case shape the header reads. Firm
+    // staff without an attorney profile get a 403 there, and a colleague on a
+    // single workflow step won't find the case in it, so those fall back to the
+    // direct lead fetch (CP-332). It stays a fallback: that endpoint also starts
+    // scene-image generation for cases without one. The backend still enforces
+    // same-firm/assignment access.
+    const fromDashboard = isStaff
+      ? Promise.resolve(null as any)
+      : getAttorneyDashboard({ retries: 0 })
+          .then((dash) => ((dash?.recentLeads as any[]) || []).find((l: any) => l.id === leadId) || null)
+          .catch(() => null as any)
+
     ;(async () => {
       try {
-        const [dash, leadTasks] = await Promise.all([
-          // Firm staff without an attorney profile get a 403 here; that must not
-          // abort the load, because the direct lead fetch below still works for
-          // them (CP-332).
-          isStaff ? Promise.resolve(null as any) : getAttorneyDashboard({ retries: 0 }).catch(() => null as any),
-          getLeadTasks(leadId, { retries: 0 }).then(
-            (rows) => ({ ok: true as const, rows }),
-            (err: any) => {
-              if (!cancelled) setTasksError(err?.response?.data?.error || err?.message || 'Could not load tasks')
-              return { ok: false as const, rows: [] as any[] }
-            },
-          ),
-        ])
+        const found = (await fromDashboard) || (await getLead(leadId, { retries: 0 }).catch(() => null as any))
         if (cancelled) return
-        let found = ((dash?.recentLeads as any[]) || []).find((l: any) => l.id === leadId) || null
-        // The dashboard only lists the caller's own caseload. A firm colleague who
-        // was assigned a single workflow step (or otherwise has firm-level access)
-        // won't find the case there, which previously dead-ended on "This case
-        // isn't in your caseload." Fall back to fetching the lead directly; the
-        // backend still enforces same-firm/assignment access (CP-332).
-        if (!found) {
-          try {
-            found = await getLead(leadId)
-          } catch {
-            found = null
-          }
-          if (cancelled) return
-        }
         setLead(found)
-        if (!found) {
-          setNotFound(true)
-          return
-        }
-        setTasks((Array.isArray(leadTasks.rows) ? leadTasks.rows : []) as TaskRow[])
-        if (leadTasks.ok) setTasksError(null)
-        // Best-effort: the header falls back to the lead payload without it, but
-        // this is the copy the platform texts and mails, so prefer it when we
-        // can get it.
-        getClaimantContact(leadId)
-          .then((c) => {
-            if (!cancelled) setContactOverride(c)
-          })
-          .catch(() => {
-            /* header degrades to the lead payload */
-          })
-        // Command center is best-effort — the header/tabs degrade gracefully without it.
-        try {
-          const center = await getLeadCommandCenter(leadId, { retries: 0 })
-          if (!cancelled) setCc(center)
-        } catch {
-          /* command center optional */
-        }
+        if (!found) setNotFound(true)
+        mark('case')
       } catch (err: any) {
         if (!cancelled) setError(err?.response?.data?.error || err?.message || 'Failed to load case')
       } finally {
-        // A failed tasks fetch must not leave the case spinning. The lead load
-        // is what gates the page; tasks render their own error.
         if (!cancelled) setLoading(false)
       }
     })()
@@ -634,6 +633,10 @@ export default function CaseWorkspacePage() {
       cancelled = true
     }
   }, [leadId])
+
+  useEffect(() => {
+    if (leadId && !loading && lead) markCaseLoad(leadId, 'rendered', true)
+  }, [loading, lead, leadId])
 
   const detail = useMemo<CaseDetailVM | null>(() => {
     if (!lead) return null

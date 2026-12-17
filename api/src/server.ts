@@ -341,7 +341,10 @@ export function createServer(): Express {
   app.use(express.urlencoded({ extended: true }))
   
   // Logging
-  app.use(morgan(isProduction ? 'combined' : 'dev', {
+  // Combined format plus server time, so slow endpoints show in the access log.
+  const accessLogFormat =
+    ':remote-addr - :remote-user [:date[clf]] ":method :url HTTP/:http-version" :status :res[content-length] ":referrer" ":user-agent" :response-time ms'
+  app.use(morgan(isProduction ? accessLogFormat : 'dev', {
     stream: {
       write: (message) => logger.info(message.trim()),
     },
