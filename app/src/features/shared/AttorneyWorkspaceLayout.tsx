@@ -274,7 +274,10 @@ function Sidebar() {
 
   return (
     <aside className="hidden w-64 shrink-0 lg:block">
-      <div data-tour="sidebar" className="sticky top-24 space-y-5 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+      <div
+        data-tour="sidebar"
+        className="sticky top-24 max-h-[calc(100vh-7rem)] space-y-5 overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white p-3 shadow-sm [scrollbar-width:thin] [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300 dark:[&::-webkit-scrollbar-thumb]:bg-slate-600 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar]:w-2"
+      >
         <Link
           to={isStaff ? '/staff-profile' : '/attorney-profile'}
           title={isStaff ? 'View your profile' : 'View your attorney profile'}
