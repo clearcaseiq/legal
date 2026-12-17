@@ -20,17 +20,26 @@ const MIN_REFRESH_GAP_MS = 5000
  * focused a notification still waits up to `intervalMs`. Only a server-pushed
  * transport removes that, and there is no realtime transport in the stack today.
  */
-export function useVisibilityPoll(callback: () => void, intervalMs: number) {
+export function useVisibilityPoll(
+  callback: (signal: AbortSignal) => void,
+  intervalMs: number,
+  opts?: { immediate?: boolean },
+) {
   const savedCallback = useRef(callback)
   savedCallback.current = callback
   const lastRunAt = useRef(0)
+  const immediate = opts?.immediate !== false
 
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | null = null
+    let inflight: AbortController | null = null
 
     const run = () => {
+      inflight?.abort()
+      const controller = new AbortController()
+      inflight = controller
       lastRunAt.current = Date.now()
-      savedCallback.current()
+      savedCallback.current(controller.signal)
     }
     const runIfStale = () => {
       if (Date.now() - lastRunAt.current >= MIN_REFRESH_GAP_MS) run()
@@ -52,18 +61,22 @@ export function useVisibilityPoll(callback: () => void, intervalMs: number) {
         start()
       } else {
         stop()
+        inflight?.abort()
       }
     }
 
-    run()
-    if (document.visibilityState === 'visible') start()
+    if (document.visibilityState === 'visible') {
+      if (immediate) run()
+      start()
+    }
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('focus', onVisible)
 
     return () => {
       stop()
+      inflight?.abort()
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', onVisible)
     }
-  }, [intervalMs])
+  }, [intervalMs, immediate])
 }

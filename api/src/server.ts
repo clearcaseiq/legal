@@ -115,6 +115,12 @@ function buildSessionStore(): any {
 export function createServer(): Express {
   const app = express()
   app.disable('x-powered-by')
+  // Express otherwise hashes every JSON body and answers If-None-Match with 304
+  // and an empty body. The case list is an authorized fetch. The browser often
+  // has nothing cached it is allowed to reuse, so that 304 becomes a failed
+  // fetch and the page says it cannot reach the server even though the API
+  // finished the request. Case and sync routes that want a 304 set it themselves.
+  app.set('etag', false)
   const isProduction = process.env.NODE_ENV === 'production'
 
   if (process.env.TRUST_PROXY) {

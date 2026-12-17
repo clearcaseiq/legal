@@ -25,6 +25,7 @@ import { getAttorneyCaseStatusKey, caseStatusLabel, caseStatusColor } from '../l
 import { engagedLeadsOnly } from '../lib/leadStatus'
 import { NEW_LEADS_EVENT } from '../lib/newLeadAlerts'
 import { useRealtimeEvent } from '../lib/realtime'
+import { createEchoSafeRefetch } from '../lib/echoSafeRefetch'
 import { validatePhoneField } from '../lib/phone'
 import PhoneInput from '../components/PhoneInput'
 import { computeProfileStrength } from '../lib/profileStrength'
@@ -1142,7 +1143,7 @@ export default function AttorneyDashboardShell({ chromeless = false, initialView
       // Get actual dashboard data from API
       let response: any
       try {
-        response = await getAttorneyDashboard()
+        response = await getAttorneyDashboard(opts.silent ? { retries: 0 } : undefined)
         console.log('Dashboard response received:', response)
         
         // Validate response structure
@@ -1870,25 +1871,31 @@ export default function AttorneyDashboardShell({ chromeless = false, initialView
     return () => clearTimeout(timer)
   }, [navigate, loadDashboardData])
 
+  // One reconnect used to reload the full dashboard once per subscriber.
+  const silentDashboardRefresh = useMemo(
+    () => createEchoSafeRefetch(() => loadDashboardData(0, { silent: true }), 2000),
+    [loadDashboardData],
+  )
+
   // NewLeadAlert announces fresh matches; pull them in without a page reload.
   useEffect(() => {
-    const onNewLeads = () => void loadDashboardData(0)
+    const onNewLeads = () => void silentDashboardRefresh()
     window.addEventListener(NEW_LEADS_EVENT, onNewLeads)
     return () => window.removeEventListener(NEW_LEADS_EVENT, onNewLeads)
-  }, [loadDashboardData])
+  }, [silentDashboardRefresh])
 
   // A case was just offered to this attorney or their firm.
-  useRealtimeEvent('lead:new', () => void loadDashboardData(0, { silent: true }))
+  useRealtimeEvent('lead:new', () => void silentDashboardRefresh())
 
   // This attorney (on another device or tab) or a firm colleague accepted or
   // declined a case: move it out of New Matches and into the right pipeline.
   // Client names and contact details in the lists.
-  useRealtimeEvent('client:updated', () => void loadDashboardData(0, { silent: true }))
+  useRealtimeEvent('client:updated', () => void silentDashboardRefresh())
 
   useRealtimeEvent('lead:decided', ({ leadId, decision }) => {
     if (leadId) updateLeadInState(leadId, { status: decision === 'accept' ? 'contacted' : 'rejected' })
     invalidateAttorneyDashboardSummary()
-    void loadDashboardData(0, { silent: true })
+    void silentDashboardRefresh()
   })
 
   // Another attorney accepted a case this attorney was also offered: drop it from
@@ -1925,9 +1932,9 @@ export default function AttorneyDashboardShell({ chromeless = false, initialView
           })
         }
       }
-      void loadDashboardData(0, { silent: true })
+      void silentDashboardRefresh()
     },
-    () => void loadDashboardData(0, { silent: true }),
+    () => void silentDashboardRefresh(),
   )
 
   useEffect(() => {

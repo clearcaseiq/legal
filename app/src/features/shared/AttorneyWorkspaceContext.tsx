@@ -2,9 +2,12 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { getStoredRole, getStoredUser } from '../../lib/auth'
 import { getAttorneyUnreadCount, getFirmDirectMessageUnread, getAttorneyNotificationUnreadCount } from '../../lib/api'
 import { useFirmDashboardSummary } from '../../hooks/useFirmDashboardSummary'
+import { useVisibilityPoll } from '../../hooks/useVisibilityPoll'
 
-/** How often (ms) to refresh the unread-message badge in the nav. */
-const UNREAD_POLL_MS = 30_000
+/** How often (ms) to refresh the unread badges while this tab is visible. */
+export const UNREAD_POLL_MS = 30_000
+
+const backgroundGet = { retries: 0 }
 
 export interface AttorneyIdentity {
   id: string | null
@@ -69,47 +72,39 @@ export function AttorneyWorkspaceProvider({ children }: { children: ReactNode })
   // regains focus / visibility.
   const isStaff = getStoredRole() === 'staff'
 
-  useEffect(() => {
-    let cancelled = false
-    const refresh = async () => {
-      if (!isStaff) {
-        try {
-          const res = await getAttorneyUnreadCount()
-          if (!cancelled) setUnreadMessages(Number(res?.unreadCount) || 0)
-        } catch {
+  const refreshUnread = (signal: AbortSignal) => {
+    const opts = { ...backgroundGet, signal }
+    if (!isStaff) {
+      void getAttorneyUnreadCount(opts)
+        .then((res) => {
+          if (!signal.aborted) setUnreadMessages(Number(res?.unreadCount) || 0)
+        })
+        .catch(() => {
           /* ignore transient failures */
-        }
-      }
-      try {
-        const dm = await getFirmDirectMessageUnread()
-        if (!cancelled) setUnreadTeamMessages(Number(dm?.count) || 0)
-      } catch {
-        /* ignore transient failures */
-      }
-      try {
-        const notif = await getAttorneyNotificationUnreadCount()
-        if (!cancelled) setUnreadNotifications(Number(notif?.count) || 0)
-      } catch {
-        /* ignore transient failures */
-      }
+        })
     }
-    refresh()
-    const id = window.setInterval(refresh, UNREAD_POLL_MS)
-    const onFocus = () => refresh()
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') refresh()
-    }
-    const onMarkedRead = () => refresh()
-    window.addEventListener('focus', onFocus)
-    document.addEventListener('visibilitychange', onVisibility)
+    void getFirmDirectMessageUnread(opts)
+      .then((dm) => {
+        if (!signal.aborted) setUnreadTeamMessages(Number(dm?.count) || 0)
+      })
+      .catch(() => {
+        /* ignore transient failures */
+      })
+    void getAttorneyNotificationUnreadCount(opts)
+      .then((notif) => {
+        if (!signal.aborted) setUnreadNotifications(Number(notif?.count) || 0)
+      })
+      .catch(() => {
+        /* ignore transient failures */
+      })
+  }
+
+  useVisibilityPoll(refreshUnread, UNREAD_POLL_MS)
+
+  useEffect(() => {
+    const onMarkedRead = () => refreshUnread(new AbortController().signal)
     window.addEventListener('attorney-unread-refresh', onMarkedRead)
-    return () => {
-      cancelled = true
-      window.clearInterval(id)
-      window.removeEventListener('focus', onFocus)
-      document.removeEventListener('visibilitychange', onVisibility)
-      window.removeEventListener('attorney-unread-refresh', onMarkedRead)
-    }
+    return () => window.removeEventListener('attorney-unread-refresh', onMarkedRead)
   }, [isStaff])
 
   const value = useMemo<AttorneyWorkspaceValue>(() => {

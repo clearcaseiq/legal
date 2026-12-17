@@ -310,18 +310,11 @@ async function upsertTaskForItem(
     if ((existing.assignedTo || null) !== (assignedTo || null)) data.assignedTo = assignedTo
     if ((existing.assignedUserId || null) !== (assignedUserId || null)) data.assignedUserId = assignedUserId
   } else if (!member.userId && item.assigneeRole) {
-    // Workflow is role-only (e.g. Paralegal). Mirror that on the task so Edit
-    // details matches the Workflow tab — clear a stale sole-attorney person fill.
+    // Workflow is role-only (e.g. Paralegal). Keep the role label in sync, but
+    // do not clear a person the tasks list just assigned. On a one-lawyer firm
+    // that clear ran on every GET, the list assigned the attorney again, and
+    // the write pushed tasks:updated — which fetched the list again.
     if ((existing.assignedRole || null) !== (assignedRole || null)) data.assignedRole = assignedRole
-    if (
-      soleAttorney &&
-      existing.assignedUserId &&
-      existing.assignedUserId === soleAttorney.userId &&
-      !assignedUserId
-    ) {
-      data.assignedUserId = null
-      data.assignedTo = null
-    }
   }
   if (existing.priority !== priority) data.priority = priority
   const nextNotes = notes ? `From workflow: ${notes}` : 'From case workflow'

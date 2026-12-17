@@ -2,9 +2,8 @@
  * Alerts an attorney the moment a new lead lands in New Matches, using the
  * alert style they picked (popup, ringtone, both, or off — see Notifications).
  *
- * Unlike the bell, this keeps polling while the tab is hidden: hearing the
- * ringtone while working in another tab is the point. Browsers throttle hidden
- * timers to about once a minute, which is acceptable here.
+ * The live `lead:new` event covers a hidden tab. The list poll runs only while
+ * this tab is visible, so a stack of background tabs cannot keep fetching it.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -60,7 +59,7 @@ export default function NewLeadAlert() {
   const check = useCallback(async (announce = true) => {
     const mode = modeRef.current
     try {
-      const res = await getAttorneyNotifications(15)
+      const res = await getAttorneyNotifications(15, { retries: 0 })
       const seen = getSeenLeadAlertIds()
       const now = Date.now()
       const fresh = (res?.notifications || []).filter(
@@ -92,14 +91,32 @@ export default function NewLeadAlert() {
   }, [open])
 
   useEffect(() => {
-    void check()
-    const timer = setInterval(() => void check(), NOTIFICATION_POLL_MS)
+    let timer: number | null = null
+    const start = () => {
+      if (timer != null) return
+      timer = window.setInterval(() => {
+        if (!document.hidden) void check()
+      }, NOTIFICATION_POLL_MS)
+    }
+    const stop = () => {
+      if (timer == null) return
+      window.clearInterval(timer)
+      timer = null
+    }
+    if (!document.hidden) {
+      void check()
+      start()
+    }
     const onVisible = () => {
-      if (!document.hidden) void check()
+      if (document.hidden) stop()
+      else {
+        void check()
+        start()
+      }
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => {
-      clearInterval(timer)
+      stop()
       document.removeEventListener('visibilitychange', onVisible)
     }
   }, [check])

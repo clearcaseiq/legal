@@ -22,6 +22,7 @@ import {
 } from './sole-firm-attorney'
 import { formatClaimType } from './claim-types'
 import { addCaseTasksToWorkflow } from './case-tasks-to-workflow'
+import { parseWorkflowItemIdFromTaskKey } from './workflow-step-tasks'
 
 const OPENING_MILESTONE = 'case_opening'
 
@@ -374,7 +375,7 @@ export async function completeHipaaOpeningTasks(assessmentId: string, note: stri
       mergedIntoId: null,
       status: { in: ['open', 'in_progress'] },
     },
-    select: { id: true, title: true, notes: true },
+    select: { id: true, title: true, notes: true, sourceTemplateStepId: true },
   })
 
   let completed = 0
@@ -388,6 +389,17 @@ export async function completeHipaaOpeningTasks(assessmentId: string, note: stri
         notes: task.notes?.includes(note) ? task.notes : `${task.notes || ''}\n${note}`.trim(),
       },
     })
+    // Leave the workflow step done too. A pending step makes the next tasks
+    // sync reopen this task, and the following list load closes it again.
+    const itemId = parseWorkflowItemIdFromTaskKey(task.sourceTemplateStepId)
+    if (itemId) {
+      await (prisma as any).caseWorkflowItem
+        .update({
+          where: { id: itemId },
+          data: { status: 'done', completedAt: new Date() },
+        })
+        .catch(() => undefined)
+    }
     completed += 1
   }
   if (completed) {

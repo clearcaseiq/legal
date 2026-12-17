@@ -17,6 +17,7 @@
  * truth, so a failure here must never fail the request that triggered it.
  */
 import type { Server as HttpServer } from 'http'
+import { AsyncLocalStorage } from 'async_hooks'
 import { Server } from 'socket.io'
 import { createAdapter as createRedisAdapter } from '@socket.io/redis-adapter'
 import { createAdapter as createPostgresAdapter } from '@socket.io/postgres-adapter'
@@ -264,11 +265,11 @@ function pushOnWrites(): void {
       const assessmentId = result?.assessmentId ?? params.args?.where?.assessmentId ?? params.args?.data?.assessmentId
       if (typeof assessmentId === 'string') void emitNegotiationUpdated(assessmentId)
     }
-    if (params.model === 'CaseTask' && TASK_WRITE_ACTIONS.has(params.action)) {
+    if (!tasksListSync.getStore() && params.model === 'CaseTask' && TASK_WRITE_ACTIONS.has(params.action)) {
       const assessmentId = result?.assessmentId ?? params.args?.where?.assessmentId ?? params.args?.data?.assessmentId
       if (typeof assessmentId === 'string') void emitTasksUpdated(assessmentId)
     }
-    if (params.model === 'CaseWorkflowItem' && TASK_WRITE_ACTIONS.has(params.action)) {
+    if (!tasksListSync.getStore() && params.model === 'CaseWorkflowItem' && TASK_WRITE_ACTIONS.has(params.action)) {
       const caseWorkflowId = result?.caseWorkflowId ?? params.args?.where?.caseWorkflowId
       if (typeof caseWorkflowId === 'string') {
         void client.caseWorkflow
@@ -282,6 +283,18 @@ function pushOnWrites(): void {
 }
 
 const TASK_WRITE_ACTIONS = new Set(['create', 'update', 'upsert', 'delete', 'createMany', 'updateMany', 'deleteMany'])
+
+/**
+ * GET /tasks (and the workflow list) sync assignments and auto-complete rows
+ * before responding. Those writes are already in the response. Pushing
+ * `tasks:updated` for them makes the open page fetch the list again, the next
+ * fetch writes again, and the tab never stops.
+ */
+const tasksListSync = new AsyncLocalStorage<true>()
+
+export function suppressTasksRealtime<T>(fn: () => Promise<T>): Promise<T> {
+  return tasksListSync.run(true, fn)
+}
 
 export type TasksUpdatedEvent = {
   assessmentId: string

@@ -1087,15 +1087,17 @@ export async function getAttorneyChatRooms() {
   return data
 }
 
-export async function getAttorneyUnreadCount() {
-  const { data } = await api.get('/v1/attorney-dashboard/messaging/unread-count')
+type PollConfig = { signal?: AbortSignal; retries?: number }
+
+export async function getAttorneyUnreadCount(config?: PollConfig) {
+  const { data } = await api.get('/v1/attorney-dashboard/messaging/unread-count', config)
   return data
 }
 
 // Consolidated attorney messaging summary: total unread + awaiting-reply counts
 // plus a per-conversation breakdown, in a single call (see messaging route).
-export async function getAttorneyUnreadSummary() {
-  const { data } = await api.get('/v1/messaging/attorney/unread-summary')
+export async function getAttorneyUnreadSummary(config?: PollConfig) {
+  const { data } = await api.get('/v1/messaging/attorney/unread-summary', config)
   return data
 }
 
@@ -1115,13 +1117,13 @@ export interface AttorneyNotification {
   createdAt: string
 }
 
-export async function getAttorneyNotifications(limit = 30): Promise<{ notifications: AttorneyNotification[]; unreadCount: number }> {
-  const { data } = await api.get(`/v1/attorney-dashboard/notifications?limit=${limit}`)
+export async function getAttorneyNotifications(limit = 30, config?: PollConfig): Promise<{ notifications: AttorneyNotification[]; unreadCount: number }> {
+  const { data } = await api.get(`/v1/attorney-dashboard/notifications?limit=${limit}`, config)
   return data
 }
 
-export async function getAttorneyNotificationUnreadCount(): Promise<{ count: number }> {
-  const { data } = await api.get('/v1/attorney-dashboard/notifications/unread-count')
+export async function getAttorneyNotificationUnreadCount(config?: PollConfig): Promise<{ count: number }> {
+  const { data } = await api.get('/v1/attorney-dashboard/notifications/unread-count', config)
   return data
 }
 
@@ -1565,10 +1567,10 @@ export async function getMyAttorneyProfile() {
 }
 
 // Get attorney dashboard data
-export async function getAttorneyDashboard(): Promise<AttorneyDashboardResponse> {
+export async function getAttorneyDashboard(config?: PollConfig): Promise<AttorneyDashboardResponse> {
   try {
     apiDebug.log('Calling getAttorneyDashboard API...')
-    const { data: response } = await api.get('/v1/attorney-dashboard/dashboard')
+    const { data: response } = await api.get('/v1/attorney-dashboard/dashboard', config)
     apiDebug.log('getAttorneyDashboard API success:', response)
     return response
   } catch (error: any) {
@@ -2781,8 +2783,8 @@ export async function uploadDocumentPortalFile(
   }
 }
 
-export async function getLeadCommandCenter(leadId: string) {
-  const { data } = await api.get<CaseCommandCenter>(`/v1/attorney-dashboard/leads/${leadId}/command-center`)
+export async function getLeadCommandCenter(leadId: string, config?: PollConfig) {
+  const { data } = await api.get<CaseCommandCenter>(`/v1/attorney-dashboard/leads/${leadId}/command-center`, config)
   return data
 }
 
@@ -4755,8 +4757,8 @@ export async function updateLeadMedicalStatus(leadId: string, payload: any) {
   return data as { timeline: any }
 }
 
-export async function getLeadTasks(leadId: string) {
-  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/tasks`)
+export async function getLeadTasks(leadId: string, config?: PollConfig) {
+  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/tasks`, config)
   return data
 }
 
@@ -8546,8 +8548,8 @@ export async function getFirmColleagues(
   return data
 }
 
-export async function getFirmDirectMessageUnread(): Promise<{ count: number }> {
-  const { data } = await api.get('/v1/firm-dashboard/direct-messages/unread-count')
+export async function getFirmDirectMessageUnread(config?: PollConfig): Promise<{ count: number }> {
+  const { data } = await api.get('/v1/firm-dashboard/direct-messages/unread-count', config)
   return data
 }
 
@@ -9235,8 +9237,8 @@ export interface MyWorkflowTask {
   leadId: string
 }
 
-export async function getCaseWorkflow(leadId: string): Promise<CaseWorkflowResponse> {
-  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/workflow`)
+export async function getCaseWorkflow(leadId: string, config?: PollConfig): Promise<CaseWorkflowResponse> {
+  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/workflow`, { retries: 0, ...config })
   return data
 }
 

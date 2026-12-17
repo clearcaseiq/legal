@@ -151,7 +151,7 @@ import { calculateSOL, getSOLStatus, deriveSOLStatusFromFacts } from '../lib/sol
 import { buildMedicalChronology, buildMedicalChronologySummary, computeCasePreparation, getSettlementBenchmarks } from '../lib/case-insights'
 import { buildMedicalOverview, findTestDocuments } from '../lib/medical-overview'
 import { recordCaseOutcome } from '../lib/case-outcomes'
-import { emitLeadDecided } from '../lib/realtime'
+import { emitLeadDecided, suppressTasksRealtime } from '../lib/realtime'
 import { buildMedicalSharingStatus, isMedicalEvidenceFile } from '../lib/medical-sharing'
 import { computeMarketplacePerformance } from '../lib/marketplace-performance'
 import {
@@ -13719,39 +13719,46 @@ router.get('/leads/:leadId/tasks', authMiddleware, async (req: any, res) => {
     }
     const { lead } = auth
 
-    // Ensure open workflow steps (active stage) appear as Tasks-tab rows, and
-    // mirror any already-completed Tasks work back onto Workflow steps.
-    try {
-      await addCaseTasksToWorkflow(lead.assessmentId)
-      await syncWorkflowStepTasks(lead.assessmentId)
-      await reconcileWorkflowProgress(lead.assessmentId)
-      await assignRoleOnlyTasks(lead.assessmentId)
-    } catch (e: any) {
-      logger.warn('Workflow step ↔ task sync failed on tasks list', {
-        assessmentId: lead.assessmentId,
-        error: e?.message || String(e),
-      })
-    }
+    // Sync writes are part of this response. Do not push tasks:updated for them:
+    // the open page would fetch this list again, the next fetch would write
+    // again, and the tab would not stop.
+    await suppressTasksRealtime(async () => {
+      // Close Day-1 HIPAA before workflow sync. Sync reopens a done task whose
+      // step is still pending, and doing that after the auto-complete made the
+      // two fight on every refresh.
+      try {
+        await completeHipaaOpeningTaskIfSatisfied(lead.assessmentId)
+      } catch (e: any) {
+        logger.warn('HIPAA opening-task sync failed on tasks list', {
+          assessmentId: lead.assessmentId,
+          error: e?.message || String(e),
+        })
+      }
 
-    // Solo-attorney firms: claim any open tasks still lacking a person assignee.
-    try {
-      await ensureSoleAttorneyTaskAssignments(lead.assessmentId)
-    } catch (e: any) {
-      logger.warn('Sole-attorney task assignment failed on tasks list', {
-        assessmentId: lead.assessmentId,
-        error: e?.message || String(e),
-      })
-    }
+      // Ensure open workflow steps (active stage) appear as Tasks-tab rows, and
+      // mirror any already-completed Tasks work back onto Workflow steps.
+      try {
+        await addCaseTasksToWorkflow(lead.assessmentId)
+        await reconcileWorkflowProgress(lead.assessmentId)
+        await syncWorkflowStepTasks(lead.assessmentId)
+        await assignRoleOnlyTasks(lead.assessmentId)
+      } catch (e: any) {
+        logger.warn('Workflow step ↔ task sync failed on tasks list', {
+          assessmentId: lead.assessmentId,
+          error: e?.message || String(e),
+        })
+      }
 
-    // Close Day-1 HIPAA if platform consent or a signed HIPAA envelope is already on file.
-    try {
-      await completeHipaaOpeningTaskIfSatisfied(lead.assessmentId)
-    } catch (e: any) {
-      logger.warn('HIPAA opening-task sync failed on tasks list', {
-        assessmentId: lead.assessmentId,
-        error: e?.message || String(e),
-      })
-    }
+      // Solo-attorney firms: claim any open tasks still lacking a person assignee.
+      try {
+        await ensureSoleAttorneyTaskAssignments(lead.assessmentId)
+      } catch (e: any) {
+        logger.warn('Sole-attorney task assignment failed on tasks list', {
+          assessmentId: lead.assessmentId,
+          error: e?.message || String(e),
+        })
+      }
+    })
 
     const records = await prisma.caseTask.findMany({
       // Absorbed tasks are kept as closed rows so the AI loops do not recreate
@@ -13916,10 +13923,15 @@ router.get('/leads/:leadId/workflow', authMiddleware, async (req: any, res) => {
     }
 
     if (cw) {
-      const checklistAdded = await addCaseTasksToWorkflow(lead.assessmentId).catch(() => 0)
+      // Same echo as the tasks list: these writes are already in this response.
+      const { checklistAdded, reconciled } = await suppressTasksRealtime(async () => {
+        const added = await addCaseTasksToWorkflow(lead.assessmentId).catch(() => 0)
+        const progress = await reconcileWorkflowProgress(lead.assessmentId).catch(() => null)
+        await syncWorkflowStepTasks(lead.assessmentId).catch(() => undefined)
+        return { checklistAdded: added, reconciled: progress }
+      })
       // Tasks-tab completion + case-data proof → Workflow steps (no human needed
       // on the Workflow tab). Reload items when anything flipped.
-      const reconciled = await reconcileWorkflowProgress(lead.assessmentId).catch(() => null)
       const flipped =
         checklistAdded +
         (reconciled?.fromTasks.completed || 0) +
@@ -13932,7 +13944,6 @@ router.get('/leads/:leadId/workflow', authMiddleware, async (req: any, res) => {
           include: { items: true },
         })
       }
-      await syncWorkflowStepTasks(lead.assessmentId).catch(() => undefined)
       return res.json({
         workflow: await serializeCaseWorkflow(cw),
         canApply: false,

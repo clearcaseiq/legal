@@ -39,6 +39,7 @@ vi.mock('./sole-firm-attorney', () => ({
 }))
 
 import { syncWorkflowStepTasks } from './workflow-step-tasks'
+import { findSoleAttorneyForAssessment } from './sole-firm-attorney'
 
 const step = {
   id: 'wi-1',
@@ -57,6 +58,7 @@ describe('syncWorkflowStepTasks', () => {
     db.tasks = []
     db.seq = 0
     vi.clearAllMocks()
+    vi.mocked(findSoleAttorneyForAssessment).mockResolvedValue(null)
     prismaMock.caseWorkflow.findUnique.mockResolvedValue({ id: 'cw-1', items: [step] })
   })
 
@@ -76,5 +78,50 @@ describe('syncWorkflowStepTasks', () => {
     expect(db.tasks.find((t) => t.id === 'dup')).toMatchObject({ mergedIntoId: 'old', status: 'done' })
     expect(db.tasks.find((t) => t.id === 'old')).toMatchObject({ mergedIntoId: null, status: 'open' })
     expect(prismaMock.caseTask.create).not.toHaveBeenCalled()
+  })
+
+  it('does not clear a sole-attorney assignment on a role-only step, then write it back', async () => {
+    vi.mocked(findSoleAttorneyForAssessment).mockResolvedValue({
+      userId: 'attorney-1',
+      name: 'Attorney',
+      role: 'attorney',
+      lawFirmId: 'firm-1',
+    })
+    const paralegal = {
+      ...step,
+      id: 'wi-para',
+      title: 'Request medical records',
+      assigneeRole: 'paralegal',
+      stageOrder: 1,
+      stageName: 'Case Opening',
+      phaseName: 'Case Opening',
+    }
+    prismaMock.caseWorkflow.findUnique.mockResolvedValue({ id: 'cw-1', items: [paralegal] })
+    db.tasks.push({
+      id: 't-para',
+      assessmentId: 'a-1',
+      sourceTemplateStepId: 'wfitem:wi-para',
+      title: paralegal.title,
+      status: 'open',
+      mergedIntoId: null,
+      assignedRole: 'paralegal',
+      assignedUserId: 'attorney-1',
+      assignedTo: 'Attorney',
+      notes: 'From workflow: Case Opening · Case Opening',
+      priority: 'medium',
+      dueDate: null,
+      createdAt: new Date('2026-10-01'),
+    })
+
+    await syncWorkflowStepTasks('a-1')
+    prismaMock.caseTask.update.mockClear()
+    await syncWorkflowStepTasks('a-1')
+
+    expect(db.tasks.find((t) => t.id === 't-para')).toMatchObject({
+      assignedUserId: 'attorney-1',
+      assignedTo: 'Attorney',
+      status: 'open',
+    })
+    expect(prismaMock.caseTask.update).not.toHaveBeenCalled()
   })
 })

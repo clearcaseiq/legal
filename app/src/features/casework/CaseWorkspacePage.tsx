@@ -124,6 +124,8 @@ import ClientContactDialog from './ClientContactDialog'
 import ClientInfoPanel from './ClientInfoPanel'
 import type { ClaimantContact } from '../../lib/api'
 import { useRealtimeEvent } from '../../lib/realtime'
+import { createEchoSafeRefetch } from '../../lib/echoSafeRefetch'
+import { useVisibilityPoll } from '../../hooks/useVisibilityPoll'
 import { joinClaimantName, resolveClaimantContact } from '../../lib/claimantContact'
 import ChatDrawer from '../../components/ChatDrawer'
 import ConfirmDialog from '../../components/ConfirmDialog'
@@ -447,11 +449,14 @@ export default function CaseWorkspacePage() {
   const fromSuffix = fromParam ? `?from=${fromParam}` : ''
   const isStaff = getStoredRole() === 'staff'
   const { can } = useFirmAccess()
-  const backTarget = isStaff
-    ? { to: STAFF_CASES_ROUTE, label: 'Active cases' }
-    : fromParam === 'calendar'
-      ? { to: '/attorney-dashboard/cases/calendar', label: 'Calendar' }
-      : { to: '/attorney-dashboard/cases/active', label: 'Active cases' }
+  const backTarget =
+    fromParam === 'tasks'
+      ? { to: '/attorney-dashboard/cases/tasks', label: 'Tasks' }
+      : fromParam === 'calendar'
+        ? { to: '/attorney-dashboard/cases/calendar', label: 'Calendar' }
+        : isStaff
+          ? { to: STAFF_CASES_ROUTE, label: 'Active cases' }
+          : { to: '/attorney-dashboard/cases/active', label: 'Active cases' }
   const visibleTabs = isStaff ? TABS.filter((t) => !STAFF_HIDDEN_TABS.has(t)) : TABS
 
   const [lead, setLead] = useState<any | null>(null)
@@ -462,6 +467,7 @@ export default function CaseWorkspacePage() {
   const [contactOpen, setContactOpen] = useState(false)
   const [contactNote, setContactNote] = useState<string | null>(null)
   const [tasks, setTasks] = useState<TaskRow[]>([])
+  const [tasksError, setTasksError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -491,15 +497,19 @@ export default function CaseWorkspacePage() {
 
   // Single source of truth for this case's tasks — shared by the Tasks tab
   // (full CRUD) and the Deadlines tab, so a change in one updates the other.
-  const reloadTasks = useCallback(async () => {
+  // A burst of tasks:updated events (including an echo of this fetch) becomes
+  // one request plus at most one follow-up, then it stops.
+  const reloadTasksNow = useCallback(async () => {
     if (!leadId) return
     try {
-      const data = await getLeadTasks(leadId)
+      const data = await getLeadTasks(leadId, { retries: 0 })
       setTasks((Array.isArray(data) ? data : []) as TaskRow[])
-    } catch {
-      /* tasks are best-effort; keep whatever we already have */
+      setTasksError(null)
+    } catch (err: any) {
+      setTasksError(err?.response?.data?.error || err?.message || 'Could not load tasks')
     }
   }, [leadId])
+  const reloadTasks = useMemo(() => createEchoSafeRefetch(reloadTasksNow, 1500), [reloadTasksNow])
 
   useRealtimeEvent(
     'tasks:updated',
@@ -526,10 +536,11 @@ export default function CaseWorkspacePage() {
     reloadContact,
   )
 
-  const reloadCc = useCallback(async () => {
+  const reloadCc = useCallback(async (signal?: AbortSignal) => {
     if (!leadId) return
     try {
-      const center = await getLeadCommandCenter(leadId)
+      const center = await getLeadCommandCenter(leadId, { retries: 0, signal })
+      if (signal?.aborted) return
       setCc(center)
     } catch {
       /* command center optional */
@@ -543,20 +554,13 @@ export default function CaseWorkspacePage() {
     void reloadCc()
   }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    if (!leadId) return
-    const refreshIfVisible = () => {
-      if (document.visibilityState === 'visible') void reloadCc()
-    }
-    const interval = window.setInterval(refreshIfVisible, 30_000)
-    window.addEventListener('focus', refreshIfVisible)
-    document.addEventListener('visibilitychange', refreshIfVisible)
-    return () => {
-      window.clearInterval(interval)
-      window.removeEventListener('focus', refreshIfVisible)
-      document.removeEventListener('visibilitychange', refreshIfVisible)
-    }
-  }, [leadId, reloadCc])
+  // One refresh while the tab is visible. Focus and visibility used to each
+  // fire their own request on top of this interval. Tasks ride the same tick
+  // so a dropped live update shows up without a request per socket event.
+  useVisibilityPoll((signal) => {
+    void reloadCc(signal)
+    void reloadTasks()
+  }, 30_000, { immediate: false })
 
   useEffect(() => {
     if (!leadId) return
@@ -570,8 +574,14 @@ export default function CaseWorkspacePage() {
           // Firm staff without an attorney profile get a 403 here; that must not
           // abort the load, because the direct lead fetch below still works for
           // them (CP-332).
-          isStaff ? Promise.resolve(null as any) : getAttorneyDashboard().catch(() => null as any),
-          getLeadTasks(leadId).catch(() => [] as any[]),
+          isStaff ? Promise.resolve(null as any) : getAttorneyDashboard({ retries: 0 }).catch(() => null as any),
+          getLeadTasks(leadId, { retries: 0 }).then(
+            (rows) => ({ ok: true as const, rows }),
+            (err: any) => {
+              if (!cancelled) setTasksError(err?.response?.data?.error || err?.message || 'Could not load tasks')
+              return { ok: false as const, rows: [] as any[] }
+            },
+          ),
         ])
         if (cancelled) return
         let found = ((dash?.recentLeads as any[]) || []).find((l: any) => l.id === leadId) || null
@@ -593,7 +603,8 @@ export default function CaseWorkspacePage() {
           setNotFound(true)
           return
         }
-        setTasks((Array.isArray(leadTasks) ? leadTasks : []) as TaskRow[])
+        setTasks((Array.isArray(leadTasks.rows) ? leadTasks.rows : []) as TaskRow[])
+        if (leadTasks.ok) setTasksError(null)
         // Best-effort: the header falls back to the lead payload without it, but
         // this is the copy the platform texts and mails, so prefer it when we
         // can get it.
@@ -606,7 +617,7 @@ export default function CaseWorkspacePage() {
           })
         // Command center is best-effort — the header/tabs degrade gracefully without it.
         try {
-          const center = await getLeadCommandCenter(leadId)
+          const center = await getLeadCommandCenter(leadId, { retries: 0 })
           if (!cancelled) setCc(center)
         } catch {
           /* command center optional */
@@ -614,6 +625,8 @@ export default function CaseWorkspacePage() {
       } catch (err: any) {
         if (!cancelled) setError(err?.response?.data?.error || err?.message || 'Failed to load case')
       } finally {
+        // A failed tasks fetch must not leave the case spinning. The lead load
+        // is what gates the page; tasks render their own error.
         if (!cancelled) setLoading(false)
       }
     })()
@@ -1017,7 +1030,7 @@ export default function CaseWorkspacePage() {
                 locked={Boolean(isStaff && TAB_WRITE_ACTION[tab] && !can(TAB_WRITE_ACTION[tab]!.action))}
                 what={TAB_WRITE_ACTION[tab]?.what ?? ''}
               >
-                <WorkstreamPanel tab={tab} section={section} lead={lead} detail={detail} cc={cc} tasks={tasks} reloadTasks={reloadTasks} reloadCc={reloadCc} onOpenChat={openChat} onContactSaved={(contact) => setContactOverride(contact)} onAssessmentPatch={(patch) => setLead((prev: any) => (prev ? { ...prev, assessment: { ...(prev.assessment || {}), ...patch } } : prev))} />
+                <WorkstreamPanel tab={tab} section={section} lead={lead} detail={detail} cc={cc} tasks={tasks} tasksError={tasksError} reloadTasks={reloadTasks} reloadCc={reloadCc} onOpenChat={openChat} onContactSaved={(contact) => setContactOverride(contact)} onAssessmentPatch={(patch) => setLead((prev: any) => (prev ? { ...prev, assessment: { ...(prev.assessment || {}), ...patch } } : prev))} />
               </StaffViewOnly>
             </div>
           </section>
@@ -1054,6 +1067,7 @@ function WorkstreamPanel({
   detail,
   cc,
   tasks,
+  tasksError,
   reloadTasks,
   reloadCc,
   onOpenChat,
@@ -1066,6 +1080,7 @@ function WorkstreamPanel({
   detail: CaseDetailVM
   cc: CaseCommandCenter | null
   tasks: TaskRow[]
+  tasksError?: string | null
   reloadTasks: () => Promise<void> | void
   reloadCc: () => Promise<void> | void
   onOpenChat: (draft?: string) => void
@@ -1704,13 +1719,23 @@ function WorkstreamPanel({
 
   if (tab === 'Tasks') {
     return (
-      <TasksPanel
-        leadId={lead.id}
-        tasks={tasks}
-        reload={reloadTasks}
-        caseLabel={`${detail.client} · ${detail.type}`}
-        canManage={!staffLacks('manage')}
-      />
+      <div className="space-y-3">
+        {tasksError ? (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            <span>{tasksError}</span>
+            <button type="button" className="font-semibold underline" onClick={() => void reloadTasks()}>
+              Try again
+            </button>
+          </div>
+        ) : null}
+        <TasksPanel
+          leadId={lead.id}
+          tasks={tasks}
+          reload={reloadTasks}
+          caseLabel={`${detail.client} · ${detail.type}`}
+          canManage={!staffLacks('manage')}
+        />
+      </div>
     )
   }
 

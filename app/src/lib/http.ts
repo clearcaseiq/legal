@@ -29,6 +29,11 @@ type RequestConfig = {
   url?: string
   method?: string
   signal?: AbortSignal
+  /**
+   * Extra attempts after a transient failure. Background polls pass 0 so a
+   * miss waits for the next tick instead of firing two more requests.
+   */
+  retries?: number
   /** When true, do not attach the stored Bearer token (guest/anonymous retry). */
   skipAuth?: boolean
 }
@@ -64,7 +69,10 @@ function delay(ms: number) {
 }
 
 function isTransientError(error: ApiError): boolean {
+  if (error.code === 'ERR_CANCELED') return false
   const status = error.response?.status
+  // The server asked us to slow down. That is handled separately, once.
+  if (status === 429) return false
   // Bad gateway / unavailable / gateway timeout from a proxy or restarting API.
   if (status === 502 || status === 503 || status === 504) return true
   // A request timeout we triggered ourselves.
@@ -72,6 +80,19 @@ function isTransientError(error: ApiError): boolean {
   // No response at all (network drop, CORS blip, connection reset).
   if (!error.response) return true
   return false
+}
+
+/** How long a 429 told us to wait, capped so a page cannot sleep for the whole window. */
+function retryAfterDelayMs(error: ApiError): number {
+  const headers = error.response?.headers || {}
+  const raw = headers['retry-after'] || headers['ratelimit-reset']
+  const fallback = 2000
+  if (!raw) return fallback
+  const seconds = Number(raw)
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, 15_000)
+  const when = Date.parse(raw)
+  if (Number.isFinite(when)) return Math.min(Math.max(0, when - Date.now()), 15_000)
+  return fallback
 }
 
 function buildUrl(url: string, params?: RequestConfig['params'], requestBaseUrl?: string) {
@@ -259,18 +280,23 @@ async function request<T = any>(method: string, url: string, data?: unknown, con
     }
   }
 
+  const maxRetries = config.retries ?? MAX_RETRIES
   const canRetry = RETRYABLE_METHODS.has(method.toLowerCase())
   let attemptNumber = 0
 
   // eslint-disable-next-line no-constant-condition
   while (true) {
+    const startedAt = Date.now()
     try {
       return await attempt()
     } catch (rawError: any) {
+      const callerAborted = config.signal?.aborted === true
       const error = rawError?.name === 'ApiError'
         ? rawError as ApiError
         : createApiError(
-            rawError?.name === 'AbortError'
+            callerAborted
+              ? 'Request cancelled'
+              : rawError?.name === 'AbortError'
               ? 'Request timeout'
               : rawError?.name === 'TypeError'
                 ? 'Unable to reach the server. Please check your connection and try again.'
@@ -278,7 +304,9 @@ async function request<T = any>(method: string, url: string, data?: unknown, con
             requestConfig,
             requestMeta,
             {
-              code: rawError?.name === 'AbortError'
+              code: callerAborted
+                ? 'ERR_CANCELED'
+                : rawError?.name === 'AbortError'
                 ? 'ECONNABORTED'
                 : rawError?.name === 'TypeError'
                   ? 'ERR_NETWORK'
@@ -286,9 +314,37 @@ async function request<T = any>(method: string, url: string, data?: unknown, con
             }
           )
 
-      // Transparently retry transient failures on idempotent requests before
-      // surfacing the error to the caller/UI (#45).
-      if (canRetry && attemptNumber < MAX_RETRIES && isTransientError(error)) {
+      // The browser rejected this locally (ERR_INSUFFICIENT_RESOURCES shows up
+      // as a fetch TypeError in a few milliseconds). Retrying only makes it worse.
+      const rejectedLocally = error.code === 'ERR_NETWORK' && Date.now() - startedAt < 50
+
+      // One wait when the server sends 429. Background polls pass retries: 0
+      // and sit out until their next tick instead of spending the same budget.
+      if (
+        canRetry &&
+        !callerAborted &&
+        !rejectedLocally &&
+        error.response?.status === 429 &&
+        attemptNumber < 1 &&
+        maxRetries > 0
+      ) {
+        const wait = retryAfterDelayMs(error)
+        apiDebug.log(`Waiting ${wait}ms after 429 on ${method.toUpperCase()} ${url}`)
+        attemptNumber += 1
+        await delay(wait)
+        continue
+      }
+
+      // A closed tab or an effect cleanup must not start another attempt.
+      if (
+        canRetry &&
+        !callerAborted &&
+        !rejectedLocally &&
+        error.code !== 'ERR_CANCELED' &&
+        error.response?.status !== 429 &&
+        attemptNumber < maxRetries &&
+        isTransientError(error)
+      ) {
         const backoff = RETRY_BASE_DELAY_MS * 2 ** attemptNumber + Math.floor(Math.random() * 200)
         apiDebug.log(`Retrying ${method.toUpperCase()} ${url} after transient error (attempt ${attemptNumber + 1}/${MAX_RETRIES}) in ${backoff}ms`)
         attemptNumber += 1
