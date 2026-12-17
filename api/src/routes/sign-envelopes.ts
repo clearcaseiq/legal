@@ -23,6 +23,7 @@ import {
   buildSessionFieldPayload,
   getSessionFieldImage,
   getSessionViewByRawToken,
+  getSignSessionContext,
   getSignEnvelopeDownload,
   listFirmSignEnvelopes,
   listPlaintiffSignEnvelopes,
@@ -297,8 +298,11 @@ router.get('/sessions/:token', signSessionLimiter as any, async (req: any, res: 
     const consent = getConsentPayload(documentType)
     const hasConsent = recipientHasCurrentConsent(session.envelope.consents, session.recipientId, consent)
     const hadPriorConsent = session.envelope.consents.some((c) => c.recipientId === session.recipientId)
+    const context = await getSignSessionContext(session.envelope).catch(() => ({ firm: null, keyTerms: [] }))
     const base = {
       envelopeId: session.envelopeId,
+      firm: context.firm,
+      keyTerms: terminal ? [] : context.keyTerms,
       title: session.envelope.title,
       status: session.envelope.status,
       documentType,
@@ -475,6 +479,7 @@ router.post('/sessions/:token/complete', signSessionLimiter as any, async (req: 
       fieldValues: Array.isArray(req.body?.fieldValues) ? req.body.fieldValues : [],
       signatureDataUrl: req.body?.signatureDataUrl || null,
       initialsDataUrl: req.body?.initialsDataUrl || null,
+      timeZone: typeof req.body?.timeZone === 'string' ? req.body.timeZone.slice(0, 64) : null,
       ipAddress: req.ip,
       userAgent: req.get('user-agent'),
     })

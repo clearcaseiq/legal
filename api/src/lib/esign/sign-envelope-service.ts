@@ -716,6 +716,124 @@ export async function recordSessionConsent(params: {
   return { ok: true, consentVersion: consent.version, alreadyAccepted: false }
 }
 
+/** Signature-date fields are stamped by the server at submission, never typed. */
+export function isAutoDateField(fieldType: string): boolean {
+  return fieldType === 'date_signed' || fieldType === 'date'
+}
+
+export function formatSigningDate(at: Date, timeZone?: string | null): string {
+  const opts: Intl.DateTimeFormatOptions = { year: 'numeric', month: '2-digit', day: '2-digit' }
+  if (timeZone) {
+    try {
+      return new Intl.DateTimeFormat('en-US', { ...opts, timeZone }).format(at)
+    } catch {
+      /* unknown zone — fall through to UTC */
+    }
+  }
+  return new Intl.DateTimeFormat('en-US', { ...opts, timeZone: 'UTC' }).format(at)
+}
+
+export type SignSessionKeyTerm = {
+  key: string
+  label: string
+  value: string
+  /** Phrases the signing page searches for to link the term to its clause. */
+  findText: string[]
+}
+
+export type SignSessionFirmBranding = {
+  name: string
+  logoUrl: string | null
+  phone: string | null
+  email: string | null
+  website: string | null
+  attorneyName: string | null
+  attorneyEmail: string | null
+  attorneyPhone: string | null
+}
+
+function formatPercent(raw: string | number | null | undefined): string | null {
+  if (raw == null || raw === '') return null
+  const n = Number(String(raw).replace('%', '').trim())
+  if (!Number.isFinite(n) || n <= 0) return null
+  return `${Number(n.toFixed(2))}%`
+}
+
+/** Firm header and agreement key terms shown alongside the guest signing page. */
+export async function getSignSessionContext(envelope: {
+  id: string
+  lawFirmId: string
+  attorneyId: string | null
+  fields: Array<{ dataMappingKey?: string | null; frozenValue?: string | null }>
+}): Promise<{ firm: SignSessionFirmBranding | null; keyTerms: SignSessionKeyTerm[] }> {
+  const [firm, attorney, retainer] = await Promise.all([
+    prisma.lawFirm.findUnique({
+      where: { id: envelope.lawFirmId },
+      select: { name: true, logoUrl: true, phone: true, primaryEmail: true, website: true },
+    }),
+    envelope.attorneyId
+      ? prisma.attorney.findUnique({
+          where: { id: envelope.attorneyId },
+          select: { name: true, email: true, phone: true },
+        })
+      : Promise.resolve(null),
+    prisma.retainerAgreement.findUnique({
+      where: { envelopeId: envelope.id },
+      select: { contingencyFeePercent: true, litigationFeePercent: true, scopeOfRepresentation: true },
+    }),
+  ])
+
+  const frozen = new Map<string, string>()
+  for (const f of envelope.fields) {
+    if (f.dataMappingKey && f.frozenValue) frozen.set(f.dataMappingKey, f.frozenValue)
+  }
+
+  const keyTerms: SignSessionKeyTerm[] = []
+  const contingency = formatPercent(retainer?.contingencyFeePercent ?? frozen.get('retainer.contingencyFee'))
+  if (contingency) {
+    keyTerms.push({
+      key: 'contingency_fee',
+      label: 'Attorney fee',
+      value: `${contingency} contingency fee — see the fee section for how it is calculated.`,
+      findText: ["attorney's fee", 'attorney fee', 'contingen'],
+    })
+  }
+  const litigation = formatPercent(retainer?.litigationFeePercent ?? frozen.get('retainer.litigationFee'))
+  if (litigation) {
+    keyTerms.push({
+      key: 'litigation_fee',
+      label: 'Fee if a lawsuit is filed',
+      value: `${litigation} contingency fee`,
+      findText: ['litigation', 'lawsuit is filed', 'suit is filed'],
+    })
+  }
+  const scope = (retainer?.scopeOfRepresentation || frozen.get('retainer.scopeOfRepresentation') || '').trim()
+  if (scope) {
+    keyTerms.push({
+      key: 'scope',
+      label: 'What the firm handles',
+      value: scope.length > 280 ? `${scope.slice(0, 277)}…` : scope,
+      findText: ['scope of representation', 'scope'],
+    })
+  }
+
+  return {
+    firm: firm
+      ? {
+          name: firm.name,
+          logoUrl: firm.logoUrl || null,
+          phone: firm.phone || attorney?.phone || null,
+          email: firm.primaryEmail || null,
+          website: firm.website || null,
+          attorneyName: attorney?.name || null,
+          attorneyEmail: attorney?.email || null,
+          attorneyPhone: attorney?.phone || null,
+        }
+      : null,
+    keyTerms,
+  }
+}
+
 export async function completeRecipientSigning(params: {
   rawToken: string
   fieldValues: Array<{ fieldId: string; valueText?: string; valueType?: string }>
@@ -724,8 +842,11 @@ export async function completeRecipientSigning(params: {
   initialsDataUrl?: string | null
   ipAddress?: string | null
   userAgent?: string | null
+  /** Signer's IANA time zone, used only to format the auto-filled signing date. */
+  timeZone?: string | null
 }) {
   const session = await getSessionByRawToken(params.rawToken)
+  const signedDateText = formatSigningDate(new Date(), params.timeZone)
   if (!recipientHasCurrentConsent(session.envelope.consents, session.recipientId)) {
     throw new SignEnvelopeError(
       'Electronic consent is required before signing (consent copy was updated — please accept again)',
@@ -747,6 +868,7 @@ export async function completeRecipientSigning(params: {
   for (const field of myFields) {
     if (!field.required) continue
     if (field.frozenValue) continue
+    if (isAutoDateField(field.fieldType)) continue
     if (field.fieldType === 'signature') {
       if (!params.signatureDataUrl) throw new SignEnvelopeError(`Signature required for ${field.label || field.fieldType}`, 400)
       continue
@@ -818,7 +940,10 @@ export async function completeRecipientSigning(params: {
 
   for (const field of myFields) {
     const submitted = params.fieldValues.find((v) => v.fieldId === field.id)
-    const valueText = field.frozenValue || submitted?.valueText || null
+    const valueText =
+      field.frozenValue ||
+      (isAutoDateField(field.fieldType) ? signedDateText : submitted?.valueText) ||
+      null
     const isSignature = field.fieldType === 'signature'
     const isInitials = field.fieldType === 'initials'
     await prisma.signatureFieldValue.create({

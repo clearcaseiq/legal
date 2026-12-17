@@ -69,6 +69,59 @@ function renderMarkdown(doc: PdfDoc, markdown: string) {
   }
 }
 
+const ACK_HEADING = '## 8. Acknowledgment'
+/** Two signature rows plus the audit note, matching drawSignatureBlock's page-fit check. */
+const SIGNATURE_BLOCK_HEIGHT = 2 * 46 + 40
+
+function measureMarkdown(doc: PdfDoc, markdown: string): number {
+  const width = doc.page.width - doc.page.margins.left - doc.page.margins.right
+  let h = 0
+  for (const rawLine of markdown.split('\n')) {
+    const line = rawLine.trimEnd()
+    if (line === '') {
+      h += doc.currentLineHeight() * 0.5
+    } else if (line.startsWith('## ')) {
+      doc.font('Helvetica-Bold').fontSize(13)
+      h += doc.currentLineHeight() * 0.4 + doc.heightOfString(line.slice(3), { width })
+    } else {
+      doc.font('Helvetica').fontSize(10)
+      h += doc.heightOfString(line.startsWith('- ') ? `•  ${line.slice(2)}` : line, { width: width - 12 })
+    }
+  }
+  doc.font('Helvetica').fontSize(10)
+  return h
+}
+
+/** Case facts as a two-column label/value grid to keep page one compact. */
+function drawFactsGrid(doc: PdfDoc, facts: [string, string][]) {
+  const left = doc.page.margins.left
+  const width = doc.page.width - left - doc.page.margins.right
+  const gap = 18
+  const colWidth = (width - gap) / 2
+  const labelWidth = 92
+  const valueWidth = colWidth - labelWidth
+  let y = doc.y
+  for (let i = 0; i < facts.length; i += 2) {
+    let rowHeight = 0
+    for (let c = 0; c < 2; c++) {
+      const fact = facts[i + c]
+      if (!fact) continue
+      const x = left + c * (colWidth + gap)
+      doc.font('Helvetica-Bold').fontSize(9).fillColor('#6b7280')
+      const lh = doc.heightOfString(fact[0], { width: labelWidth - 6 })
+      doc.text(fact[0], x, y, { width: labelWidth - 6 })
+      doc.font('Helvetica').fontSize(10).fillColor('#111827')
+      const vh = doc.heightOfString(fact[1], { width: valueWidth })
+      doc.text(fact[1], x + labelWidth, y, { width: valueWidth })
+      rowHeight = Math.max(rowHeight, lh, vh)
+    }
+    y += rowHeight + 4
+  }
+  doc.x = left
+  doc.y = y
+  doc.font('Helvetica').fontSize(10).fillColor('#1f2937')
+}
+
 function buildBody(ctx: RetainerAgreementContext, feeText: string, costsText: string, scopeText: string) {
   const firm = ctx.firmName || ctx.attorneyName || 'the Firm'
   return `
@@ -154,14 +207,22 @@ export async function renderRetainerAgreementPdf(
       ['Agreement version', `${RETAINER_TEMPLATE_VERSION} (effective ${RETAINER_TEMPLATE_EFFECTIVE_DATE})`],
       ['Case ID', ctx.caseRef || ctx.leadId],
     ]
-    for (const [label, value] of facts) {
-      doc.font('Helvetica-Bold').fontSize(10).fillColor('#111827').text(`${label}: `, { continued: true })
-      doc.font('Helvetica').fillColor('#1f2937').text(value)
-    }
+    drawFactsGrid(doc, facts)
     doc.moveDown(0.5)
 
-    // Agreement body with the fee terms woven in.
-    renderMarkdown(doc, buildBody(ctx, feeText, costsText, scopeText))
+    // Agreement body with the fee terms woven in. The acknowledgment stays on
+    // the signature page so a page never holds only signature lines.
+    const body = buildBody(ctx, feeText, costsText, scopeText)
+    const ackAt = body.indexOf(ACK_HEADING)
+    const mainBody = ackAt >= 0 ? body.slice(0, ackAt).trimEnd() : body
+    const ackBody = ackAt >= 0 ? body.slice(ackAt) : ''
+    renderMarkdown(doc, mainBody)
+    if (ackBody) {
+      const ackHeight = measureMarkdown(doc, ackBody)
+      const bottom = doc.page.height - doc.page.margins.bottom
+      if (doc.y + ackHeight + SIGNATURE_BLOCK_HEIGHT > bottom) doc.addPage()
+      renderMarkdown(doc, ackBody)
+    }
 
     // California B&P §6147 requires both client and attorney to sign a
     // contingency fee agreement, so the attorney's line is always present and

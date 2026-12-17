@@ -349,6 +349,25 @@ export type SignSessionTerminal = {
   allSigned: boolean
 }
 
+export type SignSessionFirm = {
+  name: string
+  logoUrl: string | null
+  phone: string | null
+  email: string | null
+  website: string | null
+  attorneyName: string | null
+  attorneyEmail: string | null
+  attorneyPhone: string | null
+}
+
+export type SignSessionKeyTerm = {
+  key: string
+  label: string
+  value: string
+  /** Phrases searched in the PDF text to link the term to its clause. */
+  findText: string[]
+}
+
 export type SignSessionPayload = {
   envelopeId: string
   title: string
@@ -382,6 +401,8 @@ export type SignSessionPayload = {
     completedByRole?: string | null
   }>
   document: { id?: string; pageCount?: number | null; available: boolean }
+  firm?: SignSessionFirm | null
+  keyTerms?: SignSessionKeyTerm[]
   /** Soft reopen after the guest already finished or the link was closed out. */
   terminal?: SignSessionTerminal | null
 }
@@ -424,6 +445,8 @@ export async function completeSignSession(
     fieldValues: Array<{ fieldId: string; valueText?: string; valueType?: string }>
     signatureDataUrl?: string | null
     initialsDataUrl?: string | null
+    /** Signer's IANA time zone; the server uses it to stamp signature-date fields. */
+    timeZone?: string | null
   },
 ): Promise<{ ok: boolean; envelopeStatus: string; allSigned: boolean }> {
   const { data } = await api.post(`/v1/sign/sessions/${encodeURIComponent(token)}/complete`, payload)

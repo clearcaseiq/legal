@@ -2709,8 +2709,8 @@ type DocumentsView = 'files' | 'requests' | 'signatures' | 'templates'
 
 const DOCUMENTS_VIEWS: { id: DocumentsView; label: string }[] = [
   { id: 'files', label: 'All files' },
-  { id: 'requests', label: 'Requests' },
   { id: 'signatures', label: 'Signatures' },
+  { id: 'requests', label: 'Requests' },
   { id: 'templates', label: 'Templates' },
 ]
 
