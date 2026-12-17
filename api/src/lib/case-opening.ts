@@ -23,6 +23,7 @@ import {
 import { formatClaimType } from './claim-types'
 import { addCaseTasksToWorkflow } from './case-tasks-to-workflow'
 import { parseWorkflowItemIdFromTaskKey } from './workflow-step-tasks'
+import { findCoveringTask } from './task-identity'
 
 const OPENING_MILESTONE = 'case_opening'
 
@@ -151,9 +152,23 @@ export async function createCaseOpeningTasks(
   if (!assessment) return 0
 
   const existing = await prisma.caseTask
-    .findMany({ where: { assessmentId }, select: { title: true } })
-    .catch(() => [] as Array<{ title: string }>)
+    .findMany({
+      where: { assessmentId },
+      select: { id: true, title: true, checkpointType: true, notes: true, milestoneType: true, mergedIntoId: true },
+    })
+    .catch(
+      () =>
+        [] as Array<{
+          id: string
+          title: string
+          checkpointType: string | null
+          notes: string | null
+          milestoneType: string | null
+          mergedIntoId: string | null
+        }>,
+    )
   const existingTitles = new Set(existing.map((t) => String(t.title || '').trim().toLowerCase()))
+  const liveExisting = existing.filter((t) => !t.mergedIntoId)
 
   const createdByName = opts?.createdByName ?? 'ClearCaseIQ'
   const now = new Date()
@@ -163,6 +178,19 @@ export async function createCaseOpeningTasks(
   for (const def of OPENING_CHECKLIST) {
     const normalized = def.title.trim().toLowerCase()
     if (existingTitles.has(normalized)) continue
+    // Another engine already created this objective under a different title.
+    // Adopt it as the opening milestone so the stage gate still sees it.
+    const covering = findCoveringTask(liveExisting, { title: def.title })
+    if (covering) {
+      if (!covering.milestoneType) {
+        await prisma.caseTask
+          .update({ where: { id: covering.id }, data: { milestoneType: OPENING_MILESTONE } })
+          .catch((e: any) => logger.warn('Opening task adopt failed', { assessmentId, title: def.title, error: e?.message }))
+        covering.milestoneType = OPENING_MILESTONE
+      }
+      existingTitles.add(normalized)
+      continue
+    }
     const dueDate = addDays(now, def.dueInDays)
     const isAutoIntake =
       /confirm signed (retainer|representation)/i.test(def.title) ||

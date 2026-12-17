@@ -4,6 +4,7 @@ import {
   describeStageUnlock,
   isOpenCaseTask,
   isTaskDone,
+  layoutTaskSection,
   subtaskProgress,
   toggleSubtaskDone,
 } from './caseTasks'
@@ -197,5 +198,32 @@ describe('describeStageUnlock', () => {
     expect(describeStageUnlock(null)).toBeNull()
     expect(describeStageUnlock(undefined)).toBeNull()
     expect(describeStageUnlock({ newTasks: 0, stageOrder: 2 })).toBeNull()
+  })
+})
+
+describe('layoutTaskSection', () => {
+  const coverage = { key: 'first_party_coverage', label: "Verify client's insurance coverage" }
+  const defendant = { key: 'defendant_insurance', label: 'Identify defendant & establish insurance claim' }
+  const rows = [
+    task({ id: 'a', objectiveGroup: defendant }),
+    task({ id: 'b', objectiveGroup: defendant, status: 'done' }),
+    task({ id: 'c', objectiveGroup: coverage }),
+    task({ id: 'd', status: 'done' }),
+  ]
+
+  it('nests related tasks under their parent and hides completed ones', () => {
+    const { entries, doneCount } = layoutTaskSection(rows, false)
+    expect(doneCount).toBe(2)
+    expect(entries.map((e) => (e.kind === 'task' ? e.task.id : `${e.key}:${e.members.map((m) => m.id).join(',')}`))).toEqual([
+      'defendant_insurance:a',
+      'c',
+    ])
+    const group = entries[0]
+    expect(group.kind === 'group' && [group.doneCount, group.total]).toEqual([1, 2])
+  })
+
+  it('shows completed tasks when asked', () => {
+    const { entries } = layoutTaskSection(rows, true)
+    expect(entries.map((e) => (e.kind === 'task' ? e.task.id : e.members.map((m) => m.id).join(',')))).toEqual(['a,b', 'c', 'd'])
   })
 })

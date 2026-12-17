@@ -1204,6 +1204,10 @@ export type CaseTaskRow = {
   workflowStepOrder?: number | null
   assignedUserId?: string | null
   createdAt?: string | null
+  /** Canonical objective the task works toward; tasks sharing one are the same work. */
+  objectiveKey?: string | null
+  /** Parent workflow that groups related objectives (retainer, defendant insurance, …). */
+  objectiveGroup?: { key: string; label: string } | null
 }
 
 /**

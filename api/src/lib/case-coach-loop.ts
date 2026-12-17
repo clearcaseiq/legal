@@ -20,7 +20,9 @@ import type { GapAction } from './case-intelligence'
 import { deliverDirectNotification } from './platform-notifications'
 import { isReviewGateEnabled, notifyDemandDraftReviewers, notifyTaskReviewers } from './task-review'
 import { AI_AUTHOR_NAME } from './ai-author'
-import { resolveTaskWorkKey, taskWorkAlreadyCovered, type TaskIdentitySource } from './task-identity'
+import { findCoveringTask, resolveTaskWorkKey, type TaskIdentitySource } from './task-identity'
+import { closeTasksAnsweredByVerifiedEvidence, loadGapOverrides } from './gap-readiness'
+import { consolidateDuplicateTasks, enrichTaskWithFinding } from './task-dedupe'
 
 const COACH_AUTO_TASK_LIMIT = 3
 const COACH_AUTO_TASK_PRIORITIES: CoachPriority[] = ['critical', 'high']
@@ -215,19 +217,33 @@ async function generateCoachTasks(params: {
   assignees?: CaseAssignees | null
 }): Promise<{ created: number; pending: string[] }> {
   const { assessmentId, coach, attorneyId, actor, trigger, assignees } = params
+  const setAside = await loadGapOverrides(assessmentId)
   const candidates = coach.insights
     .filter((i) => COACH_AUTO_TASK_PRIORITIES.includes(i.priority))
+    .filter((i) => !(i.key.startsWith('gap_') && setAside.has(i.key.slice(4))))
     .slice(0, COACH_AUTO_TASK_LIMIT)
   if (candidates.length === 0) return { created: 0, pending: [] }
 
   const existing = await prisma.caseTask
-    .findMany({ where: { assessmentId }, select: { title: true, checkpointType: true, notes: true, taskType: true } })
-    .catch(() => [] as Array<{ title: string; checkpointType: string | null; notes: string | null; taskType: string | null }>)
-  const existingRows: TaskIdentitySource[] = existing.map((t) => ({
-    title: t.title,
-    checkpointType: t.checkpointType,
-    notes: t.notes,
-  }))
+    .findMany({
+      where: { assessmentId },
+      select: { id: true, title: true, checkpointType: true, notes: true, taskType: true, status: true },
+    })
+    .catch(
+      () =>
+        [] as Array<{
+          id: string
+          title: string
+          checkpointType: string | null
+          notes: string | null
+          taskType: string | null
+          status: string
+        }>,
+    )
+  // Open tasks first, so an objective is enriched on its live task rather than a closed one.
+  const existingRows: Array<TaskIdentitySource & { id?: string; status?: string }> = existing
+    .map((t) => ({ id: t.id, title: t.title, checkpointType: t.checkpointType, notes: t.notes, status: t.status }))
+    .sort((a, b) => Number(a.status === 'done') - Number(b.status === 'done'))
 
   const createdByName = actor
     ? `${actor.firstName || ''} ${actor.lastName || ''}`.trim() || actor.email || null
@@ -244,8 +260,11 @@ async function generateCoachTasks(params: {
     if (!title) continue
     const workKey = resolveTaskWorkKey({ title, coachKey: insight.key })
     const candidate: TaskIdentitySource = { title, coachKey: insight.key, checkpointType: workKey }
-    if (taskWorkAlreadyCovered(existingRows, candidate)) {
+    const covering = findCoveringTask(existingRows, candidate)
+    if (covering) {
       insight.autoTaskCreated = true
+      if (covering.id) insight.autoTaskId = covering.id
+      await enrichTaskWithFinding(covering, insight.why)
       continue
     }
     // Route to a real person when we can resolve one; for shared/acquired leads
@@ -290,7 +309,7 @@ async function generateCoachTasks(params: {
       })
     if (!record) continue
     created += 1
-    existingRows.push(candidate)
+    existingRows.push({ ...candidate, id: record.id, status: 'open', notes: null })
     if (gate) pending.push(title)
     insight.autoTaskId = record.id
     insight.autoTaskCreated = true
@@ -497,6 +516,13 @@ export async function syncCaseCoachTasks(
   }
   const assignees = await resolveCaseAssignees(assessmentId)
   const pendingTitles: string[] = []
+
+  await closeTasksAnsweredByVerifiedEvidence(assessmentId).catch((e: any) =>
+    logger.warn('Verified-evidence task close failed', { assessmentId, error: e?.message }),
+  )
+  await consolidateDuplicateTasks(assessmentId).catch((e: any) =>
+    logger.warn('Duplicate task fold failed', { assessmentId, error: e?.message }),
+  )
 
   const coachTasks = await generateCoachTasks({
     assessmentId,

@@ -400,8 +400,7 @@ export async function syncQuestionTaskProposals(assessmentId: string): Promise<{
   const openPeers = await prisma.caseTask.findMany({
     where: {
       assessmentId,
-      mergedIntoId: null,
-      status: { in: ['open', 'in_progress'] },
+      status: { in: ['open', 'in_progress', 'done'] },
       NOT: { taskType: PROPOSED_TASK_TYPE, reviewStatus: 'declined' },
     },
     select: { title: true, notes: true, status: true, sourceTemplateStepId: true },

@@ -2,7 +2,7 @@
  * Case Tasks tab — same four subtabs as the web workspace:
  * Queue, Workflow, Ask Copilot, Rose.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import { router } from 'expo-router'
@@ -13,7 +13,7 @@ import {
   updateCaseTask,
   type CaseTaskRow,
 } from '../../lib/api'
-import { groupTasksByWorkflow, isAiTask, isOpenCaseTask, isTaskDone, taskDueChip } from '../../lib/caseTasks'
+import { groupTasksByWorkflow, isAiTask, isOpenCaseTask, isTaskDone, layoutTaskSection, taskDueChip } from '../../lib/caseTasks'
 import { caseTabForTaskAction, resolveTaskPrimaryAction } from '../../lib/taskPrimaryActions'
 import { WorkflowCard } from '../CaseWorkspaceCards'
 import { Pill } from '../SettingsUi'
@@ -213,6 +213,17 @@ export function CaseTasksPanel({ leadId, caseLabel, sub, onSubChange, onTasksCha
     openTask(task)
   }
 
+  const renderTask = (task: CaseTaskRow) => (
+    <QueueTaskRow
+      key={task.id}
+      task={task}
+      busy={busyId === task.id}
+      onComplete={() => void complete(task)}
+      onOpen={() => openTask(task)}
+      onPrimary={() => runPrimary(task)}
+    />
+  )
+
   const isPhaseOpen = (key: string, items: CaseTaskRow[]) => {
     if (key in collapsed) return !collapsed[key]
     // Match web: collapse a phase only when every task in it is done.
@@ -323,16 +334,7 @@ export function CaseTasksPanel({ leadId, caseLabel, sub, onSubChange, onTasksCha
                           {phase.stages.length > 1 || stage.stage !== phase.phase ? (
                             <Text style={styles.stageTitle}>{stage.stage}</Text>
                           ) : null}
-                          {stage.items.map((task) => (
-                            <QueueTaskRow
-                              key={task.id}
-                              task={task}
-                              busy={busyId === task.id}
-                              onComplete={() => void complete(task)}
-                              onOpen={() => openTask(task)}
-                              onPrimary={() => runPrimary(task)}
-                            />
-                          ))}
+                          <TaskSection items={stage.items} renderTask={renderTask} />
                         </View>
                       ))
                     : null}
@@ -343,16 +345,7 @@ export function CaseTasksPanel({ leadId, caseLabel, sub, onSubChange, onTasksCha
             byDue.map((bucket) => (
               <View key={bucket.key} style={styles.phaseCard}>
                 <Text style={styles.stageTitle}>{bucket.label}</Text>
-                {bucket.items.map((task) => (
-                  <QueueTaskRow
-                    key={task.id}
-                    task={task}
-                    busy={busyId === task.id}
-                    onComplete={() => void complete(task)}
-                    onOpen={() => openTask(task)}
-                    onPrimary={() => runPrimary(task)}
-                  />
-                ))}
+                <TaskSection items={bucket.items} renderTask={renderTask} alwaysShowDone={bucket.key === 'done'} />
               </View>
             ))
           )}
@@ -363,6 +356,52 @@ export function CaseTasksPanel({ leadId, caseLabel, sub, onSubChange, onTasksCha
       {active === 'copilot' ? <CopilotPane leadId={leadId} embedded /> : null}
       {active === 'rose' ? <RosePane leadId={leadId} embedded onOpenQueue={() => select('queue')} /> : null}
     </View>
+  )
+}
+
+function TaskSection({
+  items,
+  renderTask,
+  alwaysShowDone = false,
+}: {
+  items: CaseTaskRow[]
+  renderTask: (task: CaseTaskRow) => ReactNode
+  alwaysShowDone?: boolean
+}) {
+  const [showDone, setShowDone] = useState(false)
+  const [closedGroups, setClosedGroups] = useState<Record<string, boolean>>({})
+  const { entries, doneCount } = layoutTaskSection(items, alwaysShowDone || showDone)
+  return (
+    <>
+      {entries.map((e) => {
+        if (e.kind === 'task') return renderTask(e.task)
+        const open = !closedGroups[e.key]
+        return (
+          <View key={e.key} style={styles.groupBlock}>
+            <TouchableOpacity
+              style={styles.groupHead}
+              onPress={() => setClosedGroups((prev) => ({ ...prev, [e.key]: open }))}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: open }}
+            >
+              <Ionicons name={open ? 'chevron-down' : 'chevron-forward'} size={14} color={colors.muted} />
+              <Text style={styles.groupTitle} numberOfLines={1}>
+                {e.label}
+              </Text>
+              <Text style={styles.phaseCounts}>
+                {e.doneCount}/{e.total} done
+              </Text>
+            </TouchableOpacity>
+            {open ? <View style={styles.groupMembers}>{e.members.map(renderTask)}</View> : null}
+          </View>
+        )
+      })}
+      {!alwaysShowDone && doneCount > 0 ? (
+        <TouchableOpacity style={styles.showDone} onPress={() => setShowDone((v) => !v)} accessibilityRole="button">
+          <Text style={styles.showDoneText}>{showDone ? 'Hide completed' : `Show ${doneCount} completed`}</Text>
+        </TouchableOpacity>
+      ) : null}
+    </>
   )
 }
 
@@ -565,6 +604,12 @@ const styles = StyleSheet.create({
     paddingTop: space.md,
     paddingBottom: 4,
   },
+  groupBlock: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  groupHead: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: space.md, paddingVertical: space.sm },
+  groupTitle: { flex: 1, fontSize: 13, fontWeight: '700', color: colors.text },
+  groupMembers: { marginLeft: space.md, borderLeftWidth: 2, borderLeftColor: colors.primary + '33' },
+  showDone: { paddingHorizontal: space.md, paddingVertical: space.sm },
+  showDoneText: { fontSize: 12, fontWeight: '700', color: colors.primary },
   taskRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',

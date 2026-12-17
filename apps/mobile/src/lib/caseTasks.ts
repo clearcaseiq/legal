@@ -193,3 +193,45 @@ export function taskDueChip(dueDate?: string | null, now: Date = new Date()): { 
   if (diff <= 7) return { label: `Due in ${diff}d`, tone: 'neutral' }
   return null
 }
+
+export type TaskListEntry =
+  | { kind: 'task'; task: CaseTaskRow }
+  | { kind: 'group'; key: string; label: string; members: CaseTaskRow[]; doneCount: number; total: number }
+
+/**
+ * One task section laid out like the web queue: tasks sharing a parent workflow
+ * (two or more) nest under it, and completed tasks are hidden unless `showDone`.
+ */
+export function layoutTaskSection(
+  items: CaseTaskRow[],
+  showDone: boolean,
+): { entries: TaskListEntry[]; doneCount: number } {
+  const doneCount = items.filter((t) => isTaskDone(t.status)).length
+  const visible = showDone ? items : items.filter((t) => !isTaskDone(t.status))
+  const groupAll = new Map<string, CaseTaskRow[]>()
+  for (const t of items) {
+    const key = t.objectiveGroup?.key
+    if (key) groupAll.set(key, [...(groupAll.get(key) ?? []), t])
+  }
+  const entries: TaskListEntry[] = []
+  const placed = new Set<string>()
+  for (const t of visible) {
+    const g = t.objectiveGroup
+    const all = g ? groupAll.get(g.key) ?? [] : []
+    if (!g || all.length < 2) {
+      entries.push({ kind: 'task', task: t })
+      continue
+    }
+    if (placed.has(g.key)) continue
+    placed.add(g.key)
+    entries.push({
+      kind: 'group',
+      key: g.key,
+      label: g.label,
+      members: visible.filter((m) => m.objectiveGroup?.key === g.key),
+      doneCount: all.filter((m) => isTaskDone(m.status)).length,
+      total: all.length,
+    })
+  }
+  return { entries, doneCount }
+}

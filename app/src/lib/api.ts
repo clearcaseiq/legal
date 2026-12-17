@@ -3330,6 +3330,40 @@ export interface CaseIntelligenceGap {
   // Set when an answered Intelligent Question has addressed this gap.
   resolved?: boolean
   resolvedByName?: string | null
+  /** Where the gap stands in Tasks / Documents and any attorney override. */
+  tracking?: CaseGapTracking
+}
+
+export type CaseGapStatus =
+  | 'open'
+  | 'tasked'
+  | 'requested'
+  | 'received'
+  | 'verified'
+  | 'resolved'
+  | 'dismissed'
+  | 'deferred'
+  | 'not_applicable'
+
+export type CaseGapOverrideState = 'dismissed' | 'deferred' | 'not_applicable'
+
+export interface CaseGapTracking {
+  status: CaseGapStatus
+  home: 'tasks' | 'insurance' | 'documents' | 'damages' | 'medical' | 'liability'
+  task?: { id: string; title: string; assignedTo: string | null; assignedRole: string | null }
+  documentRequestId?: string
+  evidence?: { received: number; verified: number }
+  override?: { state: CaseGapOverrideState; reason: string | null; until: string | null; byName: string | null; at: string }
+}
+
+export interface CaseReadiness {
+  status: 'action_required' | 'in_progress' | 'ready'
+  counts: { high: number; medium: number; low: number }
+  outstanding: number
+  awaitingVerification: number
+  setAside: number
+  completeness: number
+  topPriorities: Array<{ key: string; label: string; valueImpact: 'high' | 'medium' | 'low'; severity: number; status: CaseGapStatus }>
 }
 
 export interface CaseIntelligenceKnownFact {
@@ -3359,6 +3393,7 @@ export interface CaseIntelligence {
   }
   known: CaseIntelligenceKnownFact[]
   gaps: CaseIntelligenceGap[]
+  readiness?: CaseReadiness
 }
 
 export type CoachPriority = 'critical' | 'high' | 'medium' | 'low'
@@ -3511,10 +3546,22 @@ export async function createTaskFromQuestionAnswer(
 
 export async function runCaseIntelligenceGapAction(
   leadId: string,
-  payload: { label: string; action: CaseIntelligenceGapAction; severity?: number; requestedDoc?: string },
+  payload: { label: string; action: CaseIntelligenceGapAction; severity?: number; requestedDoc?: string; gapKey?: string },
 ) {
   const { data } = await api.post<{ task: any; documentRequest?: any; created?: boolean }>(
     `/v1/attorney-dashboard/leads/${leadId}/intelligence/gap-action`,
+    payload,
+  )
+  return data
+}
+
+export async function setCaseIntelligenceGapState(
+  leadId: string,
+  gapKey: string,
+  payload: { state: CaseGapOverrideState | 'open'; reason?: string; until?: string },
+) {
+  const { data } = await api.post<{ ok: boolean; gapKey: string; state: string; until: string | null }>(
+    `/v1/attorney-dashboard/leads/${leadId}/intelligence/gaps/${encodeURIComponent(gapKey)}/state`,
     payload,
   )
   return data

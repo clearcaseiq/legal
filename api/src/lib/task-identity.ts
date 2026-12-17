@@ -45,10 +45,17 @@ const COACH_TO_CHECKPOINT: Record<string, string> = {
   sol_expired: 'sol',
 }
 
+/** Titles that name two objectives at once ("Identify defendant and insurance carrier"). */
+const COMPOUND_HINTS: Array<{ re: RegExp; keys: string[] }> = [
+  { re: /identify (the )?(defendant|at[- ]fault party)\b.*\b(insurance|carrier|insurer)/i, keys: ['defendant_identity', 'defendant_carrier'] },
+]
+
 const TITLE_HINTS: Array<{ re: RegExp; key: string }> = [
   // More specific workflow / intake titles first so send vs confirm don't collapse.
   { re: /^send retainer|send retainer for signature/i, key: 'send_retainer' },
   { re: /confirm signed (retainer|representation)/i, key: 'confirm_retainer' },
+  { re: /scope of (the )?representation/i, key: 'scope_of_representation' },
+  { re: /claims? adjuster|log (the )?adjuster/i, key: 'claims_adjuster' },
   { re: /conflict check|open matter.*conflict/i, key: 'conflict_check' },
   { re: /welcome packet|welcome letter/i, key: 'welcome_packet' },
   { re: /letter of representation|letters of representation|\blors?\b/i, key: 'lor' },
@@ -68,6 +75,7 @@ const TITLE_HINTS: Array<{ re: RegExp; key: string }> = [
   { re: /policy limits?/i, key: 'defendant_policy_limits' },
   { re: /defendant (insurance )?carrier|claim number/i, key: 'defendant_carrier' },
   { re: /identify (the )?defendant|defendant('s)? (name|identity|identification)/i, key: 'defendant_identity' },
+  { re: /client'?s?\b.*\bcoverage|own (applicable )?coverage/i, key: 'first_party_coverage' },
   { re: /um\/uim|own coverage|medpay|pip/i, key: 'first_party_coverage' },
   { re: /prior injur/i, key: 'prior_injuries' },
   // Draft, approve and send are separate steps. Folding them into demand_ready
@@ -104,10 +112,52 @@ export function resolveTaskWorkKey(source: TaskIdentitySource): string | null {
 
   const title = String(source.title || '').trim()
   if (!title) return null
+  for (const hint of COMPOUND_HINTS) {
+    if (hint.re.test(title)) return hint.keys[0]
+  }
   for (const hint of TITLE_HINTS) {
     if (hint.re.test(title)) return hint.key
   }
   return null
+}
+
+/**
+ * Every objective a task covers, primary first. Most tasks have one; a compound
+ * title covers several, so a later task for either half is recognized as done.
+ */
+export function resolveTaskWorkKeys(source: TaskIdentitySource): string[] {
+  const primary = resolveTaskWorkKey(source)
+  if (!primary) return []
+  if (source.coachKey || source.checkpointType) return [primary]
+  const title = String(source.title || '').trim()
+  const compound = COMPOUND_HINTS.find((h) => h.re.test(title))
+  return compound ? [...compound.keys] : [primary]
+}
+
+/** Parent workflows that group related objectives in the Tasks queue. Each objective keeps its own task. */
+export const TASK_OBJECTIVE_GROUPS: Array<{ key: string; label: string; objectives: string[] }> = [
+  {
+    key: 'retainer',
+    label: 'Retainer & representation',
+    objectives: ['send_retainer', 'confirm_retainer', 'scope_of_representation'],
+  },
+  {
+    key: 'defendant_insurance',
+    label: 'Identify defendant & establish insurance claim',
+    objectives: ['defendant_identity', 'defendant_carrier', 'claims_adjuster', 'open_insurance_claim'],
+  },
+  {
+    key: 'client_coverage',
+    label: "Verify client's insurance coverage",
+    objectives: ['first_party_coverage'],
+  },
+]
+
+export function objectiveGroupFor(keys: string[]): { key: string; label: string } | null {
+  const primary = keys[0]
+  if (!primary) return null
+  const group = TASK_OBJECTIVE_GROUPS.find((g) => g.objectives.includes(primary))
+  return group ? { key: group.key, label: group.label } : null
 }
 
 export function normalizeTaskTitle(title: string): string {
@@ -134,6 +184,8 @@ const SINGLE_INSTANCE_WORK = new Set([
   'demand_send',
   'sol',
   'plaintiff_questions',
+  'first_party_coverage',
+  'scope_of_representation',
 ])
 
 /**
@@ -148,24 +200,29 @@ export function isSameUnitOfWork(a: TaskIdentitySource, b: TaskIdentitySource): 
   return Boolean(keyA && SINGLE_INSTANCE_WORK.has(keyA) && keyA === resolveTaskWorkKey(b))
 }
 
+/** The first existing task that already covers the candidate's objective, if any. */
+export function findCoveringTask<T extends TaskIdentitySource>(existing: T[], candidate: TaskIdentitySource): T | undefined {
+  const candidateKeys = resolveTaskWorkKeys(candidate)
+  const candidateTitle = normalizeTaskTitle(candidate.title || '')
+
+  for (const row of existing) {
+    const keys = resolveTaskWorkKeys(row)
+    if (candidateKeys.length && keys.some((k) => candidateKeys.includes(k))) return row
+    const title = normalizeTaskTitle(row.title || '')
+    if (candidateTitle && title && (title === candidateTitle || title.includes(candidateTitle) || candidateTitle.includes(title))) {
+      // Avoid collapsing unrelated short titles ("Photos" vs "Photos of scene").
+      if (candidateTitle.length >= 12 || title.length >= 12 || title === candidateTitle) return row
+    }
+  }
+  return undefined
+}
+
 /** True when an existing task already covers the same unit of work. */
 export function taskWorkAlreadyCovered(
   existing: TaskIdentitySource[],
   candidate: TaskIdentitySource,
 ): boolean {
-  const candidateKey = resolveTaskWorkKey(candidate)
-  const candidateTitle = normalizeTaskTitle(candidate.title || '')
-
-  for (const row of existing) {
-    const key = resolveTaskWorkKey(row)
-    if (candidateKey && key && candidateKey === key) return true
-    const title = normalizeTaskTitle(row.title || '')
-    if (candidateTitle && title && (title === candidateTitle || title.includes(candidateTitle) || candidateTitle.includes(title))) {
-      // Avoid collapsing unrelated short titles ("Photos" vs "Photos of scene").
-      if (candidateTitle.length >= 12 || title.length >= 12 || title === candidateTitle) return true
-    }
-  }
-  return false
+  return Boolean(findCoveringTask(existing, candidate))
 }
 
 /** Normalize question text for de-duplication across baseline + AI layers. */

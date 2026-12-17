@@ -398,6 +398,10 @@ interface TaskRow {
   workflowStageOrder?: number | null
   /** The linked step's position within its stage, as arranged on the Workflow tab. */
   workflowStepOrder?: number | null
+  /** Canonical objective the task works toward; tasks sharing one are the same work. */
+  objectiveKey?: string | null
+  /** Parent workflow that groups related objectives (retainer, defendant insurance, …). */
+  objectiveGroup?: { key: string; label: string } | null
 }
 
 interface CaseDetailVM {
@@ -1770,7 +1774,7 @@ function WorkstreamPanel({
     return (
       <div className="space-y-4">
         {/* AI Case Intelligence — Summary first so attorneys see the case at a glance */}
-        <CaseIntelligencePanel leadId={lead.id} onUpdated={() => void reloadCc()} />
+        <CaseIntelligencePanel leadId={lead.id} onUpdated={() => void reloadCc()} onGoSection={goToSection} />
         {!isStaff && <AttorneyPredictionReviewPanel leadId={lead.id} />}
         <CaseHealthCard leadId={lead.id} canSave={!isStaff || can('manage')} />
 
@@ -4863,6 +4867,8 @@ function TasksPanel({
   const [groupBy, setGroupBy] = useState<'workflow' | 'due'>('workflow')
   // Explicit open/closed choices per section; unset sections collapse once every task is done.
   const [sectionOpenOverride, setSectionOpenOverride] = useState<Record<string, boolean>>({})
+  const [showDoneFor, setShowDoneFor] = useState<Record<string, boolean>>({})
+  const [groupOpen, setGroupOpen] = useState<Record<string, boolean>>({})
   const [colleagues, setColleagues] = useState<FirmColleague[]>([])
   const [workflowPhases, setWorkflowPhases] = useState<{ phase: string; stages: string[] }[]>([])
 
@@ -5377,6 +5383,77 @@ function TasksPanel({
 
   const hasWorkflowGroups =
     workflowPhases.length > 0 || tasks.some((t) => Boolean(t.workflowPhase || t.workflowStage))
+
+  const toggleShowDone = (key: string) => setShowDoneFor((prev) => ({ ...prev, [key]: !prev[key] }))
+  const toggleGroup = (key: string, open: boolean) => setGroupOpen((prev) => ({ ...prev, [key]: !open }))
+
+  // Completed tasks stay out of view until asked for, and tasks sharing a parent
+  // workflow (retainer, defendant insurance, …) render under one expandable row.
+  const renderTaskList = (sectionKey: string, items: TaskRow[], listClass = 'divide-y divide-slate-100') => {
+    const showDone = Boolean(showDoneFor[sectionKey])
+    const doneCount = items.filter(isDone).length
+    const visible = showDone ? items : items.filter((t) => !isDone(t))
+    const groupSize = new Map<string, number>()
+    for (const t of items) {
+      if (t.objectiveGroup) groupSize.set(t.objectiveGroup.key, (groupSize.get(t.objectiveGroup.key) ?? 0) + 1)
+    }
+    type Entry = { kind: 'task'; task: TaskRow } | { kind: 'group'; key: string; label: string; members: TaskRow[] }
+    const entries: Entry[] = []
+    const placed = new Set<string>()
+    for (const t of visible) {
+      const g = t.objectiveGroup
+      if (!g || (groupSize.get(g.key) ?? 0) < 2) {
+        entries.push({ kind: 'task', task: t })
+        continue
+      }
+      if (placed.has(g.key)) continue
+      placed.add(g.key)
+      entries.push({ kind: 'group', key: g.key, label: g.label, members: visible.filter((m) => m.objectiveGroup?.key === g.key) })
+    }
+    return (
+      <>
+        {entries.length ? (
+          <ul className={listClass}>
+            {entries.map((e) => {
+              if (e.kind === 'task') return renderTask(e.task)
+              const all = items.filter((m) => m.objectiveGroup?.key === e.key)
+              const groupDone = all.filter(isDone).length
+              const stateKey = `${sectionKey}:${e.key}`
+              const open = groupOpen[stateKey] ?? true
+              return (
+                <li key={stateKey}>
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup(stateKey, open)}
+                    aria-expanded={open}
+                    className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition hover:bg-slate-50"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      {open ? <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" /> : <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />}
+                      <span className="truncate text-sm font-semibold text-slate-800">{e.label}</span>
+                    </span>
+                    <span className="shrink-0 text-[11px] font-semibold text-slate-500">
+                      {groupDone} of {all.length} done
+                    </span>
+                  </button>
+                  {open ? <ul className="ml-6 divide-y divide-slate-100 border-l border-slate-100">{e.members.map(renderTask)}</ul> : null}
+                </li>
+              )
+            })}
+          </ul>
+        ) : null}
+        {doneCount > 0 ? (
+          <button
+            type="button"
+            onClick={() => toggleShowDone(sectionKey)}
+            className="w-full px-4 py-2 text-left text-xs font-medium text-slate-500 transition hover:bg-slate-50 hover:text-slate-700"
+          >
+            {showDone ? 'Hide completed' : `Show ${doneCount} completed`}
+          </button>
+        ) : null}
+      </>
+    )
+  }
 
   const sectionIsOpen = (key: string, items: TaskRow[]) =>
     sectionOpenOverride[key] ?? !(items.length > 0 && items.every(isDone))
@@ -5947,7 +6024,7 @@ function TasksPanel({
         </div>
       ) : null}
 
-      {/* Tasks stay in their group when marked done (strikethrough); open sorts first. */}
+      {/* Done tasks stay in their group but are hidden behind "Show N completed". */}
       {tasks.length ? (
         groupBy === 'workflow' && hasWorkflowGroups ? (
           <div className="space-y-4">
@@ -5982,9 +6059,7 @@ function TasksPanel({
                               {stage.stage}
                             </div>
                           ) : null}
-                          <ul className="divide-y divide-slate-100">
-                            {stage.items.map(renderTask)}
-                          </ul>
+                          {renderTaskList(`${key}:${stage.stage}`, stage.items)}
                         </div>
                       ))}
                     </div>
@@ -6013,9 +6088,9 @@ function TasksPanel({
                     <TaskSectionCounts items={g.items} />
                   </button>
                   {open ? (
-                    <ul className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 bg-white">
-                      {g.items.map(renderTask)}
-                    </ul>
+                    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                      {renderTaskList(key, g.items)}
+                    </div>
                   ) : null}
                 </div>
               )

@@ -234,6 +234,18 @@ import {
   findSoleFirmAttorney,
 } from '../lib/sole-firm-attorney'
 import { buildCaseIntelligence, type GapAction } from '../lib/case-intelligence'
+import {
+  annotateGaps,
+  clampDeferUntil,
+  computeReadiness,
+  findOpenTaskForWork,
+  GAP_AUDIT_ENTITY,
+  gapOverrideAction,
+  gapWorkKey,
+  loadGapLinkContext,
+  reopenTasksAfterEvidenceWithdrawn,
+  type GapOverrideState,
+} from '../lib/gap-readiness'
 import { buildBaselineQuestions, BASELINE_QUESTION_GAP_KEYS } from '../lib/intake-questions'
 import { generateIntelligentQuestions } from '../services/intelligent-questions'
 import {
@@ -321,7 +333,7 @@ import {
 } from '../lib/demand-package-jobs'
 import { sendTransactionalEmail } from '../lib/claims'
 import { extractDemandText } from '../lib/demand-import'
-import type { TaskIdentitySource } from '../lib/task-identity'
+import { objectiveGroupFor, resolveTaskWorkKeys, type TaskIdentitySource } from '../lib/task-identity'
 import { askCaseAssistant } from '../services/case-assistant'
 import { buildCaseAssistantContext } from '../lib/case-assistant-context'
 import { isAiCaseManagerEnabled } from '../lib/ai-case-manager-sweep'
@@ -8688,7 +8700,7 @@ router.post('/leads/:leadId/evidence/:fileId/review', authMiddleware, firmGate('
 
     const file = await prisma.evidenceFile.findFirst({
       where: { id: fileId, assessmentId: lead.assessmentId },
-      select: { id: true }
+      select: { id: true, category: true, originalName: true, isVerified: true }
     })
     if (!file) {
       return res.status(404).json({ error: 'Evidence file not found' })
@@ -8718,6 +8730,14 @@ router.post('/leads/:leadId/evidence/:fileId/review', authMiddleware, firmGate('
         updatedAt: true,
       }
     })
+
+    if (reviewed) {
+      void syncCaseCoachTasks(lead.assessmentId, { attorneyId: attorney.id, actor: req.user, trigger: 'evidence_verified' })
+    } else if (file.isVerified) {
+      void reopenTasksAfterEvidenceWithdrawn(lead.assessmentId, file.category, file.originalName).catch((e: any) =>
+        logger.warn('Reopen after evidence withdrawn failed', { fileId, error: e?.message }),
+      )
+    }
 
     if (content && req.user?.id) {
       await prisma.evidenceAnnotation.create({
@@ -13850,8 +13870,11 @@ router.get('/leads/:leadId/tasks', authMiddleware, async (req: any, res) => {
         const inferred = meta ? null : inferWorkflowCategoryForTask(t, catalog, currentSlot)
         const phase = meta?.phaseName ?? inferred?.phaseName ?? null
         const stage = meta?.stageName ?? inferred?.stageName ?? null
+        const objectiveKeys = resolveTaskWorkKeys(t)
         return {
           ...t,
+          objectiveKey: objectiveKeys[0] ?? null,
+          objectiveGroup: objectiveGroupFor(objectiveKeys),
           subtasks: parseSubtasks(t.subtasks),
           workflowPhase: phase,
           workflowPhaseOrder: meta?.phaseOrder ?? inferred?.phaseOrder ?? null,
@@ -14009,8 +14032,12 @@ router.get('/leads/:leadId/intelligence', authMiddleware, async (req: any, res) 
       )
     }
 
+    const linkContext = await loadGapLinkContext(lead.assessmentId)
+    const trackedGaps = annotateGaps(intelligence.gaps, linkContext)
+    const readiness = computeReadiness(trackedGaps)
+
     res.setHeader('Cache-Control', 'no-store')
-    res.json({ intelligence })
+    res.json({ intelligence: { ...intelligence, gaps: trackedGaps, readiness } })
   } catch (error: any) {
     logger.error('Failed to build case intelligence', { error: error.message })
     res.status(500).json({ error: 'Failed to build case intelligence' })
@@ -14339,6 +14366,8 @@ router.post('/leads/:leadId/intelligence/gap-action', authMiddleware, async (req
     const action = String(req.body?.action || '').trim() as GapAction
     const severity = Number(req.body?.severity || 0)
     const requestedDoc = typeof req.body?.requestedDoc === 'string' ? req.body.requestedDoc.trim() : ''
+    const gapKeyRaw = typeof req.body?.gapKey === 'string' ? req.body.gapKey.trim() : ''
+    const gapKey = /^[a-z0-9_]{2,60}$/.test(gapKeyRaw) ? gapKeyRaw : ''
     if (!label) return res.status(400).json({ error: 'label is required' })
 
     const validActions: GapAction[] = ['request_from_client', 'assign_paralegal', 'generate_doc_request', 'schedule_followup']
@@ -14392,6 +14421,16 @@ router.post('/leads/:leadId/intelligence/gap-action', authMiddleware, async (req
       schedule_followup: `Follow up with client re: ${label}`,
     }
     const assignedRole = action === 'assign_paralegal' ? 'paralegal' : 'attorney'
+    const workKey = gapKey ? gapWorkKey(gapKey) : null
+
+    const existingTask = await findOpenTaskForWork(lead.assessmentId, {
+      title: titleByAction[action],
+      checkpointType: workKey,
+    })
+    if (existingTask) {
+      const task = await prisma.caseTask.findUnique({ where: { id: existingTask.id }, select: caseTaskSelect })
+      return res.json({ task, created: false })
+    }
 
     const record = await prisma.caseTask.create({
       data: {
@@ -14400,6 +14439,7 @@ router.post('/leads/:leadId/intelligence/gap-action', authMiddleware, async (req
         priority: severity >= 5 ? 'high' : severity >= 3 ? 'medium' : 'low',
         status: 'open',
         taskType: 'general',
+        checkpointType: workKey,
         assignedRole,
         notes: `Auto-created from Case Intelligence (missing: ${label}).`,
         createdById: req.user?.id || null,
@@ -14414,12 +14454,50 @@ router.post('/leads/:leadId/intelligence/gap-action', authMiddleware, async (req
       action: 'task_created',
       entityType: 'case_task',
       entityId: record.id,
-      metadata: { title: record.title, source: 'case_intelligence', gapAction: action },
+      metadata: { title: record.title, source: 'case_intelligence', gapAction: action, gapKey: gapKey || null },
     }).catch(() => undefined)
-    res.json({ task: record })
+    res.json({ task: record, created: true })
   } catch (error: any) {
     logger.error('Failed to run gap action', { error: error.message })
     res.status(500).json({ error: 'Failed to run gap action' })
+  }
+})
+
+// Dismiss, defer or mark a gap not applicable (or reopen it). Each change is an
+// audit row, so the history of who set a gap aside and why is the record itself.
+router.post('/leads/:leadId/intelligence/gaps/:gapKey/state', authMiddleware, async (req: any, res) => {
+  try {
+    const { leadId } = req.params
+    const gapKey = String(req.params.gapKey || '').trim()
+    if (!/^[a-z0-9_]{2,60}$/.test(gapKey)) return res.status(400).json({ error: 'invalid gap' })
+    const auth = await getAuthorizedLead(req, leadId, { staffCan: 'manage' })
+    if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
+    const { lead, attorney } = auth
+
+    const state = String(req.body?.state || '').trim() as GapOverrideState | 'open'
+    if (!['dismissed', 'deferred', 'not_applicable', 'open'].includes(state)) {
+      return res.status(400).json({ error: 'state must be dismissed, deferred, not_applicable or open' })
+    }
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : ''
+    const until = state === 'deferred' ? clampDeferUntil(req.body?.until).toISOString() : null
+    const byName = req.user
+      ? `${req.user.firstName || ''} ${req.user.lastName || ''}`.trim() || req.user.email || null
+      : null
+
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user?.id || null,
+        attorneyId: attorney?.id ?? null,
+        action: gapOverrideAction(state),
+        entityType: GAP_AUDIT_ENTITY,
+        entityId: lead.assessmentId,
+        metadata: JSON.stringify({ gapKey, reason: reason || null, until, byName }),
+      },
+    })
+    res.json({ ok: true, gapKey, state, until })
+  } catch (error: any) {
+    logger.error('Failed to update gap state', { error: error.message })
+    res.status(500).json({ error: 'Failed to update gap' })
   }
 })
 
@@ -14517,6 +14595,12 @@ router.post('/leads/:leadId/coach/action', authMiddleware, async (req: any, res)
     const assignedRole = action === 'assign_paralegal' ? 'paralegal' : 'attorney'
     const taskPriority = priority === 'critical' || priority === 'high' ? 'high' : priority === 'low' ? 'low' : 'medium'
 
+    const existingTask = await findOpenTaskForWork(lead.assessmentId, { title: titleByAction[action] })
+    if (existingTask) {
+      const task = await prisma.caseTask.findUnique({ where: { id: existingTask.id }, select: caseTaskSelect })
+      return res.json({ task, created: false })
+    }
+
     const record = await prisma.caseTask.create({
       data: {
         assessmentId: lead.assessmentId,
@@ -14540,7 +14624,7 @@ router.post('/leads/:leadId/coach/action', authMiddleware, async (req: any, res)
       entityId: record.id,
       metadata: { title: record.title, source: 'case_coach', coachAction: action },
     }).catch(() => undefined)
-    res.json({ task: record })
+    res.json({ task: record, created: true })
   } catch (error: any) {
     logger.error('Failed to run coach action', { error: error.message })
     res.status(500).json({ error: 'Failed to run coach action' })
