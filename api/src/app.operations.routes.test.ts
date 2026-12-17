@@ -5352,7 +5352,7 @@ describe('HTTP operations regressions', () => {
       policyLimit: 100000,
     })
     expect(vi.mocked(prisma.insuranceDetail.findMany).mock.calls[0]?.[0]).toEqual({
-      where: { assessmentId: 'asm-1' },
+      where: { assessmentId: 'asm-1', archivedAt: null },
       orderBy: { createdAt: 'desc' },
       select: {
         id: true,
@@ -5360,6 +5360,8 @@ describe('HTTP operations regressions', () => {
         carrierName: true,
         policyNumber: true,
         policyLimit: true,
+        policyLimitBasis: true,
+        archivedAt: true,
         adjusterName: true,
         adjusterEmail: true,
         adjusterPhone: true,
@@ -6767,7 +6769,7 @@ describe('HTTP operations regressions', () => {
       },
     })
     expect(vi.mocked(prisma.insuranceDetail.findMany).mock.calls[0]?.[0]).toEqual({
-      where: { assessmentId: { in: ['asm-1', 'asm-2'] } },
+      where: { assessmentId: { in: ['asm-1', 'asm-2'] }, archivedAt: null },
       select: {
         assessmentId: true,
         carrierName: true,
