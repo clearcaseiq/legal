@@ -369,6 +369,7 @@ export async function runInsuranceFollowUps(opts: { assessmentId?: string; now?:
     where: {
       ...(opts.assessmentId ? { assessmentId: opts.assessmentId } : {}),
       claimStatus: { not: 'closed' },
+      archivedAt: null,
     },
     take: opts.assessmentId ? undefined : 5000,
   })
@@ -497,7 +498,7 @@ function num(v: unknown): number {
 
 export async function computeCoverageStack(assessmentId: string): Promise<CoverageStack> {
   const [policies, summary, assessment, cards] = await Promise.all([
-    prisma.insuranceDetail.findMany({ where: { assessmentId } }),
+    prisma.insuranceDetail.findMany({ where: { assessmentId, archivedAt: null } }),
     summarizeDamages(assessmentId),
     prisma.assessment.findUnique({ where: { id: assessmentId }, select: { facts: true } }),
     prisma.evidenceFile.findMany({
@@ -754,6 +755,7 @@ export async function buildAdjusterDirectory(assessmentIds: string[], q?: string
   const policies = await prisma.insuranceDetail.findMany({
     where: {
       assessmentId: { in: assessmentIds },
+      archivedAt: null,
       OR: [{ adjusterEmail: { not: null } }, { adjusterName: { not: null } }],
     },
     select: {

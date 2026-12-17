@@ -333,7 +333,8 @@ import {
 } from '../lib/demand-package-jobs'
 import { sendTransactionalEmail } from '../lib/claims'
 import { extractDemandText } from '../lib/demand-import'
-import { objectiveGroupFor, resolveTaskWorkKeys, type TaskIdentitySource } from '../lib/task-identity'
+import { findCoveringTask, objectiveGroupFor, resolveTaskWorkKeys, type TaskIdentitySource } from '../lib/task-identity'
+import { carrierLetterFacts, limitVerification, policyIssues } from '../lib/insurance-review'
 import { askCaseAssistant } from '../services/case-assistant'
 import { buildCaseAssistantContext } from '../lib/case-assistant-context'
 import { isAiCaseManagerEnabled } from '../lib/ai-case-manager-sweep'
@@ -1337,7 +1338,7 @@ async function computeCaseHealth(leadId: string, assessmentId: string, attorneyI
       select: { status: true, scheduledAt: true }
     }),
     prisma.insuranceDetail.findMany({
-      where: { assessmentId },
+      where: { assessmentId, archivedAt: null },
       select: { policyLimit: true }
     }),
     prisma.billingInvoice.findMany({
@@ -1761,6 +1762,8 @@ const insuranceDetailSelect = {
   carrierName: true,
   policyNumber: true,
   policyLimit: true,
+  policyLimitBasis: true,
+  archivedAt: true,
   adjusterName: true,
   adjusterEmail: true,
   adjusterPhone: true,
@@ -1787,6 +1790,7 @@ const insuranceDetailSelect = {
 const INSURED_PARTIES = ['defendant', 'client'] as const
 const COVERAGE_TYPES = ['liability', 'um', 'uim', 'medpay', 'pip', 'umbrella', 'health', 'other'] as const
 const CLAIM_STATUSES = ['not_opened', 'open', 'accepted', 'denied', 'closed'] as const
+const LIMIT_BASES = ['per_person', 'per_accident', 'combined_single', 'aggregate'] as const
 
 function normalizeEnum<T extends readonly string[]>(
   value: unknown,
@@ -5960,6 +5964,7 @@ router.get('/search', authMiddleware, async (req: any, res) => {
             venueState: true,
             user: { select: { firstName: true, lastName: true, email: true, phone: true } },
             insuranceDetails: {
+              where: { archivedAt: null },
               select: {
                 id: true,
                 carrierName: true,
@@ -8265,6 +8270,7 @@ router.get('/case-contacts', authMiddleware, async (req: any, res) => {
             venueState: true,
             user: { select: { firstName: true, lastName: true, email: true, phone: true } },
             insuranceDetails: {
+              where: { archivedAt: null },
               select: {
                 id: true,
                 carrierName: true,
@@ -10267,7 +10273,7 @@ router.get('/leads/:leadId/finance/summary', authMiddleware, async (req: any, re
         evidenceFiles: true,
         user: { select: { id: true } },
         demandLetters: true,
-        insuranceDetails: true,
+        insuranceDetails: { where: { archivedAt: null } },
         lienHolders: true,
         caseTasks: true,
         negotiationEvents: true,
@@ -10981,7 +10987,7 @@ router.get('/leads/:leadId/finance/dataroom', authMiddleware, async (req: any, r
         files: true,
         evidenceFiles: true,
         demandLetters: true,
-        insuranceDetails: true,
+        insuranceDetails: { where: { archivedAt: null } },
         lienHolders: true,
         caseTasks: true,
         negotiationEvents: true,
@@ -11169,7 +11175,7 @@ router.get('/leads/:leadId/finance/underwriting/pdf', authMiddleware, async (req
         predictions: true,
         evidenceFiles: true,
         demandLetters: true,
-        insuranceDetails: true,
+        insuranceDetails: { where: { archivedAt: null } },
         lienHolders: true,
         caseTasks: true,
         negotiationEvents: true,
@@ -11272,12 +11278,26 @@ router.get('/leads/:leadId/insurance', authMiddleware, async (req: any, res) => 
     }
     const { lead } = auth
 
+    const includeArchived = req.query.includeArchived === '1'
     const records = await prisma.insuranceDetail.findMany({
-      where: { assessmentId: lead.assessmentId },
+      where: { assessmentId: lead.assessmentId, ...(includeArchived ? {} : { archivedAt: null }) },
       orderBy: { createdAt: 'desc' },
       select: insuranceDetailSelect
     })
-    res.json(records)
+    const decPages = new Set(
+      (
+        await prisma.insuranceDocument.findMany({
+          where: { insuranceDetailId: { in: records.map((r) => r.id) }, docType: 'dec_page' },
+          select: { insuranceDetailId: true },
+        })
+      ).map((d) => d.insuranceDetailId),
+    )
+    res.json(
+      records.map((r) => {
+        const opts = { decPageOnFile: decPages.has(r.id) }
+        return { ...r, ...opts, limitVerification: limitVerification(r, opts), issues: policyIssues(r, opts) }
+      }),
+    )
   } catch (error: any) {
     logger.error('Failed to load insurance details', { error: error.message })
     res.status(500).json({ error: 'Failed to load insurance details' })
@@ -11325,6 +11345,7 @@ router.post('/leads/:leadId/insurance', authMiddleware, async (req: any, res) =>
       carrierName,
       policyNumber,
       policyLimit,
+      policyLimitBasis,
       adjusterName,
       adjusterEmail,
       adjusterPhone,
@@ -11358,6 +11379,7 @@ router.post('/leads/:leadId/insurance', authMiddleware, async (req: any, res) =>
         carrierName,
         policyNumber: policyNumber || null,
         policyLimit: policyLimit ? Number(policyLimit) : null,
+        policyLimitBasis: normalizeEnum(policyLimitBasis, LIMIT_BASES),
         adjusterName: adjusterName || null,
         adjusterEmail: adjusterEmail || null,
         adjusterPhone: adjusterPhone || null,
@@ -11376,28 +11398,50 @@ router.post('/leads/:leadId/insurance', authMiddleware, async (req: any, res) =>
 
     // Seed the recovery-path checklist so the attorney has the next two concrete
     // steps (confirm coverage via the Dec Page, then open the claim) on the board.
+    // Steps the case already tracks (from the workflow, Day-1 checklist or Rose)
+    // are not added again; a second policy gets its own carrier-named steps.
     if (createWorkflowTasks !== false) {
       const carrierLabel = record.carrierName
-      await prisma.caseTask.createMany({
-        data: [
-          {
-            assessmentId: lead.assessmentId,
-            title: `Request Dec Page from ${carrierLabel}`,
-            taskType: 'general',
-            assignedRole: 'paralegal',
-            priority: 'high',
-            notes: 'Confirms available coverage (the ceiling on recovery).'
-          },
-          {
-            assessmentId: lead.assessmentId,
-            title: `Open claim with ${carrierLabel} and record claim number`,
-            taskType: 'general',
-            assignedRole: 'paralegal',
-            priority: 'high',
-            notes: 'Open the claim with the adjuster and capture the claim number.'
-          }
-        ]
+      const [existingTasks, otherPolicies] = await Promise.all([
+        prisma.caseTask.findMany({
+          where: { assessmentId: lead.assessmentId, mergedIntoId: null, status: { not: 'deleted' } },
+          select: { id: true, title: true, checkpointType: true },
+        }),
+        prisma.insuranceDetail.findMany({
+          where: { assessmentId: lead.assessmentId, id: { not: record.id }, archivedAt: null },
+          select: { carrierName: true },
+        }),
+      ])
+      const otherCarriers = otherPolicies.map((p) => p.carrierName.toLowerCase()).filter(Boolean)
+      const steps = [
+        {
+          title: `Request Dec Page from ${carrierLabel}`,
+          notes: 'Confirms available coverage (the ceiling on recovery).',
+        },
+        {
+          title: `Open claim with ${carrierLabel} and record claim number`,
+          notes: 'Open the claim with the adjuster and capture the claim number.',
+        },
+      ].filter((step) => {
+        const covering = findCoveringTask(existingTasks, { title: step.title })
+        if (!covering) return true
+        const title = covering.title.toLowerCase()
+        const forThisCarrier = title.includes(carrierLabel.toLowerCase())
+        const forAnotherCarrier = otherCarriers.some((c) => title.includes(c))
+        return !forThisCarrier && forAnotherCarrier
       })
+      if (steps.length) {
+        await prisma.caseTask.createMany({
+          data: steps.map((step) => ({
+            assessmentId: lead.assessmentId,
+            title: step.title,
+            taskType: 'general',
+            assignedRole: 'paralegal',
+            priority: 'high',
+            notes: step.notes,
+          })),
+        })
+      }
     }
 
     void runCaseRecalculation(lead.assessmentId, 'insurance_updated')
@@ -11426,6 +11470,7 @@ router.patch('/leads/:leadId/insurance/:id', authMiddleware, async (req: any, re
       carrierName,
       policyNumber,
       policyLimit,
+      policyLimitBasis,
       adjusterName,
       adjusterEmail,
       adjusterPhone,
@@ -11434,7 +11479,8 @@ router.patch('/leads/:leadId/insurance/:id', authMiddleware, async (req: any, re
       coverageType,
       claimNumber,
       claimStatus,
-      coverageConfirmed
+      coverageConfirmed,
+      archived
     } = req.body
 
     // When the claim moves off "not_opened" for the first time, stamp the opened
@@ -11465,6 +11511,8 @@ router.patch('/leads/:leadId/insurance/:id', authMiddleware, async (req: any, re
         ...(carrierName !== undefined ? { carrierName } : {}),
         ...(policyNumber !== undefined ? { policyNumber } : {}),
         ...(policyLimit !== undefined ? { policyLimit: policyLimit ? Number(policyLimit) : null } : {}),
+        ...(policyLimitBasis !== undefined ? { policyLimitBasis: normalizeEnum(policyLimitBasis, LIMIT_BASES) } : {}),
+        ...(archived === false ? { archivedAt: null } : {}),
         ...(adjusterName !== undefined ? { adjusterName } : {}),
         ...(adjusterEmail !== undefined ? { adjusterEmail } : {}),
         ...(adjusterPhone !== undefined ? { adjusterPhone } : {}),
@@ -11493,12 +11541,36 @@ router.delete('/leads/:leadId/insurance/:id', authMiddleware, async (req: any, r
     if (auth.error) {
       return res.status(auth.error.status).json({ error: auth.error.message })
     }
-    const removed = await prisma.insuranceDetail.deleteMany({
+    const owned = await prisma.insuranceDetail.findFirst({
       where: { id, assessmentId: auth.lead.assessmentId },
+      select: { id: true, carrierName: true },
     })
-    if (removed.count === 0) return res.status(404).json({ error: 'Insurance record not found' })
+    if (!owned) return res.status(404).json({ error: 'Insurance record not found' })
+    // Letters and carrier correspondence are part of the case record; a policy
+    // that carries them is archived so that history survives.
+    const [letters, entries] = await Promise.all([
+      prisma.caseLetter.count({ where: { insuranceDetailId: id } }),
+      prisma.insuranceCorrespondence.count({ where: { insuranceDetailId: id } }),
+    ])
+    if (letters + entries > 0) {
+      await prisma.insuranceDetail.update({ where: { id }, data: { archivedAt: new Date() } })
+      await prisma.auditLog
+        .create({
+          data: {
+            userId: req.user?.id || null,
+            action: 'insurance_archived',
+            entityType: 'insurance_detail',
+            entityId: id,
+            metadata: JSON.stringify({ carrierName: owned.carrierName, letters, correspondence: entries }),
+          },
+        })
+        .catch(() => undefined)
+      void runCaseRecalculation(auth.lead.assessmentId, 'insurance_updated')
+      return res.json({ ok: true, archived: true })
+    }
+    await prisma.insuranceDetail.delete({ where: { id } })
     void runCaseRecalculation(auth.lead.assessmentId, 'insurance_updated')
-    res.json({ ok: true })
+    res.json({ ok: true, archived: false })
   } catch (error: any) {
     logger.error('Failed to delete insurance detail', { error: error.message })
     res.status(500).json({ error: 'Failed to delete insurance detail' })
@@ -11854,7 +11926,7 @@ router.get('/leads/:leadId/insurance/:id/lor-preview', authMiddleware, async (re
               recipientName: insurance.carrierName,
               carrierName: insurance.carrierName,
               adjusterName: insurance.adjusterName,
-              claimNumber: insurance.claimNumber,
+              claimNumber: insurance.claimNumber?.trim() || 'Pending — please provide',
               policyNumber: insurance.policyNumber,
             },
           })
@@ -11872,6 +11944,9 @@ router.get('/leads/:leadId/insurance/:id/lor-preview', authMiddleware, async (re
       representation: safety.representation,
       isTest: safety.isTest,
     })
+    const decPageOnFile =
+      (await prisma.insuranceDocument.count({ where: { insuranceDetailId: insurance.id, docType: 'dec_page' } })) > 0
+    const { facts, recommendation } = carrierLetterFacts(ctx, insurance, { decPageOnFile })
     res.json({
       body,
       blanks: countBlanks(body),
@@ -11880,6 +11955,9 @@ router.get('/leads/:leadId/insurance/:id/lor-preview', authMiddleware, async (re
       checks,
       representation: safety.representation,
       isTest: safety.isTest,
+      testDocuments: safety.testDocuments,
+      facts,
+      recommendation,
     })
   } catch (error: any) {
     logger.error('Failed to build carrier letter preview', { error: error.message })
@@ -11947,15 +12025,29 @@ router.get('/leads/:leadId/providers', authMiddleware, async (req: any, res) => 
   try {
     const auth = await getAuthorizedLead(req, req.params.leadId, { allowFirmMember: true })
     if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
-    const [providers, letters, safety] = await Promise.all([
+    const [providers, letters, safety, hipaaEnvelopes] = await Promise.all([
       listCaseProviders(auth.lead.id, auth.lead.assessmentId),
       listLeadLetters(auth.lead.id, auth.lead.assessmentId),
       letterSafety(auth.lead),
+      // Case-level, so the banner is right before any provider is added. A client
+      // signature on an envelope still awaiting countersignature or sealing is
+      // reported separately: records requests need the completed PDF.
+      prisma.documentEnvelope.findMany({
+        where: { leadId: auth.lead.id, documentType: 'hipaa_authorization', clientSignedAt: { not: null }, status: { notIn: ['voided', 'declined'] } },
+        orderBy: { clientSignedAt: 'desc' },
+        select: { status: true, signedAt: true, clientSignedAt: true },
+      }),
     ])
     const coverage = await Promise.all(providers.map((p) => getHipaaCoverage(auth.lead.id, p.name)))
-    const anySigned = coverage.find((c) => c.signedAt)
+    const completed = hipaaEnvelopes.find((e) => e.status === 'signed')
+    const awaiting = completed ? null : hipaaEnvelopes[0] ?? null
     res.json({
-      hipaa: { signed: Boolean(anySigned), signedAt: anySigned?.signedAt ?? null },
+      hipaa: {
+        signed: Boolean(completed),
+        signedAt: (completed?.signedAt ?? completed?.clientSignedAt)?.toISOString() ?? null,
+        clientSignedAwaitingCompletion: Boolean(awaiting),
+        clientSignedAt: awaiting?.clientSignedAt?.toISOString() ?? null,
+      },
       representation: safety.representation,
       isTest: safety.isTest,
       testDocuments: safety.testDocuments,
@@ -13379,7 +13471,7 @@ router.get('/leads/:leadId/liability', authMiddleware, async (req: any, res) => 
       getLiabilityRecord(assessmentId),
       listLiabilityParties(assessmentId),
       prisma.insuranceDetail.findMany({
-        where: { assessmentId },
+        where: { assessmentId, archivedAt: null },
         select: { id: true, carrierName: true, policyNumber: true, insuredParty: true },
         orderBy: { createdAt: 'asc' },
       }),
@@ -20229,7 +20321,7 @@ router.get('/leads/:leadId/demand-letters/:demandId/package-options', authMiddle
       demandExhibitCandidates(letter.assessmentId, letter.content || ''),
       loadLetterContext(lead.id).catch(() => null),
       prisma.insuranceDetail.findMany({
-        where: { assessmentId: letter.assessmentId },
+        where: { assessmentId: letter.assessmentId, archivedAt: null },
         select: { id: true, carrierName: true, adjusterName: true, adjusterEmail: true, claimNumber: true, insuredParty: true },
       }),
       prisma.demandPackage.findFirst({
@@ -20380,7 +20472,7 @@ router.post('/leads/:leadId/demand-letters/:demandId/packages/:packageId/email',
 
     const lc = await loadLetterContext(lead.id).catch(() => null)
     const insurance = await prisma.insuranceDetail.findFirst({
-      where: { assessmentId: letter.assessmentId, adjusterEmail: { equals: to, mode: 'insensitive' } },
+      where: { assessmentId: letter.assessmentId, archivedAt: null, adjusterEmail: { equals: to, mode: 'insensitive' } },
       select: { id: true, carrierName: true, adjusterName: true, claimNumber: true },
     })
     const client = lc?.clientName || 'our client'
@@ -21743,7 +21835,7 @@ router.get('/analytics/intelligence', authMiddleware, async (req: any, res) => {
           : Promise.resolve([]),
         firmAssessmentIds.length
           ? prisma.insuranceDetail.findMany({
-              where: { assessmentId: { in: firmAssessmentIds } },
+              where: { assessmentId: { in: firmAssessmentIds }, archivedAt: null },
               select: analyticsInsuranceSelect
             })
           : Promise.resolve([]),

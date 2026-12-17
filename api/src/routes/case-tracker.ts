@@ -910,7 +910,7 @@ router.get('/case/:caseId/insurance-card', authMiddleware, async (req: AuthReque
         select: { id: true, originalName: true, createdAt: true },
       }),
       prisma.insuranceDetail.findFirst({
-        where: { assessmentId: assessment.id, insuredParty: 'client' },
+        where: { assessmentId: assessment.id, insuredParty: 'client', archivedAt: null },
         select: { id: true },
       }),
     ])

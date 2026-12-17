@@ -138,7 +138,7 @@ export async function buildCaseCoach(assessmentId: string): Promise<CaseCoachRes
 
   const assessment = await prisma.assessment.findUnique({
     where: { id: assessmentId },
-    include: { insuranceDetails: true },
+    include: { insuranceDetails: { where: { archivedAt: null } } },
   })
   const facts = parseFacts((assessment as any)?.facts)
   const insuranceDetails = (assessment as any)?.insuranceDetails || []

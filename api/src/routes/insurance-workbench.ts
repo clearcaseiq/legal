@@ -148,7 +148,7 @@ router.patch('/leads/:leadId/insurance/adjusters', authMiddleware, async (req: a
 
     const scope = await firmCaseScope(auth)
     const policies = await prisma.insuranceDetail.findMany({
-      where: { assessmentId: { in: [...scope.keys()] } },
+      where: { assessmentId: { in: [...scope.keys()] }, archivedAt: null },
       select: { id: true, adjusterName: true, adjusterEmail: true, carrierName: true },
     })
     const ids = policies.filter((p) => adjusterKey(p) === key).map((p) => p.id)

@@ -3888,7 +3888,15 @@ export type LetterPreview = {
   checks?: LetterCheck[]
   representation?: RepresentationStatus
   isTest?: boolean
+  /** File names that made the case a test case. */
+  testDocuments?: string[]
+  /** Carrier letters: where each fact the letter uses stands. */
+  facts?: LetterFact[]
+  /** Carrier letters: how Rose adapted the letter to what is missing. */
+  recommendation?: string | null
 }
+
+export type LetterFact = { key: string; label: string; value: string | null; status: 'verified' | 'entered' | 'missing' }
 
 export type LetterDelivery = { body: string; delivery: 'email' | 'download'; recipientEmail?: string; acknowledgeWarnings?: boolean }
 
@@ -4176,7 +4184,13 @@ export async function getPlaintiffInsuranceCardStatus(caseId: string) {
 export async function getLeadProviders(leadId: string) {
   const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/providers`)
   return data as {
-    hipaa: { signed: boolean; signedAt: string | null }
+    hipaa: {
+      signed: boolean
+      signedAt: string | null
+      /** The client signed, but the envelope still awaits countersignature or sealing. */
+      clientSignedAwaitingCompletion?: boolean
+      clientSignedAt?: string | null
+    }
     representation: RepresentationStatus
     isTest: boolean
     testDocuments: string[]

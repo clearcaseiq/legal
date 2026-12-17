@@ -96,7 +96,7 @@ export async function buildCaseAssistantContext(assessmentId: string): Promise<s
     prisma.liabilityRecord.findUnique({ where: { assessmentId } }),
     prisma.medicalTreatmentEntry.findMany({ where: { assessmentId }, orderBy: { startDate: 'asc' }, take: 60 }),
     prisma.damageItem.findMany({ where: { assessmentId }, orderBy: { incurredAt: 'asc' }, take: 80 }),
-    prisma.insuranceDetail.findMany({ where: { assessmentId } }),
+    prisma.insuranceDetail.findMany({ where: { assessmentId, archivedAt: null } }),
     prisma.lienHolder.findMany({ where: { assessmentId } }),
     prisma.negotiationEvent.findMany({ where: { assessmentId }, orderBy: { eventDate: 'asc' }, take: 40 }),
     prisma.demandLetter.findMany({

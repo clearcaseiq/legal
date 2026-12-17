@@ -1434,6 +1434,7 @@ router.get('/case-contacts', authMiddleware as any, async (req: any, res: Respon
             venueState: true,
             user: { select: { firstName: true, lastName: true, email: true, phone: true } },
             insuranceDetails: {
+              where: { archivedAt: null },
               select: {
                 id: true,
                 carrierName: true,

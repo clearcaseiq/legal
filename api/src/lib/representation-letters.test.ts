@@ -32,13 +32,14 @@ const ctx: LetterContext = {
 }
 
 describe('carrierLetterBody', () => {
-  it('fills the claim details it knows and leaves blanks for the rest', () => {
+  it('fills the claim details it knows and asks the carrier for the rest', () => {
     const body = carrierLetterBody(ctx, { carrierName: 'State Farm', adjusterName: 'Pat Doe', claimNumber: 'CL-9' })
     expect(body).toContain('Attn: Pat Doe')
     expect(body).toContain('Claim number: CL-9')
-    expect(body).toContain(`Policy number: ${BLANK}`)
+    expect(body).toContain('Policy number: Not yet known — please confirm')
+    expect(body).toContain('Identify the policy that applies to this loss')
     expect(body).toContain('Pence Law represents Jamie Lee')
-    expect(countBlanks(body)).toBe(1)
+    expect(countBlanks(body)).toBe(0)
   })
 
   it("asks the client's own auto carrier about first-party motorist coverage", () => {

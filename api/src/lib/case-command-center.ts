@@ -656,7 +656,7 @@ export async function buildCaseCommandCenter(params: {
       orderBy: { scheduledAt: 'desc' },
     }),
     prisma.insuranceDetail.findMany({
-      where: { assessmentId: assessment.id },
+      where: { assessmentId: assessment.id, archivedAt: null },
       select: { policyLimit: true, insuredParty: true, coverageType: true, coverageConfirmed: true },
     }),
     prisma.negotiationEvent.findMany({

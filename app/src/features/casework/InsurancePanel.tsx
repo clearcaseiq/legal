@@ -67,14 +67,29 @@ interface InsuranceRecord {
   limitsDemandSentAt: string | null
   limitsDemandDeadline: string | null
   limitsDemandStatus: string | null
+  policyLimitBasis: LimitBasis | null
+  archivedAt: string | null
+  decPageOnFile?: boolean
+  limitVerification?: 'verified' | 'entered' | 'unknown'
+  issues?: Array<{ key: string; tone: 'warn' | 'info'; text: string }>
   createdAt: string
   updatedAt: string
+}
+
+type LimitBasis = 'per_person' | 'per_accident' | 'combined_single' | 'aggregate'
+
+const LIMIT_BASIS_LABELS: Record<LimitBasis, string> = {
+  per_person: 'per person',
+  per_accident: 'per accident',
+  combined_single: 'combined single limit',
+  aggregate: 'aggregate',
 }
 
 interface FormState {
   carrierName: string
   policyNumber: string
   policyLimit: string
+  policyLimitBasis: LimitBasis | ''
   coverageType: CoverageType | ''
   insuredParty: InsuredParty | ''
   claimNumber: string
@@ -90,6 +105,7 @@ const EMPTY_FORM: FormState = {
   carrierName: '',
   policyNumber: '',
   policyLimit: '',
+  policyLimitBasis: '',
   coverageType: '',
   insuredParty: '',
   claimNumber: '',
@@ -140,6 +156,7 @@ function fromRecord(r: InsuranceRecord): FormState {
     carrierName: r.carrierName || '',
     policyNumber: r.policyNumber || '',
     policyLimit: r.policyLimit != null ? String(r.policyLimit) : '',
+    policyLimitBasis: r.policyLimitBasis || '',
     coverageType: (r.coverageType as CoverageType) || '',
     insuredParty: (r.insuredParty as InsuredParty) || '',
     claimNumber: r.claimNumber || '',
@@ -287,6 +304,7 @@ export default function InsurancePanel({
       carrierName: form.carrierName.trim(),
       policyNumber: form.policyNumber.trim() || null,
       policyLimit: Number.isFinite(limit) && limit > 0 ? limit : null,
+      policyLimitBasis: form.policyLimitBasis || null,
       coverageType: form.coverageType || null,
       insuredParty: form.insuredParty || null,
       claimNumber: form.claimNumber.trim() || null,
@@ -331,8 +349,13 @@ export default function InsurancePanel({
     setBusyId(r.id)
     setBanner(null)
     try {
-      await deleteLeadInsurance(leadId, r.id)
-      setBanner({ tone: 'ok', text: 'Policy deleted.' })
+      const res: any = await deleteLeadInsurance(leadId, r.id)
+      setBanner({
+        tone: 'ok',
+        text: res?.archived
+          ? `${r.carrierName} archived. It has letters or correspondence, so its history is kept on the case.`
+          : 'Policy deleted.',
+      })
       await load()
       onChanged?.()
     } catch (err: any) {
@@ -476,7 +499,20 @@ export default function InsurancePanel({
             </div>
             <div>
               <label className={labelCls}>Policy limit</label>
-              <input className={inputCls} value={form.policyLimit} onChange={(e) => set('policyLimit', e.target.value)} placeholder="e.g. 100000" inputMode="numeric" />
+              <div className="flex gap-2">
+                <input className={inputCls} value={form.policyLimit} onChange={(e) => set('policyLimit', e.target.value)} placeholder="e.g. 100000" inputMode="numeric" />
+                <select
+                  className={`${inputCls} max-w-[11rem]`}
+                  value={form.policyLimitBasis}
+                  onChange={(e) => set('policyLimitBasis', e.target.value as LimitBasis | '')}
+                  aria-label="Which limit this is"
+                >
+                  <option value="">Limit type…</option>
+                  {(Object.keys(LIMIT_BASIS_LABELS) as LimitBasis[]).map((k) => (
+                    <option key={k} value={k}>{LIMIT_BASIS_LABELS[k]}</option>
+                  ))}
+                </select>
+              </div>
             </div>
             <div>
               <label className={labelCls}>Coverage type</label>
@@ -568,12 +604,22 @@ export default function InsurancePanel({
                     <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600 ring-1 ring-inset ring-slate-200">{COVERAGE_LABELS[r.coverageType]}</span>
                   ) : null}
                   <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset ${CLAIM_STATUS_BADGE[r.claimStatus]}`}>{CLAIM_STATUS_LABELS[r.claimStatus]}</span>
-                  {r.coverageConfirmed ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200">
-                      <Check className="h-3 w-3" /> Confirmed
+                  {r.coverageConfirmed && r.decPageOnFile ? (
+                    <span
+                      className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200"
+                      title="Coverage confirmed, with the declarations page filed on this policy."
+                    >
+                      <Check className="h-3 w-3" /> Coverage verified
+                    </span>
+                  ) : r.coverageConfirmed ? (
+                    <span
+                      className="rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-700 ring-1 ring-inset ring-sky-200"
+                      title="Marked confirmed, but no declarations page is filed to back it."
+                    >
+                      Confirmed · no dec page
                     </span>
                   ) : (
-                    <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 ring-1 ring-inset ring-amber-200">Unconfirmed</span>
+                    <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 ring-1 ring-inset ring-amber-200">Unverified</span>
                   )}
                 </div>
                 {r.insuredParty ? <p className="mt-0.5 text-xs text-slate-500">{PARTY_LABELS[r.insuredParty]}</p> : null}
@@ -590,11 +636,32 @@ export default function InsurancePanel({
           </div>
 
           <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <Field label="Policy limit" value={money(r.policyLimit)} accent />
+            <Field
+              label="Policy limit"
+              value={r.policyLimit ? `${money(r.policyLimit)}${r.policyLimitBasis ? ` ${LIMIT_BASIS_LABELS[r.policyLimitBasis]}` : ''}` : 'Unknown'}
+              note={r.limitVerification === 'verified' ? 'Verified · dec page' : r.limitVerification === 'entered' ? 'As entered' : undefined}
+              accent
+            />
             <Field label="Policy #" value={r.policyNumber || '—'} />
-            <Field label="Claim #" value={r.claimNumber || '—'} />
+            <Field label="Claim #" value={r.claimNumber || 'Pending'} />
             <Field label="Adjuster" value={r.adjusterName || '—'} />
           </div>
+
+          {r.issues?.length ? (
+            <ul className="mt-3 space-y-1.5">
+              {r.issues.map((issue) => (
+                <li
+                  key={issue.key}
+                  className={`flex items-start gap-1.5 rounded-lg px-3 py-1.5 text-xs ${
+                    issue.tone === 'warn' ? 'bg-amber-50 text-amber-800' : 'bg-slate-50 text-slate-600'
+                  }`}
+                >
+                  <AlertTriangle className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${issue.tone === 'warn' ? 'text-amber-600' : 'text-slate-400'}`} />
+                  {issue.text}
+                </li>
+              ))}
+            </ul>
+          ) : null}
 
           {(r.adjusterEmail || r.adjusterPhone || r.notes) ? (
             <div className="mt-3 space-y-1 border-t border-slate-100 pt-3 text-sm text-slate-500">
@@ -759,11 +826,12 @@ export default function InsurancePanel({
   )
 }
 
-function Field({ label, value, accent = false }: { label: string; value: string; accent?: boolean }) {
+function Field({ label, value, note, accent = false }: { label: string; value: string; note?: string; accent?: boolean }) {
   return (
     <div className={`min-w-0 overflow-hidden rounded-xl border px-3 py-2.5 ${accent ? 'border-brand-100 bg-brand-50/50' : 'border-slate-200 bg-slate-50/60'}`}>
       <p className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-500">{label}</p>
-      <p className={`mt-0.5 truncate text-sm font-bold ${accent ? 'text-brand-700' : 'text-slate-900'}`}>{value}</p>
+      <p className={`mt-0.5 truncate text-sm font-bold ${accent ? 'text-brand-700' : 'text-slate-900'}`} title={value}>{value}</p>
+      {note ? <p className="mt-0.5 truncate text-[11px] text-slate-500">{note}</p> : null}
     </div>
   )
 }

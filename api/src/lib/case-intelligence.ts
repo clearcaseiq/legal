@@ -702,7 +702,7 @@ export async function buildCaseIntelligence(assessmentId: string): Promise<CaseI
   const assessment = await prisma.assessment.findUnique({
     where: { id: assessmentId },
     include: {
-      insuranceDetails: true,
+      insuranceDetails: { where: { archivedAt: null } },
       evidenceFiles: { select: { category: true, aiClassification: true } },
     },
   })

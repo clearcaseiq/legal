@@ -451,6 +451,8 @@ model InsuranceDetail {
   carrierName   String
   policyNumber  String?
   policyLimit   Float?
+  // 'per_person' | 'per_accident' | 'combined_single' | 'aggregate'
+  policyLimitBasis String?
   adjusterName  String?
   adjusterEmail String?
   adjusterPhone String?
@@ -493,6 +495,10 @@ model InsuranceDetail {
 
   correspondence InsuranceCorrespondence[]
   documents      InsuranceDocument[]
+
+  // Set instead of deleting once a policy has letters or correspondence, so
+  // the communication history and audit trail survive.
+  archivedAt DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

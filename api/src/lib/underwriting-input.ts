@@ -73,6 +73,7 @@ export async function loadVersionedUnderwritingInput(
         select: { category: true, originalName: true, aiClassification: true, aiSummary: true },
       },
       insuranceDetails: {
+        where: { archivedAt: null },
         select: { insuredParty: true, coverageType: true, policyLimit: true, coverageConfirmed: true },
       },
     },

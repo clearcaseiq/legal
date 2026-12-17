@@ -71,7 +71,7 @@ export async function recordCaseOutcome(input: RecordOutcomeInput) {
     include: {
       predictions: { orderBy: { createdAt: 'desc' }, take: 1 },
       evidenceFiles: true,
-      insuranceDetails: true,
+      insuranceDetails: { where: { archivedAt: null } },
     },
   })
   if (!assessment) throw new Error(`Assessment not found: ${input.assessmentId}`)
@@ -170,7 +170,7 @@ export async function exportOutcomeSamples(options: { verifiedOnly?: boolean } =
       grossAmount: { gt: 0 },
       ...(options.verifiedOnly ? { verificationStatus: 'verified' } : {}),
     },
-    include: { assessment: { include: { evidenceFiles: true, insuranceDetails: true } } },
+    include: { assessment: { include: { evidenceFiles: true, insuranceDetails: { where: { archivedAt: null } } } } },
   })
 
   const samples: OutcomeSample[] = []

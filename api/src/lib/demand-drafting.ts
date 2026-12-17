@@ -240,7 +240,7 @@ export async function loadDemandCaseRecord(assessment: any): Promise<DemandCaseR
     (prisma as any).damageItem
       .findMany({ where: { assessmentId }, orderBy: [{ incurredAt: 'asc' }, { createdAt: 'asc' }] })
       .catch(() => [] as any[]),
-    prisma.insuranceDetail.findMany({ where: { assessmentId }, orderBy: { createdAt: 'asc' } }).catch(() => [] as any[]),
+    prisma.insuranceDetail.findMany({ where: { assessmentId, archivedAt: null }, orderBy: { createdAt: 'asc' } }).catch(() => [] as any[]),
     prisma.leadSubmission
       .findUnique({
         where: { assessmentId },

@@ -1060,7 +1060,7 @@ export function matchPolicy<T extends { carrierName: string; policyNumber?: stri
 
 /** Record a policy on the Insurance tab, or fill in the blanks of the matching one. */
 async function acceptInsurancePolicy(assessmentId: string, d: FindingData, fileId: string): Promise<string> {
-  const policies = await prisma.insuranceDetail.findMany({ where: { assessmentId }, orderBy: { createdAt: 'asc' } })
+  const policies = await prisma.insuranceDetail.findMany({ where: { assessmentId, archivedAt: null }, orderBy: { createdAt: 'asc' } })
   const match = matchPolicy(policies as any[], d)
   const fields = {
     policyNumber: d.policyNumber,

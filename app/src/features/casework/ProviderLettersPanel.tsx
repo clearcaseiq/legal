@@ -6,7 +6,7 @@
  * provider" contact.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, BellRing, Check, FileText, FlaskConical, Pencil, Plus, Scale, Send, Stethoscope, X } from 'lucide-react'
+import { AlertTriangle, BellRing, Check, Clock, FileText, FlaskConical, Pencil, Plus, Scale, Send, Stethoscope, X } from 'lucide-react'
 import {
   getLeadProviders,
   saveLeadProviderContact,
@@ -131,6 +131,7 @@ export default function ProviderLettersPanel({
 }) {
   const [providers, setProviders] = useState<CaseProviderRow[]>([])
   const [hipaaSigned, setHipaaSigned] = useState(false)
+  const [hipaaAwaiting, setHipaaAwaiting] = useState<{ at: string | null } | null>(null)
   const [representation, setRepresentation] = useState<RepresentationStatus | null>(null)
   const [isTest, setIsTest] = useState(false)
   const [canSignLop, setCanSignLop] = useState(false)
@@ -154,6 +155,7 @@ export default function ProviderLettersPanel({
       const data = await getLeadProviders(leadId)
       setProviders(data.providers || [])
       setHipaaSigned(Boolean(data.hipaa?.signed))
+      setHipaaAwaiting(data.hipaa?.clientSignedAwaitingCompletion ? { at: data.hipaa.clientSignedAt ?? null } : null)
       setRepresentation(data.representation)
       setIsTest(Boolean(data.isTest))
       setCanSignLop(Boolean(data.canSignLop))
@@ -255,7 +257,27 @@ export default function ProviderLettersPanel({
         </div>
       ) : null}
 
-      {!loading && !hipaaSigned ? (
+      {!loading && !hipaaSigned && hipaaAwaiting ? (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-sky-50 px-3 py-2 text-sm text-sky-800">
+          <span className="flex items-start gap-1.5">
+            <Clock className="mt-0.5 h-4 w-4 shrink-0" />
+            The client signed the HIPAA authorization
+            {hipaaAwaiting.at ? ` on ${new Date(hipaaAwaiting.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : ''}. It
+            still needs your countersignature or is finishing up; records requests can include it once it completes.
+          </span>
+          {onOpenSection ? (
+            <button
+              type="button"
+              onClick={() => onOpenSection('documents?view=signatures&doc=hipaa_authorization')}
+              className="rounded-lg bg-white px-2.5 py-1 text-xs font-semibold text-sky-800 ring-1 ring-sky-200 hover:bg-sky-100"
+            >
+              Open in Signatures
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {!loading && !hipaaSigned && !hipaaAwaiting ? (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
           <span className="flex items-start gap-1.5">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />

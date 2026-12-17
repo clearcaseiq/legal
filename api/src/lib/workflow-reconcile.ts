@@ -55,6 +55,7 @@ async function loadReconcileCtx(assessmentId: string): Promise<ReconcileCtx | nu
         leadSubmission: { select: { id: true } },
         evidenceFiles: { select: { category: true, aiClassification: true } },
         insuranceDetails: {
+          where: { archivedAt: null },
           select: { claimNumber: true, claimStatus: true },
         },
       },

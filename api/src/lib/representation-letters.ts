@@ -15,6 +15,7 @@ import path from 'path'
 import crypto from 'crypto'
 import PDFDocument from 'pdfkit'
 import { prisma } from './prisma'
+import { fullName } from './esign/firm-template-doc'
 import { logger } from './logger'
 import { persistUpload, ensureLocalCopy } from './object-storage'
 import { sendTransactionalEmail, type EmailAttachment } from './claims'
@@ -90,7 +91,7 @@ export async function loadLetterContext(leadId: string): Promise<LetterContext |
   return {
     leadId: lead.id,
     assessmentId: lead.assessmentId,
-    clientName: [user?.firstName, user?.lastName].filter(Boolean).join(' ').trim(),
+    clientName: fullName(user?.firstName, user?.lastName),
     dateOfLoss: longDate(facts?.incident?.date),
     attorneyName: lead.assignedAttorney?.name || '',
     attorneyEmail: lead.assignedAttorney?.email || null,
@@ -114,25 +115,48 @@ export interface CarrierLetterInput {
   insuredParty?: string | null
 }
 
+const CLAIM_PENDING = 'Pending — please provide'
+const POLICY_UNKNOWN = 'Not yet known — please confirm'
+
+/**
+ * The carrier letter, adapted to what the case knows. A claim or policy number
+ * the carrier has not given us yet is asked for rather than left as a blank the
+ * attorney has to fill or delete; firm-side facts (name, date of loss) stay as
+ * blanks because only the firm can supply them.
+ */
 export function carrierLetterBody(ctx: LetterContext, ins: CarrierLetterInput): string {
   const ownPolicy = ins.insuredParty === 'client'
   const profile = caseLetterProfile(ctx.claimType, ctx.caseSubtype)
+  const claimNumber = ins.claimNumber?.trim()
+  const policyNumber = ins.policyNumber?.trim()
+  const adjuster = ins.adjusterName?.trim()
+  const asks: string[] = []
+  if (!claimNumber || !adjuster) {
+    const want = [!claimNumber && 'the claim number assigned to this loss', !adjuster && "the assigned adjuster's name and direct contact information"]
+      .filter(Boolean)
+      .join(' and ')
+    asks.push(`- Acknowledge this notice and provide ${want}.`)
+  } else {
+    asks.push('- Acknowledge this notice in writing.')
+  }
+  if (!policyNumber) asks.push('- Identify the policy that applies to this loss, including its policy number.')
   const lines = [
     ctx.today,
     '',
     ins.carrierName,
-    `Attn: ${ins.adjusterName?.trim() || 'Claims Department'}`,
+    `Attn: ${adjuster || 'Claims Department'}`,
     '',
-    `RE: Our client: ${or(ctx.clientName)}`,
-    `Claim number: ${or(ins.claimNumber)}`,
-    `Policy number: ${or(ins.policyNumber)}`,
+    `RE: Notice of Representation — ${or(ctx.clientName)}`,
+    `Claim number: ${claimNumber || CLAIM_PENDING}`,
+    `Policy number: ${policyNumber || POLICY_UNKNOWN}`,
     `Date of loss: ${or(ctx.dateOfLoss)}`,
     '',
-    `Dear ${ins.adjusterName?.trim() || 'Claims Representative'}:`,
+    `Dear ${adjuster || 'Claims Representative'}:`,
     '',
     `Please be advised that ${or(ctx.firmName)} represents ${or(ctx.clientName)} for ${profile.harm} and damages arising from the incident on ${or(ctx.dateOfLoss)}. Please direct all communication about this claim to our office, and do not contact our client directly.`,
     '',
     'Please:',
+    ...asks,
     ownPolicy
       ? profile.ownPolicyCoverage
       : '- Confirm in writing the coverage available for this loss, including all applicable policy limits.',

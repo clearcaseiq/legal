@@ -4,7 +4,7 @@
  * from case data; anything still unknown shows as a "__________" blank.
  */
 import { useEffect, useState, type ReactNode } from 'react'
-import { AlertTriangle, Download, FlaskConical, Mail, X } from 'lucide-react'
+import { AlertTriangle, Download, FlaskConical, Mail, Sparkles, X } from 'lucide-react'
 import {
   downloadDraftLetterPdf,
   downloadLeadLetterPdf,
@@ -12,6 +12,7 @@ import {
   type CaseLetter,
   type LetterCheck,
   type LetterDelivery,
+  type LetterFact,
   type LetterPreview,
   type LetterTemplateOption,
   type LetterUse,
@@ -82,6 +83,9 @@ export default function LetterComposerModal({
   const [templatesReady, setTemplatesReady] = useState(!templateUse)
   const [checks, setChecks] = useState<LetterCheck[]>([])
   const [isTest, setIsTest] = useState(false)
+  const [testDocuments, setTestDocuments] = useState<string[]>([])
+  const [facts, setFacts] = useState<LetterFact[]>([])
+  const [recommendation, setRecommendation] = useState<string | null>(null)
   const [ack, setAck] = useState(false)
 
   useEffect(() => {
@@ -112,6 +116,9 @@ export default function LetterComposerModal({
         setLoadedBody(p.body)
         setChecks(p.checks || [])
         setIsTest(Boolean(p.isTest))
+        setTestDocuments(p.testDocuments || [])
+        setFacts(p.facts || [])
+        setRecommendation(p.recommendation ?? null)
         if (!email && p.recipientEmail) setEmail(p.recipientEmail)
       })
       .catch((err) => !cancelled && setError(err?.response?.data?.error || 'Could not build the letter.'))
@@ -214,6 +221,7 @@ export default function LetterComposerModal({
             </label>
           ) : null}
           {controls}
+          {!loading && facts.length ? <LetterFacts facts={facts} recommendation={recommendation} /> : null}
           {loading ? (
             <div className="rounded-xl border border-slate-200 px-4 py-10 text-center text-sm text-slate-400">Preparing the letter…</div>
           ) : (
@@ -244,7 +252,11 @@ export default function LetterComposerModal({
           {isTest ? (
             <p className="flex items-start gap-1.5 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800">
               <FlaskConical className="mt-0.5 h-4 w-4 shrink-0" />
-              This case contains synthetic or test documents, so nothing can be sent to a third party. Download a watermarked test copy instead.
+              <span>
+                This case contains synthetic or test documents
+                {testDocuments.length ? ` (${testDocuments.slice(0, 3).join(', ')}${testDocuments.length > 3 ? ` and ${testDocuments.length - 3} more` : ''})` : ''},
+                so nothing can be sent to a third party. Download a watermarked test copy instead, or remove those files if this is a real case.
+              </span>
             </p>
           ) : null}
           {checks.length ? (
@@ -306,6 +318,44 @@ export default function LetterComposerModal({
           )}
         </div>
       </div>
+    </div>
+  )
+}
+
+const FACT_CHIP: Record<LetterFact['status'], { label: string; cls: string }> = {
+  verified: { label: 'Verified', cls: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+  entered: { label: 'Entered', cls: 'bg-slate-100 text-slate-600 ring-slate-200' },
+  missing: { label: 'Missing', cls: 'bg-amber-50 text-amber-700 ring-amber-200' },
+}
+
+/** What the letter is built from, and where each fact stands. */
+function LetterFacts({ facts, recommendation }: { facts: LetterFact[]; recommendation: string | null }) {
+  return (
+    <div className="space-y-2">
+      <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 rounded-xl border border-slate-200 bg-slate-50/60 px-4 py-3 sm:grid-cols-2">
+        {facts.map((f) => (
+          <div key={f.key} className="flex min-w-0 items-center justify-between gap-2 text-sm">
+            <dt className="shrink-0 text-slate-500">{f.label}</dt>
+            <dd className="flex min-w-0 items-center gap-1.5">
+              <span className={`truncate ${f.value ? 'font-medium text-slate-800' : 'italic text-slate-400'}`}>
+                {f.value || (f.key === 'claim' ? 'Not yet assigned' : 'Not on file')}
+              </span>
+              <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${FACT_CHIP[f.status].cls}`}>
+                {FACT_CHIP[f.status].label}
+              </span>
+            </dd>
+          </div>
+        ))}
+      </dl>
+      {recommendation ? (
+        <p className="flex items-start gap-2 rounded-lg bg-brand-50 px-3 py-2 text-sm text-brand-900 ring-1 ring-inset ring-brand-100">
+          <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-brand-600" />
+          <span>
+            <span className="font-semibold">Rose: </span>
+            {recommendation}
+          </span>
+        </p>
+      ) : null}
     </div>
   )
 }
