@@ -847,7 +847,8 @@ export async function completeRecipientSigning(params: {
 }) {
   const session = await getSessionByRawToken(params.rawToken)
   const signedDateText = formatSigningDate(new Date(), params.timeZone)
-  if (!recipientHasCurrentConsent(session.envelope.consents, session.recipientId)) {
+  const consent = getConsentPayload(await resolveSignEnvelopeDocumentType(session.envelope))
+  if (!recipientHasCurrentConsent(session.envelope.consents, session.recipientId, consent)) {
     throw new SignEnvelopeError(
       'Electronic consent is required before signing (consent copy was updated — please accept again)',
       400,
