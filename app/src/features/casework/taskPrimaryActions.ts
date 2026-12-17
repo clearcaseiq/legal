@@ -651,6 +651,15 @@ export function resolveTaskPrimaryAction(task: TaskLike): TaskPrimaryAction | nu
  * the work is done (a send form, the request list); a done one lands where its
  * result can be reviewed.
  */
+/** Case section URL, keeping a `from` marker so Back returns to the list that opened the task. */
+export function taskSectionPath(leadId: string, section: string, from?: string): string {
+  const [path, query = ''] = section.split('?')
+  const params = new URLSearchParams(query)
+  if (from) params.set('from', from)
+  const qs = params.toString()
+  return `/attorney-dashboard/cases/${leadId}/${path}${qs ? `?${qs}` : ''}`
+}
+
 export function sectionForTaskAction(kind: TaskPrimaryActionKind, opts: { done?: boolean } = {}): string | null {
   const done = Boolean(opts.done)
   switch (kind) {

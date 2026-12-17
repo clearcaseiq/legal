@@ -348,15 +348,19 @@ export function ClientLink({
   name,
   leadId,
   section = 'overview',
+  from,
 }: {
   name: ReactNode
   leadId?: string | null
   section?: string
+  /** Preserved on the case so Back returns to the list that opened it. */
+  from?: string
 }) {
   if (!leadId) return <span className="font-medium text-slate-800">{name}</span>
+  const fromQuery = from ? `?from=${encodeURIComponent(from)}` : ''
   return (
     <Link
-      to={`/attorney-dashboard/lead/${leadId}/${section}`}
+      to={`/attorney-dashboard/lead/${leadId}/${section}${fromQuery}`}
       title={typeof name === 'string' ? `Open ${name}'s case` : 'Open case'}
       className="font-semibold text-brand-700 underline decoration-brand-300 decoration-dashed underline-offset-2 transition hover:text-brand-800 hover:decoration-brand-500 hover:decoration-solid"
     >

@@ -93,12 +93,16 @@ export default function SignSessionScreen() {
     (event: WebViewMessageEvent) => {
       try {
         const data = JSON.parse(event.nativeEvent.data) as { type?: string; title?: string }
+        if (data?.type === 'sign_back') {
+          leave()
+          return
+        }
         if (data?.type === 'sign_terminal') onFinished(data.title)
       } catch {
         /* ignore non-JSON */
       }
     },
-    [onFinished]
+    [leave, onFinished]
   )
 
   const onNavChange = useCallback((nav: WebViewNavigation) => {

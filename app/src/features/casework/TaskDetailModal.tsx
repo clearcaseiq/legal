@@ -63,6 +63,7 @@ import {
   resolveTaskHelpTooltip,
   resolveTaskPrimaryAction,
   sectionForTaskAction,
+  taskSectionPath,
   type TaskPrimaryActionKind,
 } from './taskPrimaryActions'
 import ModalPortal from '../../components/ModalPortal'
@@ -76,6 +77,8 @@ interface TaskDetailModalProps {
   onChanged?: () => void
   /** Staff whose firm role lacks Work on active cases can read the task but not change or comment on it. */
   readOnly?: boolean
+  /** When the task was opened from the firm task list, Back on the case returns there. */
+  returnFrom?: 'tasks'
 }
 
 const PRIORITY_OPTIONS = [
@@ -159,7 +162,7 @@ function describeHistory(entry: TaskHistoryEntry): string {
   }
 }
 
-export default function TaskDetailModal({ leadId, taskId, caseLabel, onClose, onChanged, readOnly = false }: TaskDetailModalProps) {
+export default function TaskDetailModal({ leadId, taskId, caseLabel, onClose, onChanged, readOnly = false, returnFrom }: TaskDetailModalProps) {
   const navigate = useNavigate()
   const [task, setTask] = useState<TaskDetail | null>(null)
   const [loading, setLoading] = useState(true)
@@ -527,7 +530,7 @@ export default function TaskDetailModal({ leadId, taskId, caseLabel, onClose, on
   const runPrimaryAction = async (kind: TaskPrimaryActionKind) => {
     if (!task) return
     const openSection = () => {
-      navigate(`/attorney-dashboard/cases/${leadId}/${sectionForTaskAction(kind, { done }) || 'tasks'}`)
+      navigate(taskSectionPath(leadId, sectionForTaskAction(kind, { done }) || 'tasks', returnFrom))
       onClose()
     }
     if (kind === 'open_task_detail') {

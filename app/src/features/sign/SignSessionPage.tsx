@@ -3,8 +3,10 @@
  * Route: /sign/session/:token — token is the only credential.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Ban, Check, Loader2, PenLine } from 'lucide-react'
+import { getStoredRole } from '../../lib/auth'
+import { BackButton } from '../shared/ui'
 import {
   acceptSignSessionConsent,
   completeSignSession,
@@ -21,8 +23,28 @@ type PageImage = { url: string; aspect: number }
 
 const PAGE_BASE_WIDTH = 720
 
+function signingReturnPath(recipientRole: string | null | undefined): string {
+  const stored = getStoredRole()
+  if (stored === 'attorney' || stored === 'staff') return '/attorney-dashboard/cases/tasks'
+  if (stored === 'admin') return '/admin'
+  if (stored === 'specialist') return '/assistance'
+  if (stored === 'plaintiff') return '/dashboard?tab=tasks'
+  const role = (recipientRole || '').toLowerCase()
+  if (role === 'attorney' || role === 'additional_attorney' || role === 'staff') {
+    return '/attorney-dashboard/cases/tasks'
+  }
+  return '/dashboard?tab=tasks'
+}
+
+function safeReturnPath(raw: string | null): string | null {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('://')) return null
+  return raw
+}
+
 export default function SignSessionPage() {
   const { token = '' } = useParams<{ token: string }>()
+  const location = useLocation()
+  const navigate = useNavigate()
   const [session, setSession] = useState<SignSessionPayload | null>(null)
   const [pages, setPages] = useState<PageImage[]>([])
   const [loading, setLoading] = useState(true)
@@ -293,6 +315,29 @@ export default function SignSessionPage() {
     }
   }, [done, allSigned, token, session?.status, session?.terminal])
 
+  const leaveSigning = () => {
+    const native = (window as unknown as { ReactNativeWebView?: { postMessage: (msg: string) => void } }).ReactNativeWebView
+    if (native) {
+      native.postMessage(JSON.stringify({ type: 'sign_back' }))
+      return
+    }
+    const requested = safeReturnPath(new URLSearchParams(location.search).get('return'))
+    if (requested) {
+      navigate(requested)
+      return
+    }
+    const stored = getStoredRole()
+    if (stored) {
+      navigate(signingReturnPath(session?.recipient.role))
+      return
+    }
+    if (location.key !== 'default') {
+      navigate(-1)
+      return
+    }
+    navigate(signingReturnPath(session?.recipient.role))
+  }
+
   const decline = async () => {
     if (!token) return
     setBusy(true)
@@ -323,6 +368,9 @@ export default function SignSessionPage() {
       <div className="mx-auto max-w-lg px-4 py-16 text-center">
         <h1 className="text-xl font-semibold text-slate-900">Unable to open signing link</h1>
         <p className="mt-2 text-sm text-slate-600">{error}</p>
+        <div className="mt-6 flex justify-center">
+          <BackButton onClick={leaveSigning} label="Back to tasks" />
+        </div>
       </div>
     )
   }
@@ -375,6 +423,9 @@ export default function SignSessionPage() {
         </div>
         <h1 className="text-xl font-semibold text-slate-900">{title}</h1>
         <p className="mt-2 text-sm text-slate-600">{body}</p>
+        <div className="mt-6 flex justify-center">
+          <BackButton onClick={leaveSigning} label="Back to tasks" />
+        </div>
         {showDownloads ? (
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
             <button

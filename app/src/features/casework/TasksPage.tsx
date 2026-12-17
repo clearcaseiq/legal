@@ -18,7 +18,7 @@ import {
 } from '../../lib/api'
 import { checkEvidenceCollect, checkPoliceReportCollect, confirmRetainerSigned } from '../../lib/api-esign'
 import { useRealtimeEvent } from '../../lib/realtime'
-import { resolveTaskHelpTooltip, resolveTaskPrimaryAction, sectionForTaskAction } from './taskPrimaryActions'
+import { resolveTaskHelpTooltip, resolveTaskPrimaryAction, sectionForTaskAction, taskSectionPath } from './taskPrimaryActions'
 import {
   Badge,
   ClientLink,
@@ -455,7 +455,7 @@ export default function TasksPage() {
     const leadId = row.leadId
     const done = row.status === 'done' || Boolean(row.completedAt)
     const openSection = () =>
-      navigate(`/attorney-dashboard/cases/${leadId}/${sectionForTaskAction(primary.kind, { done }) || 'tasks'}`)
+      navigate(taskSectionPath(leadId, sectionForTaskAction(primary.kind, { done }) || 'tasks', 'tasks'))
 
     if (primary.kind === 'open_task_detail') {
       setDetail({ leadId, taskId: row.id, caseLabel: claimLabel(row.claimType) })
@@ -651,7 +651,7 @@ export default function TasksPage() {
           </span>
         ),
     },
-    { key: 'case', header: 'Case', cell: (r) => <ClientLink name={claimLabel(r.claimType)} leadId={r.leadId} section="tasks" /> },
+    { key: 'case', header: 'Case', cell: (r) => <ClientLink name={claimLabel(r.claimType)} leadId={r.leadId} section="tasks" from="tasks" /> },
     { key: 'type', header: 'Type', cell: (r) => <span className="text-slate-500">{typeLabel(r.taskType)}</span> },
     {
       key: 'due',
@@ -678,7 +678,7 @@ export default function TasksPage() {
           return r.leadId ? (
             <button
               type="button"
-              onClick={() => navigate(`/attorney-dashboard/cases/${r.leadId}/workflow`)}
+              onClick={() => navigate(taskSectionPath(r.leadId!, 'workflow', 'tasks'))}
               className="inline-flex h-7 items-center justify-center rounded-md bg-violet-600 px-2.5 text-[11px] font-semibold text-white transition hover:bg-violet-700"
               title="Open Workflow for this case"
             >
@@ -767,7 +767,7 @@ export default function TasksPage() {
     {
       key: 'case',
       header: 'Case',
-      cell: (r) => <ClientLink name={claimLabel(r.claimType)} leadId={r.leadId} section="workflow" />,
+      cell: (r) => <ClientLink name={claimLabel(r.claimType)} leadId={r.leadId} section="workflow" from="tasks" />,
     },
     {
       key: 'due',
@@ -786,6 +786,7 @@ export default function TasksPage() {
           onClose={() => setDetail(null)}
           onChanged={() => void loadTasks()}
           readOnly={getStoredRole() === 'staff' && !can('manage')}
+          returnFrom="tasks"
         />
       ) : null}
       <ConfirmDialog

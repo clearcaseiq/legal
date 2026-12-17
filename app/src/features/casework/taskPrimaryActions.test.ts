@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { resolveTaskHelpTooltip, resolveTaskPrimaryAction, sectionForTaskAction } from './taskPrimaryActions'
+import { resolveTaskHelpTooltip, resolveTaskPrimaryAction, sectionForTaskAction, taskSectionPath } from './taskPrimaryActions'
+
+describe('taskSectionPath', () => {
+  it('marks the case as opened from the task list without dropping the section query', () => {
+    expect(taskSectionPath('lead-1', 'documents?view=signatures&doc=retainer', 'tasks')).toBe(
+      '/attorney-dashboard/cases/lead-1/documents?view=signatures&doc=retainer&from=tasks',
+    )
+  })
+})
 
 describe('resolveTaskPrimaryAction', () => {
   it('opens the Client Info tab for the verify-contact task', () => {
