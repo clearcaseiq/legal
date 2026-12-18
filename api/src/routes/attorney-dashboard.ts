@@ -64,6 +64,7 @@ import {
 import {
   acceptDocumentFinding,
   categoriesForKinds,
+  decPageReview,
   documentReadingMode,
   FINDING_KINDS,
   FindingReviewError,
@@ -71,11 +72,12 @@ import {
   listDocumentFindings,
   MEDICAL_FINDING_KINDS,
   rejectDocumentFinding,
+  verifyDecPage,
   type FindingKind,
 } from '../lib/document-findings'
 import { withConflicts } from '../lib/record-conflicts'
 import { firmIdForAssessment, listDemandStyles } from '../lib/demand-style'
-import { parseIdentityCheck } from '../lib/claimant-identity-check'
+import { confirmIdentity, parseIdentityCheck } from '../lib/claimant-identity-check'
 import { runCaseRecalculation } from '../lib/case-recalculation'
 import {
   carrierCoverEmail,
@@ -11924,6 +11926,44 @@ router.get('/leads/:leadId/letter-templates', authMiddleware, async (req: any, r
   }
 })
 
+router.get('/leads/:leadId/insurance/:id/dec-page-review', authMiddleware, async (req: any, res) => {
+  try {
+    const auth = await getAuthorizedLead(req, req.params.leadId, { allowFirmMember: true })
+    if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
+    res.json(await decPageReview(auth.lead.assessmentId, req.params.id))
+  } catch (error: any) {
+    logger.error('Failed to load dec page review', { error: error.message })
+    res.status(500).json({ error: 'Failed to load the declarations page' })
+  }
+})
+
+const decPageVerifySchema = z.object({
+  policyNumber: z.string().max(191).nullable().optional(),
+  insuredName: z.string().max(191).nullable().optional(),
+  policyLimit: z.number().nonnegative().nullable().optional(),
+  policyLimitBasis: z.enum(LIMIT_BASES).nullable().optional(),
+  coverageStartDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  coverageEndDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+})
+
+router.post('/leads/:leadId/insurance/:id/verify-dec-page', authMiddleware, async (req: any, res) => {
+  try {
+    const auth = await getAuthorizedLead(req, req.params.leadId, { staffCan: 'manage' })
+    if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
+    const parsed = decPageVerifySchema.safeParse(req.body || {})
+    if (!parsed.success) return res.status(400).json({ error: 'Check the policy number, limit and dates.' })
+    const actorName = `${req.user?.firstName || ''} ${req.user?.lastName || ''}`.trim() || req.user?.email || null
+    await verifyDecPage(auth.lead.assessmentId, req.params.id, parsed.data, { actorId: req.user?.id ?? null, actorName })
+    void runCaseRecalculation(auth.lead.assessmentId, 'insurance_updated')
+    const record = await prisma.insuranceDetail.findUnique({ where: { id: req.params.id }, select: insuranceDetailSelect })
+    res.json(record)
+  } catch (error: any) {
+    if (error instanceof FindingReviewError) return res.status(error.status).json({ error: error.message })
+    logger.error('Failed to verify dec page', { error: error.message })
+    res.status(500).json({ error: 'Failed to verify the declarations page' })
+  }
+})
+
 router.get('/leads/:leadId/insurance/:id/lor-preview', authMiddleware, async (req: any, res) => {
   try {
     const auth = await getAuthorizedLead(req, req.params.leadId, { allowFirmMember: true })
@@ -13763,6 +13803,35 @@ async function rescanCaseDocuments(assessmentId: string, categories: string[], f
   }
   logger.info('Document rescan finished', { assessmentId, files: files.length, proposed })
 }
+
+/**
+ * The attorney confirms a document flagged as naming someone else is this
+ * client's. Nothing was read off it while the flag stood, so it is read now.
+ */
+router.post('/leads/:leadId/documents/:fileId/identity/confirm', authMiddleware, async (req: any, res) => {
+  try {
+    const auth = await getAuthorizedLead(req, req.params.leadId, { allowFirmMember: true, firmMemberWrite: true })
+    if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
+    const file = await prisma.evidenceFile.findFirst({
+      where: { id: req.params.fileId, assessmentId: auth.lead.assessmentId },
+      select: { id: true, category: true, identityCheck: true },
+    })
+    if (!file) return res.status(404).json({ error: 'Document not found' })
+    const check = parseIdentityCheck(file.identityCheck)
+    if (!check || check.verdict !== 'mismatch') return res.status(409).json({ error: 'This document is not flagged.' })
+    const actorName = `${req.user?.firstName || ''} ${req.user?.lastName || ''}`.trim() || req.user?.email || 'Attorney'
+    const confirmed = confirmIdentity(check, actorName)
+    await prisma.evidenceFile.update({ where: { id: file.id }, data: { identityCheck: JSON.stringify(confirmed) } })
+    logger.info('Document identity confirmed', { leadId: auth.lead.id, fileId: file.id, by: req.user?.email })
+    void rescanCaseDocuments(auth.lead.assessmentId, [file.category], file.id).then(() =>
+      runCaseRecalculation(auth.lead.assessmentId, 'document_upload'),
+    )
+    res.json({ identityCheck: confirmed })
+  } catch (error: any) {
+    logger.error('Failed to confirm document identity', { error: error.message })
+    res.status(500).json({ error: 'Failed to confirm the document' })
+  }
+})
 
 router.get('/leads/:leadId/document-findings', authMiddleware, async (req: any, res) => {
   try {

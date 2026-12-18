@@ -3967,6 +3967,38 @@ export type LopPreview = {
   recipientEmail: string | null
 }
 
+export type DecPageReview = {
+  file: { id: string; name: string; mimetype: string | null; fileUrl: string | null } | null
+  read: { carrierName: string | null; policyNumber: string | null; insuredName: string | null; policyLimit: number | null; perAccidentLimit: number | null }
+}
+
+export async function getDecPageReview(leadId: string, insuranceId: string) {
+  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/insurance/${insuranceId}/dec-page-review`)
+  return data as DecPageReview
+}
+
+export async function verifyDecPage(
+  leadId: string,
+  insuranceId: string,
+  payload: {
+    policyNumber?: string | null
+    insuredName?: string | null
+    policyLimit?: number | null
+    policyLimitBasis?: string | null
+    coverageStartDate?: string | null
+    coverageEndDate?: string | null
+  },
+) {
+  const { data } = await api.post(`/v1/attorney-dashboard/leads/${leadId}/insurance/${insuranceId}/verify-dec-page`, payload)
+  return data
+}
+
+/** Confirm a document flagged as naming someone else belongs to this client; it is then read again. */
+export async function confirmDocumentIdentity(leadId: string, fileId: string) {
+  const { data } = await api.post(`/v1/attorney-dashboard/leads/${leadId}/documents/${fileId}/identity/confirm`)
+  return data as { identityCheck: { verdict: string; documentName: string; claimantName: string; confirmedBy?: string; confirmedAt?: string } }
+}
+
 export async function getLeadLetters(leadId: string) {
   const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/letters`)
   return data as { letters: CaseLetter[] }

@@ -1058,10 +1058,33 @@ export function matchPolicy<T extends { carrierName: string; policyNumber?: stri
   )
 }
 
+/**
+ * The policy a document was delivered for: filed against it on the Insurance
+ * tab, or uploaded through that policy's carrier link. A dec page the adjuster
+ * sends back for a policy belongs to that policy, whatever carrier name it
+ * prints (an underwriting company often differs from the brand on the claim).
+ */
+export async function policyForFile(assessmentId: string, fileId: string): Promise<string | null> {
+  const [linked, file] = await Promise.all([
+    prisma.insuranceDocument.findFirst({
+      where: { assessmentId, evidenceFileId: fileId, insuranceDetail: { archivedAt: null } },
+      orderBy: { createdAt: 'desc' },
+      select: { insuranceDetailId: true },
+    }),
+    prisma.evidenceFile.findFirst({ where: { id: fileId, assessmentId }, select: { provenanceSource: true } }),
+  ])
+  if (linked) return linked.insuranceDetailId
+  const portal = /^carrier_portal:(.+)$/.exec(file?.provenanceSource || '')
+  if (!portal) return null
+  const policy = await prisma.insuranceDetail.findFirst({ where: { id: portal[1], assessmentId, archivedAt: null }, select: { id: true } })
+  return policy?.id ?? null
+}
+
 /** Record a policy on the Insurance tab, or fill in the blanks of the matching one. */
 async function acceptInsurancePolicy(assessmentId: string, d: FindingData, fileId: string): Promise<string> {
   const policies = await prisma.insuranceDetail.findMany({ where: { assessmentId, archivedAt: null }, orderBy: { createdAt: 'asc' } })
-  const match = matchPolicy(policies as any[], d)
+  const ownerId = await policyForFile(assessmentId, fileId)
+  const match = (ownerId && policies.find((p) => p.id === ownerId)) || matchPolicy(policies as any[], d)
   const fields = {
     policyNumber: d.policyNumber,
     claimNumber: d.claimNumber,
@@ -1071,6 +1094,7 @@ async function acceptInsurancePolicy(assessmentId: string, d: FindingData, fileI
     adjusterPhone: d.adjusterPhone,
     insuredParty: d.insuredParty,
     coverageType: d.coverageType,
+    insuredName: d.insuredName,
   }
   if (match) {
     const data: Record<string, unknown> = {}
@@ -1094,6 +1118,102 @@ async function acceptInsurancePolicy(assessmentId: string, d: FindingData, fileI
     select: { id: true },
   })
   return created.id
+}
+
+export type DecPageReview = {
+  file: { id: string; name: string; mimetype: string | null; fileUrl: string | null } | null
+  /** What the dec page shows, as read off it; null fields were not found on the page. */
+  read: {
+    carrierName: string | null
+    policyNumber: string | null
+    insuredName: string | null
+    policyLimit: number | null
+    perAccidentLimit: number | null
+  }
+}
+
+/** The latest dec page filed on a policy and what was read off it. */
+export async function decPageReview(assessmentId: string, policyId: string): Promise<DecPageReview> {
+  const doc = await prisma.insuranceDocument.findFirst({
+    where: { assessmentId, insuranceDetailId: policyId, docType: 'dec_page', evidenceFileId: { not: null } },
+    orderBy: { createdAt: 'desc' },
+    select: { evidenceFileId: true },
+  })
+  const empty = { carrierName: null, policyNumber: null, insuredName: null, policyLimit: null, perAccidentLimit: null }
+  if (!doc?.evidenceFileId) return { file: null, read: empty }
+  const [file, finding] = await Promise.all([
+    prisma.evidenceFile.findFirst({ where: { id: doc.evidenceFileId, assessmentId }, select: { id: true, originalName: true, mimetype: true, fileUrl: true } }),
+    (prisma as any).documentFinding.findFirst({
+      where: { assessmentId, evidenceFileId: doc.evidenceFileId, kind: 'insurance_policy', status: { not: 'rejected' } },
+      orderBy: { confidence: 'desc' },
+      select: { data: true },
+    }),
+  ])
+  const d = finding ? parseData(finding.data) : ({} as FindingData)
+  return {
+    file: file ? { id: file.id, name: file.originalName || 'Declarations page', mimetype: file.mimetype, fileUrl: file.fileUrl } : null,
+    read: {
+      carrierName: d.carrierName ?? null,
+      policyNumber: d.policyNumber ?? null,
+      insuredName: d.insuredName ?? null,
+      policyLimit: d.policyLimit ?? null,
+      perAccidentLimit: d.perAccidentLimit ?? null,
+    },
+  }
+}
+
+export type DecPageVerification = {
+  policyNumber?: string | null
+  insuredName?: string | null
+  policyLimit?: number | null
+  policyLimitBasis?: string | null
+  coverageStartDate?: string | null
+  coverageEndDate?: string | null
+}
+
+/**
+ * The attorney checked the dec page against the policy: record what it shows,
+ * mark coverage confirmed, and close the policy suggestion read off that page so
+ * it is not offered again as a separate policy.
+ */
+export async function verifyDecPage(assessmentId: string, policyId: string, input: DecPageVerification, actor: Actor) {
+  const policy = await prisma.insuranceDetail.findFirst({ where: { id: policyId, assessmentId }, select: { id: true, coverageConfirmedAt: true } })
+  if (!policy) throw new FindingReviewError('Insurance record not found', 404)
+  const doc = await prisma.insuranceDocument.findFirst({
+    where: { assessmentId, insuranceDetailId: policyId, docType: 'dec_page' },
+    orderBy: { createdAt: 'desc' },
+    select: { evidenceFileId: true },
+  })
+  if (!doc) throw new FindingReviewError('No declarations page is on file for this policy yet', 409)
+  const day = (v: string | null | undefined) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(`${v}T00:00:00Z`) : null)
+  const text = (v: string | null | undefined) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 191) : null)
+  const now = new Date()
+  const data: Record<string, unknown> = {
+    coverageConfirmed: true,
+    coverageConfirmedAt: policy.coverageConfirmedAt ?? now,
+    policyReviewedAt: now,
+    policyReviewedByName: actor.actorName,
+  }
+  if (input.policyNumber !== undefined) data.policyNumber = text(input.policyNumber)
+  if (input.insuredName !== undefined) data.insuredName = text(input.insuredName)
+  if (input.policyLimit !== undefined) data.policyLimit = input.policyLimit && input.policyLimit > 0 ? input.policyLimit : null
+  if (input.policyLimitBasis !== undefined) data.policyLimitBasis = text(input.policyLimitBasis)
+  if (input.coverageStartDate !== undefined) data.coverageStartDate = day(input.coverageStartDate)
+  if (input.coverageEndDate !== undefined) data.coverageEndDate = day(input.coverageEndDate)
+  await prisma.insuranceDetail.update({ where: { id: policyId }, data })
+  if (doc.evidenceFileId) {
+    await (prisma as any).documentFinding.updateMany({
+      where: { assessmentId, evidenceFileId: doc.evidenceFileId, kind: 'insurance_policy', status: 'proposed' },
+      data: {
+        status: 'accepted',
+        acceptedEntityType: 'insurance_detail',
+        acceptedEntityId: policyId,
+        reviewedById: actor.actorId,
+        reviewedByName: actor.actorName,
+        reviewedAt: now,
+      },
+    })
+  }
 }
 
 /**

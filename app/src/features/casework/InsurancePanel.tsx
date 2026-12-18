@@ -18,6 +18,7 @@ import {
   AlertTriangle,
   Send,
   ChevronDown,
+  ShieldCheck,
   Users,
 } from 'lucide-react'
 import PolicyWorkbench from './PolicyWorkbench'
@@ -42,6 +43,7 @@ import {
 } from '../../lib/api'
 import { useCaseChanged } from '../../lib/realtime'
 import LetterComposerModal, { saveLetterPdf } from './LetterComposerModal'
+import VerifyDecPageModal from './VerifyDecPageModal'
 import RequestInsuranceModal from './RequestInsuranceModal'
 
 type InsuredParty = 'defendant' | 'client'
@@ -197,6 +199,7 @@ export default function InsurancePanel({
   const [records, setRecords] = useState<InsuranceRecord[]>([])
   const [letters, setLetters] = useState<CaseLetter[]>([])
   const [composing, setComposing] = useState<InsuranceRecord | null>(null)
+  const [verifying, setVerifying] = useState<InsuranceRecord | null>(null)
   const autoOpened = useRef(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -740,12 +743,30 @@ export default function InsurancePanel({
               className="text-xs text-slate-400"
               title="The declarations (dec) page is the insurer summary of coverage limits, named insureds, and endorsements for this policy."
             >
-              {r.decPageRequestId
-                ? `Declarations page requested from ${r.insuredParty === 'client' ? 'your client' : 'the adjuster'}`
-                : r.insuredParty !== 'client' && !r.adjusterEmail
-                  ? "Add the adjuster's email to request the declarations page"
-                  : 'Declarations page not requested'}
+              {r.decPageOnFile
+                ? r.coverageConfirmed
+                  ? 'Coverage verified against the declarations page'
+                  : 'Declarations page received — verify it to confirm coverage'
+                : r.decPageRequestId
+                  ? `Declarations page requested from ${r.insuredParty === 'client' ? 'your client' : 'the adjuster'}`
+                  : r.insuredParty !== 'client' && !r.adjusterEmail
+                    ? "Add the adjuster's email to request the declarations page"
+                    : 'Declarations page not requested'}
             </span>
+            {r.decPageOnFile ? (
+              <button
+                type="button"
+                onClick={() => setVerifying(r)}
+                disabled={editingId !== null}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition disabled:opacity-40 ${
+                  r.coverageConfirmed
+                    ? 'border border-slate-200 text-slate-700 hover:bg-slate-50'
+                    : 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-700'
+                }`}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" /> {r.coverageConfirmed ? 'Review dec page' : 'Verify dec page'}
+              </button>
+            ) : (
             <button
               type="button"
               onClick={() => requestDec(r)}
@@ -769,6 +790,7 @@ export default function InsurancePanel({
                   ? 'Request from client'
                   : 'Request from adjuster'}
             </button>
+            )}
           </div>
 
           {(() => {
@@ -831,6 +853,20 @@ export default function InsurancePanel({
           ) : null}
         </div>
       ))}
+
+      {verifying ? (
+        <VerifyDecPageModal
+          leadId={leadId}
+          policy={verifying}
+          onClose={() => setVerifying(null)}
+          onVerified={() => {
+            setVerifying(null)
+            setBanner({ tone: 'ok', text: `Coverage confirmed for ${verifying.carrierName}.` })
+            void load()
+            onChanged?.()
+          }}
+        />
+      ) : null}
 
       {composing ? (
         <LetterComposerModal

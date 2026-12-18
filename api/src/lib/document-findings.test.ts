@@ -9,9 +9,10 @@ const { prismaMock, completionMock, createMedicalEntryMock, writeThroughMock, pa
   },
   liabilityMock: { getLiabilityRecord: vi.fn(), upsertLiabilityRecord: vi.fn() },
   prismaMock: {
-    evidenceFile: { findUnique: vi.fn() },
+    evidenceFile: { findUnique: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
     liabilityEvidenceItem: { findMany: vi.fn(), findFirst: vi.fn() },
-    insuranceDetail: { findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
+    insuranceDetail: { findMany: vi.fn(), findFirst: vi.fn().mockResolvedValue(null), create: vi.fn(), update: vi.fn() },
+    insuranceDocument: { findFirst: vi.fn().mockResolvedValue(null) },
     documentFinding: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
@@ -550,6 +551,29 @@ describe('acceptDocumentFinding — police reports and policies', () => {
     const data = prismaMock.insuranceDetail.update.mock.calls[0][0].data
     expect(data).toMatchObject({ claimNumber: '05-7731-K22', policyLimit: 25000, sourceEvidenceFileId: 'f3' })
     expect(data.policyNumber).toBeUndefined()
+    expect(prismaMock.insuranceDetail.create).not.toHaveBeenCalled()
+  })
+
+  it('files a dec page the adjuster sent back onto the policy it was requested for', async () => {
+    prismaMock.documentFinding.findFirst.mockResolvedValue({
+      id: 'df4',
+      kind: 'insurance_policy',
+      status: 'proposed',
+      evidenceFileId: 'f4',
+      pageNumber: 1,
+      sourceQuote: 'q',
+      data: JSON.stringify({ carrierName: 'Allstate Fire and Casualty Insurance Company', policyNumber: '9 04 112233', policyLimit: 50000 }),
+    })
+    prismaMock.insuranceDetail.findMany.mockResolvedValue([
+      { id: 'p1', carrierName: 'Allstate', policyNumber: null, claimNumber: '0712-CL', policyLimit: null, sourceEvidenceFileId: null },
+    ])
+    prismaMock.insuranceDocument.findFirst.mockResolvedValueOnce(null)
+    prismaMock.evidenceFile.findFirst.mockResolvedValueOnce({ provenanceSource: 'carrier_portal:p1' })
+    prismaMock.insuranceDetail.findFirst.mockResolvedValueOnce({ id: 'p1' })
+
+    const result = await acceptDocumentFinding('a1', 'df4', {}, actor)
+    expect(result).toMatchObject({ entityType: 'insurance_detail', entityId: 'p1' })
+    expect(prismaMock.insuranceDetail.update.mock.calls[0][0].data).toMatchObject({ policyNumber: '9 04 112233', policyLimit: 50000 })
     expect(prismaMock.insuranceDetail.create).not.toHaveBeenCalled()
   })
 

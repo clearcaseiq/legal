@@ -79,6 +79,7 @@ import {
   downloadEvidenceByUrl,
   bulkDownloadEvidenceZip,
   getEvidenceObjectUrl,
+  confirmDocumentIdentity,
   getAttorneyDashboard,
   getAttorneyDocumentRequests,
   getFirmColleagues,
@@ -3484,9 +3485,12 @@ function EvidencePanel({
   }
 
   // Doc keys already covered by an open (non-completed) client request — block re-request.
+  // Requests to the carrier or other side (the LOR's dec page / statement / estimate ask)
+  // are not owed by the client and must not show as client items here.
   const pendingRequestedKeys = useMemo(() => {
     const keys = new Set<string>()
     for (const r of openRequests) {
+      if (r.targetType && r.targetType !== 'plaintiff') continue
       for (const d of r.requestedDocs || []) {
         const id = REQUESTABLE_DOCS.find((x) => x.id === d || x.label === d)?.id || d
         if (id) keys.add(id)
@@ -4293,6 +4297,15 @@ function EvidencePanel({
           onAddToDamages={() => void handleAddToDamages(previewDoc)}
           addingToDamages={addingDamageId === previewDoc.id}
           alreadyOnDamages={addedDamageIds.has(previewDoc.id)}
+          onConfirmIdentity={
+            canUpload
+              ? async () => {
+                  const { identityCheck } = await confirmDocumentIdentity(leadId, previewDoc.id)
+                  setDocs((prev) => prev.map((d) => (d.id === previewDoc.id ? { ...d, identityCheck } : d)))
+                  setPreviewDoc((d: any) => (d && d.id === previewDoc.id ? { ...d, identityCheck } : d))
+                }
+              : undefined
+          }
         />
       ) : null}
 
@@ -4353,6 +4366,7 @@ function EvidencePreviewDrawer({
   onAddToDamages,
   addingToDamages,
   alreadyOnDamages,
+  onConfirmIdentity,
 }: {
   doc: any
   apiOrigin: string
@@ -4361,7 +4375,22 @@ function EvidencePreviewDrawer({
   onAddToDamages?: () => void
   addingToDamages?: boolean
   alreadyOnDamages?: boolean
+  onConfirmIdentity?: () => Promise<void>
 }) {
+  const [confirming, setConfirming] = useState(false)
+  const [confirmError, setConfirmError] = useState<string | null>(null)
+  const confirmIdentity = async () => {
+    if (!onConfirmIdentity) return
+    setConfirming(true)
+    setConfirmError(null)
+    try {
+      await onConfirmIdentity()
+    } catch (err: any) {
+      setConfirmError(err?.response?.data?.error || 'Could not confirm the document.')
+    } finally {
+      setConfirming(false)
+    }
+  }
   const href = doc.fileUrl ? `${apiOrigin}${doc.fileUrl}` : null
   const mime = String(doc.mimetype || doc.mimeType || '')
   const isImage = mime.startsWith('image/')
@@ -4440,9 +4469,25 @@ function EvidencePreviewDrawer({
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>
                   Names <span className="font-semibold">{doc.identityCheck.documentName}</span>, not{' '}
-                  <span className="font-semibold">{doc.identityCheck.claimantName}</span>. Confirm it belongs on this
-                  case — anything read off it already counts toward the case value.
+                  <span className="font-semibold">{doc.identityCheck.claimantName}</span>. Its charges and treatment are
+                  held back from this case until you confirm it belongs here.
+                  {onConfirmIdentity ? (
+                    <button
+                      type="button"
+                      onClick={() => void confirmIdentity()}
+                      disabled={confirming}
+                      className="mt-2 block rounded-md bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 ring-1 ring-inset ring-rose-200 hover:bg-rose-100 disabled:opacity-50"
+                    >
+                      {confirming ? 'Confirming…' : `It belongs to ${doc.identityCheck.claimantName} — read it`}
+                    </button>
+                  ) : null}
+                  {confirmError ? <span className="mt-1 block text-rose-700">{confirmError}</span> : null}
                 </span>
+              </p>
+            ) : doc.identityCheck?.confirmedAt ? (
+              <p className="mt-2 rounded-lg bg-emerald-50 px-2.5 py-2 text-xs text-emerald-800">
+                Names {doc.identityCheck.documentName || 'someone else'}; confirmed as {doc.identityCheck.claimantName}'s by{' '}
+                {doc.identityCheck.confirmedBy || 'an attorney'}. Its charges are being read and will appear under Medical → Bills &amp; damages.
               </p>
             ) : doc.identityCheck?.verdict === 'unverified' ? (
               <p className="mt-2 rounded-lg bg-slate-50 px-2.5 py-2 text-xs text-slate-600">
