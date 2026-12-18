@@ -174,6 +174,61 @@ python pipelines/ingest_ca_ccr_nemotron.py --jsonl-only --replace
 python pipelines/ingest_ca_ccr_nemotron.py --jsonl-only --pi-only --replace --output ./artifacts/corpus/ca_ccr_pi.jsonl
 ```
 
+## Run — federal and state code collection (local staging)
+
+From `apps/ml-service`, with PyArrow installed:
+
+```bash
+# Pilot: federal statutes, D.C. and NY statutes, and two regulation titles
+python pipelines/collect_us_codes.py --states dc,ny --cfr 1,49
+
+# Collect all sources available to this pipeline
+python pipelines/collect_us_codes.py
+```
+
+The collector saves the U.S. House U.S. Code release-point XML, GovInfo eCFR
+XML by title, and pinned state-code snapshots under `artifacts/statute-coverage`.
+The state collector prefers the refreshed feed and labels older fallback
+snapshots as legacy. GovInfo eCFR is a current editorial compilation; the
+download dates and publisher `Last-Modified` headers are recorded per title.
+These snapshots do not cover historical editions, state constitutions, session
+laws, or state regulations. California regulations use the separate CCR
+pipeline above.
+
+The section-level JSONL keeps full text, citations, source links, checksums,
+and heuristic `pi_relevant` / `pi_tags` fields. `coverage.json` records actual
+artifacts, missing jurisdictions and titles, and any collection errors.
+Rerun the same command to resume; use `--output-dir` with a new directory to
+collect a fresh rolling eCFR snapshot. The staged JSONL is not retrieval-chunk
+JSONL and is never loaded automatically into an index or database.
+
+### Validate the PI authority pilot
+
+From `apps/ml-service`, build the four-jurisdiction statute sample and run the
+scenario checks. The answer key is used only for evaluation; section groups
+are selected by the pilot script independently.
+To test from another checkout without rebuilding vectors, use the
+[precomputed QA fixture](../apps/ml-service/evals/fixtures/README.md).
+
+```bash
+python scripts/validate_pi_authority_pilot.py
+python scripts/validate_pi_authority_pilot.py --verify-local-db
+```
+
+The local DB check requires a loopback PostgreSQL URL with pgvector available.
+Once the pilot passes, run the following from a machine that can connect to
+QA Postgres, using the gitignored QA env file or its equivalent:
+
+```bash
+python scripts/validate_pi_authority_pilot.py --qa-env ../../.env.qa.local
+```
+
+Only the separate `legal_pi_authority_pilot_v1` table is written. The QA
+transaction commits after its cosine search passes the jurisdiction, PI,
+legal-topic, and citation checks. The topic is supplied explicitly by each
+pilot query, not inferred from free text. This does not change application
+search or production.
+
 ## Run — NY / TX / FL (+ US Code) expansion
 
 ```bash

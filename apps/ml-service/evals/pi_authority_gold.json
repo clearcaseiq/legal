@@ -1,0 +1,68 @@
+[
+  {
+    "id": "ca-auto-following-distance",
+    "jurisdiction": "CA",
+    "topic": "auto",
+    "query": "What driving rule governs how closely a vehicle may follow the car ahead in a rear-end collision?",
+    "expected": ["Cal. Vehicle Code § 21703"],
+    "unrelated": ["Cal. Code of Civil Procedure § 340.5", "Cal. Code of Civil Procedure § 364"]
+  },
+  {
+    "id": "ca-medical-presuit-notice",
+    "jurisdiction": "CA",
+    "topic": "limitations",
+    "query": "How much advance notice of intent to sue must a patient give the health care provider before bringing a professional negligence action?",
+    "expected": ["Cal. Code of Civil Procedure § 364"]
+  },
+  {
+    "id": "ny-auto-owner-liability",
+    "jurisdiction": "NY",
+    "topic": "auto",
+    "query": "Is the owner of a motor vehicle liable for an injury caused by the negligence of someone driving it with the owner's permission?",
+    "expected": ["N.Y. VAT Law § 388"],
+    "unrelated": ["N.Y. CVP Law § 214-A"]
+  },
+  {
+    "id": "ny-medical-filing-period",
+    "jurisdiction": "NY",
+    "topic": "limitations",
+    "query": "What is the time to file a medical malpractice action in New York, including the exception for a foreign object left inside a patient?",
+    "expected": ["N.Y. CVP Law § 214-A"]
+  },
+  {
+    "id": "ny-wrongful-death-filing",
+    "jurisdiction": "NY",
+    "topic": "wrongful_death",
+    "query": "When must the estate's personal representative file a New York wrongful death action after the decedent dies?",
+    "expected": ["N.Y. EPT Law § 5-4.1"]
+  },
+  {
+    "id": "fl-premises-slip",
+    "jurisdiction": "FL",
+    "topic": "premises",
+    "query": "A grocery shopper slips on spilled liquid. Must the injured shopper prove the business knew or should have known about the spill?",
+    "expected": ["Fla. Stat. § 768.0755"],
+    "unrelated": ["Fla. Stat. § 766.102"]
+  },
+  {
+    "id": "fl-medical-expert",
+    "jurisdiction": "FL",
+    "topic": "medical_malpractice",
+    "query": "What are the requirements for an expert witness to testify about the prevailing professional standard of care in a medical negligence lawsuit?",
+    "expected": ["Fla. Stat. § 766.102"]
+  },
+  {
+    "id": "fl-wrongful-death-beneficiaries",
+    "jurisdiction": "FL",
+    "topic": "wrongful_death",
+    "query": "What damages can survivors and the estate recover in a Florida wrongful death action?",
+    "expected": ["Fla. Stat. § 768.21"]
+  },
+  {
+    "id": "dc-wrongful-death-filing",
+    "jurisdiction": "DC",
+    "topic": "wrongful_death",
+    "query": "In the District of Columbia, who must bring the wrongful death lawsuit in their own name and how long after the person's death can they file?",
+    "expected": ["D.C. Code § 16-2702"]
+  }
+]

@@ -15,6 +15,9 @@ from .pi_seed import seed_section_keys
 PI_PRIMARY_CODES = frozenset({"CIV", "CCP", "GOV", "INS", "EVID", "VEH", "LAB", "HSC"})
 # CCR title prefixes used by the Admin Code adapter (e.g. CCR8, CCR10, CCR22).
 PI_CCR_TITLE_PREFIXES = frozenset({"CCR8", "CCR10", "CCR11", "CCR13", "CCR16", "CCR17", "CCR22", "CCR25"})
+# The FTCA limitations section matters even when its text uses "tort claim"
+# rather than PI terminology. Scope it to Title 28, not every section 2401.
+PI_FEDERAL_SECTIONS = frozenset({("USC28", "2401")})
 
 PI_KEYWORD_PATTERNS: tuple[tuple[str, str], ...] = (
     ("personal_injury", r"\bpersonal injury\b|\binjury to (?:a |an |the )?(?:person|individual)\b"),
@@ -58,7 +61,7 @@ def tag_pi(
 
     code = (law_code or "").upper().strip()
     sec = (section_num or "").strip().rstrip(".")
-    if code and sec and (code, sec) in seed_section_keys():
+    if code and sec and ((code, sec) in PI_FEDERAL_SECTIONS or (code, sec) in seed_section_keys()):
         tags.append("pi_seed")
         score += 1.0
         reasons.append("curated_pi_seed")
