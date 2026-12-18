@@ -28,7 +28,16 @@ import {
 export type TourStatus = 'started' | 'completed' | 'dismissed'
 export type TourProgress = Partial<Record<TourId, { status: TourStatus; lastStep: number }>>
 
-type ActiveRun = { tourId: TourId; steps: TourStep[]; index: number; leadId: string | null }
+type ActiveRun = {
+  tourId: TourId
+  steps: TourStep[]
+  index: number
+  leadId: string | null
+  /** Which way the user last moved, so a step with no element is skipped in that direction. */
+  direction?: 1 | -1
+  /** Steps already skipped for lack of an element; Back steps over them. */
+  skipped?: number[]
+}
 
 type TourContextValue = {
   progress: TourProgress
@@ -46,6 +55,7 @@ const TourContext = createContext<TourContextValue | null>(null)
 const RUN_KEY = 'cciq.tour.run'
 const OFFER_SNOOZED_KEY = 'cciq.tour.offerSnoozed'
 const TARGET_WAIT_MS = 4000
+const PAGE_LOAD_WAIT_MS = 15_000
 const ACCEPTED_STATUSES = ['contacted', 'consulted', 'retained']
 
 function readRun(scope: TourScope): ActiveRun | null {
@@ -140,6 +150,8 @@ export function TourProvider({
   const [noCaseOpen, setNoCaseOpen] = useState(false)
   const driverRef = useRef<Driver | null>(null)
   const navigatedForRef = useRef<string | null>(null)
+  const pageLoadForRef = useRef<string | null>(null)
+  const [retarget, setRetarget] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -245,12 +257,22 @@ export function TourProvider({
   )
 
   const goTo = useCallback(
-    (index: number) => {
+    (index: number, skippedCurrent = false) => {
       if (!run) return
       if (index >= run.steps.length) return finish('completed')
-      if (index < 0) return
+      const direction: 1 | -1 = index < run.index ? -1 : 1
+      const skipped = skippedCurrent ? [...(run.skipped ?? []), run.index] : run.skipped ?? []
+      if (direction === -1) {
+        while (index >= 0 && skipped.includes(index)) index -= 1
+        if (index < 0) {
+          // Nothing earlier can be shown. If the current step is showing, stay on
+          // it; if it was the one skipped, move forward rather than leave no popover.
+          if (skippedCurrent) goTo(run.index + 1, false)
+          return
+        }
+      }
       saveProgress(run.tourId, 'started', index)
-      updateRun({ ...run, index })
+      updateRun({ ...run, index, direction, skipped })
     },
     [run, finish, saveProgress, updateRun],
   )
@@ -269,6 +291,7 @@ export function TourProvider({
       // Once per step: if the page redirects (permissions), fall through to the
       // target wait, which skips the step instead of bouncing forever.
       navigatedForRef.current = stepKey
+      pageLoadForRef.current = samePage(location.pathname, '', route.split('?')[0]) ? null : stepKey
       driverRef.current?.destroy()
       driverRef.current = null
       navigate(withKeptQuery(route, location.search, TOURS[run.tourId].keepQuery))
@@ -276,11 +299,17 @@ export function TourProvider({
     }
 
     const signal = { cancelled: false }
-    void waitForTarget(step.target, signal, step.waitMs).then((element) => {
+    // A step that just opened another page waits for that page's data to load,
+    // not the short wait meant for elements that may simply be absent.
+    const waitMs =
+      pageLoadForRef.current === stepKey ? Math.max(step.waitMs ?? TARGET_WAIT_MS, PAGE_LOAD_WAIT_MS) : step.waitMs
+    let detachWatch: MutationObserver | null = null
+    void waitForTarget(step.target, signal, waitMs).then((element) => {
       if (signal.cancelled) return
       if (!element) {
-        // Not on this page for this user (empty state, permission): skip it.
-        goTo(run.index + 1)
+        // Not on this page for this user (empty state, permission): skip it in the
+        // direction the user was moving, so Back doesn't bounce forward again.
+        goTo(run.direction === -1 ? run.index - 1 : run.index + 1, true)
         return
       }
       driverRef.current?.destroy()
@@ -293,6 +322,8 @@ export function TourProvider({
         stagePadding: 6,
         stageRadius: 12,
         popoverClass: 'cciq-tour-popover',
+        // A stray click on the dimmed page shouldn't end the tour; × and Escape do.
+        overlayClickBehavior: 'none',
         // Not onDestroyStarted: with it set, our own destroy() between steps
         // only fires the hook and leaves the highlight on screen.
         onDestroyed: (_el, _step, opts) => {
@@ -317,12 +348,20 @@ export function TourProvider({
           onCloseClick: () => finish('dismissed'),
         },
       })
+      // Data refreshes can re-render the highlighted element; follow the new one.
+      detachWatch = new MutationObserver(() => {
+        if (element.isConnected || signal.cancelled) return
+        detachWatch?.disconnect()
+        setRetarget((n) => n + 1)
+      })
+      detachWatch.observe(document.body, { childList: true, subtree: true })
     })
     return () => {
       signal.cancelled = true
+      detachWatch?.disconnect()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [run, location.pathname, location.search])
+  }, [run, location.pathname, location.search, retarget])
 
   useEffect(
     () => () => {
