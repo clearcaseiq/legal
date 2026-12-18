@@ -54,6 +54,7 @@ const OPENING_CHECKLIST: OpeningTaskDef[] = [
   { title: 'Obtain signed HIPAA authorization', role: 'paralegal', dueInDays: 2, priority: 'high' },
   { title: 'Verify client contact information', role: 'paralegal', dueInDays: 1, priority: 'medium' },
   { title: 'Confirm scope of representation', role: 'attorney', dueInDays: 2, priority: 'medium' },
+  { title: 'Request insurance details from client and defendant', role: 'paralegal', dueInDays: 2, priority: 'high' },
   { title: 'Open insurance claim(s)', role: 'paralegal', dueInDays: 3, priority: 'high' },
   { title: 'Identify and log claims adjuster', role: 'paralegal', dueInDays: 3, priority: 'medium' },
   { title: 'Send Letter of Representation (LOR)', role: 'paralegal', dueInDays: 3, priority: 'high' },
@@ -94,7 +95,19 @@ async function openingTaskSatisfaction(
       return { satisfied: true, reason: 'Police/incident report already on file.' }
     }
   }
+  if (/request insurance details/i.test(title)) {
+    if (await assessmentHasBothSidesInsured(assessmentId)) {
+      return { satisfied: true, reason: "Client's and defendant's policies already on file." }
+    }
+  }
   return { satisfied: false }
+}
+
+async function assessmentHasBothSidesInsured(assessmentId: string): Promise<boolean> {
+  const rows = await prisma.insuranceDetail
+    .findMany({ where: { assessmentId, archivedAt: null }, select: { insuredParty: true } })
+    .catch(() => [] as Array<{ insuredParty: string | null }>)
+  return rows.some((r) => r.insuredParty === 'client') && rows.some((r) => r.insuredParty === 'defendant')
 }
 
 async function assessmentHasSignedRetainerOnFile(assessmentId: string): Promise<boolean> {

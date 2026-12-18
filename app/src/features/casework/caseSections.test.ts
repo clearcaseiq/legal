@@ -48,6 +48,7 @@ describe('task buttons open the right tab', () => {
     ['open_evidence', 'Documents > Documents > All files', 'Documents > Documents > All files'],
     ['send_lor', 'Claim > Insurance', 'Claim > Insurance'],
     ['open_insurance', 'Claim > Insurance', 'Claim > Insurance'],
+    ['request_insurance', 'Claim > Insurance', 'Claim > Insurance'],
     ['open_liability', 'Claim > Liability', 'Claim > Liability'],
     ['open_damages', 'Claim > Damages', 'Claim > Damages'],
     ['send_lor_providers', 'Claim > Medical', 'Claim > Medical'],

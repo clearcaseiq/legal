@@ -8,6 +8,7 @@
 export const CASE_SECTIONS = [
   'Overview',
   'Client Info',
+  'Parties',
   'Notes',
   'Timeline',
   'Tasks',
@@ -36,7 +37,7 @@ export type CaseTabGroup = {
 }
 
 export const CASE_TAB_GROUPS: CaseTabGroup[] = [
-  { id: 'overview', label: 'Overview', sections: ['Overview', 'Client Info', 'Notes', 'Timeline'] },
+  { id: 'overview', label: 'Overview', sections: ['Overview', 'Client Info', 'Parties', 'Notes', 'Timeline'] },
   { id: 'tasks', label: 'Tasks', sections: ['Tasks', 'Workflow', 'AI Copilot', 'Rose'] },
   { id: 'documents', label: 'Documents', sections: ['Documents'] },
   { id: 'claim', label: 'Claim', sections: ['Medical', 'Liability', 'Insurance', 'Damages'] },
@@ -66,6 +67,9 @@ export const SECTION_TO_TAB: Record<string, CaseSection> = {
   client: 'Client Info',
   contact: 'Client Info',
   contacts: 'Client Info',
+  parties: 'Parties',
+  defendants: 'Parties',
+  witnesses: 'Parties',
   notes: 'Notes',
   'case-notes': 'Notes',
   communications: 'Notes',
@@ -123,6 +127,7 @@ export const SECTION_TO_TAB: Record<string, CaseSection> = {
 export const TAB_TO_SECTION: Record<CaseSection, string> = {
   Overview: 'overview',
   'Client Info': 'client-info',
+  Parties: 'parties',
   Notes: 'notes',
   Timeline: 'timeline',
   Tasks: 'tasks',

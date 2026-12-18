@@ -44,6 +44,8 @@ import { useLanguage } from '../contexts/LanguageContext'
 import { useToast } from '../contexts/ToastContext'
 import { useHeuristics } from '../contexts/HeuristicsContext'
 
+const DASHBOARD_CHANGE_KINDS = new Set(['LeadSubmission', 'Assessment', 'EvidenceFile', 'SignatureEnvelope', 'RetainerAgreement', 'Appointment'])
+
 const loadAttorneyDashboardAnalyticsTab = () => import('../components/AttorneyDashboardAnalyticsTab')
 const loadAttorneyDashboardDeferredInlineWorkstream = () => import('../components/AttorneyDashboardDeferredInlineWorkstream')
 const loadAttorneyDashboardLeadDetail = () => import('../components/AttorneyDashboardLeadDetail')
@@ -1886,6 +1888,17 @@ export default function AttorneyDashboardShell({ chromeless = false, initialView
 
   // A case was just offered to this attorney or their firm.
   useRealtimeEvent('lead:new', () => void silentDashboardRefresh())
+
+  // Case activity across the firm (uploads, signatures, bookings) moves list
+  // counts and badges. Held to one dashboard reload per 15s so a busy firm
+  // does not reload it on every write.
+  const caseActivityRefresh = useMemo(
+    () => createEchoSafeRefetch(() => loadDashboardData(0, { silent: true }), 15_000),
+    [loadDashboardData],
+  )
+  useRealtimeEvent('case:changed', ({ kinds }) => {
+    if (kinds.some((k) => DASHBOARD_CHANGE_KINDS.has(k))) void caseActivityRefresh()
+  })
 
   // This attorney (on another device or tab) or a firm colleague accepted or
   // declined a case: move it out of New Matches and into the right pipeline.

@@ -372,42 +372,42 @@ model Assessment {
   routingWaves RoutingWave[]
 
   // Attorney workflow
-  insuranceDetails    InsuranceDetail[]
-  lienHolders         LienHolder[]
-  settlementScenario  SettlementScenario?
-  caseExpenses        CaseExpense[]
-  damageItems         DamageItem[]
-  liabilityRecord     LiabilityRecord?
-  liabilityDefendants LiabilityDefendant[]
-  liabilityEvidence   LiabilityEvidenceItem[]
-  documentFindings    DocumentFinding[]
-  medicalEntries      MedicalTreatmentEntry[]
-  medicalRecord       MedicalCaseRecord?
-  caseTasks           CaseTask[]
-  negotiationEvents   NegotiationEvent[]
-  decisionMemories    DecisionMemory[]
-  negotiationInsight  NegotiationInsight?
-  caseNotes           CaseNote[]
-  commentThreads      CaseCommentThread[]
-  billingInvoices     BillingInvoice[]
-  billingPayments     BillingPayment[]
-  healthSnapshots     CaseHealthSnapshot[]
-  caseReminders       CaseReminder[]
-  recurringInvoices   RecurringInvoice[]
-  caseIntakeRequests  CaseIntakeRequest[]
-  caseShares          CaseShare[]
-  referralAgreements  ReferralAgreement[]
-  coCounselWorkflows  CoCounselWorkflow[]
-  firmCaseAssignments FirmCaseAssignment[]
-  caseWorkflow        CaseWorkflow?
-  timeEntries         TimeEntry[]
-  questionAnswers     CaseQuestionAnswer[]
-  aiRuns              AiRun[]
-  trustLedgerEntries       TrustLedgerEntry[]
-  settlementStatements     SettlementStatement[]
-  trustReconciliationRuns  TrustReconciliationRun[]
-  predictionDiscrepancies   PredictionDiscrepancy[]
-  deliveryJobs              DeliveryJob[]
+  insuranceDetails        InsuranceDetail[]
+  lienHolders             LienHolder[]
+  settlementScenario      SettlementScenario?
+  caseExpenses            CaseExpense[]
+  damageItems             DamageItem[]
+  liabilityRecord         LiabilityRecord?
+  liabilityDefendants     LiabilityDefendant[]
+  liabilityEvidence       LiabilityEvidenceItem[]
+  documentFindings        DocumentFinding[]
+  medicalEntries          MedicalTreatmentEntry[]
+  medicalRecord           MedicalCaseRecord?
+  caseTasks               CaseTask[]
+  negotiationEvents       NegotiationEvent[]
+  decisionMemories        DecisionMemory[]
+  negotiationInsight      NegotiationInsight?
+  caseNotes               CaseNote[]
+  commentThreads          CaseCommentThread[]
+  billingInvoices         BillingInvoice[]
+  billingPayments         BillingPayment[]
+  healthSnapshots         CaseHealthSnapshot[]
+  caseReminders           CaseReminder[]
+  recurringInvoices       RecurringInvoice[]
+  caseIntakeRequests      CaseIntakeRequest[]
+  caseShares              CaseShare[]
+  referralAgreements      ReferralAgreement[]
+  coCounselWorkflows      CoCounselWorkflow[]
+  firmCaseAssignments     FirmCaseAssignment[]
+  caseWorkflow            CaseWorkflow?
+  timeEntries             TimeEntry[]
+  questionAnswers         CaseQuestionAnswer[]
+  aiRuns                  AiRun[]
+  trustLedgerEntries      TrustLedgerEntry[]
+  settlementStatements    SettlementStatement[]
+  trustReconciliationRuns TrustReconciliationRun[]
+  predictionDiscrepancies PredictionDiscrepancy[]
+  deliveryJobs            DeliveryJob[]
 
   // Data authority: the canonical change feed and the inbound reconciliation queue.
   changeEvents           CaseChangeEvent[]
@@ -445,18 +445,18 @@ model Assessment {
 }
 
 model InsuranceDetail {
-  id            String     @id @default(cuid())
-  assessmentId  String
-  assessment    Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
-  carrierName   String
-  policyNumber  String?
-  policyLimit   Float?
+  id               String     @id @default(cuid())
+  assessmentId     String
+  assessment       Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  carrierName      String
+  policyNumber     String?
+  policyLimit      Float?
   // 'per_person' | 'per_accident' | 'combined_single' | 'aggregate'
   policyLimitBasis String?
-  adjusterName  String?
-  adjusterEmail String?
-  adjusterPhone String?
-  notes         String?
+  adjusterName     String?
+  adjusterEmail    String?
+  adjusterPhone    String?
+  notes            String?
 
   // Recovery path. A single case can carry both an at-fault liability claim
   // against the defendant AND a UM/UIM claim against the client's own policy,
@@ -492,6 +492,20 @@ model InsuranceDetail {
   limitsDemandDeadline DateTime?
   limitsDemandStatus   String? // sent | accepted | rejected | expired
   limitsDemandLetterId String?
+
+  // Policy disclosure request: a formal letter asking the carrier for the
+  // policy and declarations page, tracked from sent through attorney review.
+  policyRequestStatus     String? // sent | received | reviewed
+  policyRequestSentAt     DateTime?
+  policyRequestDueAt      DateTime?
+  policyRequestLetterId   String?
+  policyRequestReceivedAt DateTime?
+  policyReviewedAt        DateTime?
+  policyReviewedByName    String?
+  coverageStartDate       DateTime?
+  coverageEndDate         DateTime?
+  policyExclusions        String?   @db.Text
+  coverageApplies         String? // yes | partial | no
 
   correspondence InsuranceCorrespondence[]
   documents      InsuranceDocument[]
@@ -844,8 +858,11 @@ model LiabilityEvidenceItem {
 
   // witness_statement only: the attorney's interview summary, and the excerpt
   // the demand letter may quote (the summary itself is never quoted).
-  witnessName   String?
-  summary       String? @db.Text
+  witnessName    String?
+  witnessPhone   String?
+  witnessEmail   String?
+  witnessAddress String?
+  summary        String? @db.Text
   demandExcerpt String? @db.Text
 
   createdAt DateTime @default(now())
@@ -1013,37 +1030,37 @@ model CaseWorkflowStep {
 }
 
 model NegotiationEvent {
-  id                  String     @id @default(cuid())
-  assessmentId        String
-  assessment          Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
-  eventType           String // demand, offer, counter, call, note
-  amount              Float?
-  eventDate           DateTime   @default(now())
-  status              String     @default("open") // open, pending, accepted, rejected
-  notes               String?
-  counterpartyType    String? // insurer, claimant
-  insurerName         String?
-  adjusterName        String?
-  adjusterEmail       String?
-  adjusterPhone       String?
-  concessionValue     Float?
-  concessionNotes     String?
-  acceptanceRationale String?
+  id                      String     @id @default(cuid())
+  assessmentId            String
+  assessment              Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  eventType               String // demand, offer, counter, call, note
+  amount                  Float?
+  eventDate               DateTime   @default(now())
+  status                  String     @default("open") // open, pending, accepted, rejected
+  notes                   String?
+  counterpartyType        String? // insurer, claimant
+  insurerName             String?
+  adjusterName            String?
+  adjusterEmail           String?
+  adjusterPhone           String?
+  concessionValue         Float?
+  concessionNotes         String?
+  acceptanceRationale     String?
   // Terms of the offer/demand as the firm recorded them (structure, liens, deadlines).
-  terms               String?    @db.Text
+  terms                   String?    @db.Text
   // JSON array of EvidenceFile ids on this case backing the entry (carrier letter, email, etc.).
-  proofFileIds        String?
+  proofFileIds            String?
   // Set when the firm asks the plaintiff to accept or decline this entry.
-  sharedWithClientAt  DateTime?
+  sharedWithClientAt      DateTime?
   // pending | accepted | declined — the plaintiff's answer; null when never shared.
-  clientDecision      String?
+  clientDecision          String?
   clientDecisionExpiresAt DateTime?
-  clientDecisionNote  String?
-  clientDecidedAt     DateTime?
-  createdById         String?
-  createdByName       String?
-  createdAt           DateTime   @default(now())
-  updatedAt           DateTime   @updatedAt
+  clientDecisionNote      String?
+  clientDecidedAt         DateTime?
+  createdById             String?
+  createdByName           String?
+  createdAt               DateTime   @default(now())
+  updatedAt               DateTime   @updatedAt
 
   @@index([assessmentId, clientDecision])
   @@map("negotiation_events")
@@ -1383,45 +1400,45 @@ model Prediction {
   inputSnapshot      String?          @db.Text
   createdAt          DateTime         @default(now())
 
-  attorneyCaseReviews AttorneyCaseReview[]
+  attorneyCaseReviews     AttorneyCaseReview[]
   predictionDiscrepancies PredictionDiscrepancy[]
 
+  @@unique([assessmentId, assessmentRevision, inputHash, modelVersion], map: "predictions_lineage_dedupe_key")
   @@index([assessmentId, assessmentRevision])
   @@index([triggerEventId])
   @@index([inputHash])
-  @@unique([assessmentId, assessmentRevision, inputHash, modelVersion], map: "predictions_lineage_dedupe_key")
   @@map("predictions")
 }
 
 /// Historical resolution of a case, used to backtest and calibrate the valuation engine
 /// against real-world settlement/verdict outcomes (see lib/valuation-calibration.ts).
 model CaseOutcome {
-  id                   String     @id @default(cuid())
-  assessment           Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
-  assessmentId         String
-  outcomeType          String // settlement | verdict | dismissed | withdrawn
-  grossAmount          Float? // total resolution amount (gross, pre-fee)
-  netToClient          Float?
-  resolvedAt           DateTime?
+  id                     String     @id @default(cuid())
+  assessment             Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  assessmentId           String
+  outcomeType            String // settlement | verdict | dismissed | withdrawn
+  grossAmount            Float? // total resolution amount (gross, pre-fee)
+  netToClient            Float?
+  resolvedAt             DateTime?
   // Snapshot of the prediction + features at the time of resolution, so calibration can
   // replay the exact inputs that produced the prediction being evaluated.
-  predictedMedian      Float?
-  featuresSnapshot     String?    @db.Text // JSON feature vector (computeFeatures output)
+  predictedMedian        Float?
+  featuresSnapshot       String?    @db.Text // JSON feature vector (computeFeatures output)
   // Inputs to the underwriting engine, which is what actually produces the
   // claimant-facing number. Held separately from featuresSnapshot because the
   // two engines take different inputs and only this one is worth calibrating.
-  underwritingSnapshot String?    @db.Text // JSON UnderwritingInput
-  source               String     @default("manual") // manual | attorney_reported | docket_import
-  sourceReference      String?
-  verificationStatus  String     @default("pending")
-  verificationProvenance String? @db.Text
-  evidenceMetadata     String?    @db.Text
-  verificationNote    String?    @db.Text
-  verifiedById        String?
-  verifiedAt          DateTime?
-  notes                String?    @db.Text
-  createdAt            DateTime   @default(now())
-  updatedAt            DateTime   @updatedAt
+  underwritingSnapshot   String?    @db.Text // JSON UnderwritingInput
+  source                 String     @default("manual") // manual | attorney_reported | docket_import
+  sourceReference        String?
+  verificationStatus     String     @default("pending")
+  verificationProvenance String?    @db.Text
+  evidenceMetadata       String?    @db.Text
+  verificationNote       String?    @db.Text
+  verifiedById           String?
+  verifiedAt             DateTime?
+  notes                  String?    @db.Text
+  createdAt              DateTime   @default(now())
+  updatedAt              DateTime   @updatedAt
 
   @@index([assessmentId])
   @@index([outcomeType])
@@ -1580,27 +1597,27 @@ model LawFirm {
   decisionProfiles AttorneyDecisionProfile[]
 
   // Relations
-  attorneys       Attorney[]
-  settings        FirmSetting[]
-  featureToggles  FeatureToggle[]
-  offices         FirmOffice[]
-  teams           FirmTeam[]
-  members         FirmMember[]
-  cases           Assessment[]
-  caseAssignments FirmCaseAssignment[]
+  attorneys        Attorney[]
+  settings         FirmSetting[]
+  featureToggles   FeatureToggle[]
+  offices          FirmOffice[]
+  teams            FirmTeam[]
+  members          FirmMember[]
+  cases            Assessment[]
+  caseAssignments  FirmCaseAssignment[]
   cmsConnections   CmsConnection[]
   esignConnections ESignConnection[]
   bookingLinks     FirmBookingLink[]
-  templates       FirmTemplate[]
-  demandStyles    DemandStyle[]
-  workflows       FirmWorkflow[]
-  billingRates    BillingRate[]
-  timeEntries     TimeEntry[]
+  templates        FirmTemplate[]
+  demandStyles     DemandStyle[]
+  workflows        FirmWorkflow[]
+  billingRates     BillingRate[]
+  timeEntries      TimeEntry[]
 
   // ClearCaseIQ Sign (proprietary e-sign) — additive; Dropbox/Documenso keep DocumentEnvelope.
-  signatureTemplates  SignatureTemplate[]
-  signatureEnvelopes  SignatureEnvelope[]
-  retainerAgreements  RetainerAgreement[]
+  signatureTemplates SignatureTemplate[]
+  signatureEnvelopes SignatureEnvelope[]
+  retainerAgreements RetainerAgreement[]
 
   // Personal-injury segmentation
   segmentSignals SegmentSignal[]
@@ -2014,10 +2031,10 @@ model DemandLetter {
   approvedSourceHash String?
   approvedById       String?
 
-  versions    DemandLetterVersion[]
-  packages    DemandPackage[]
-  audits      DemandAudit[]
-  resolutions DemandAuditResolution[]
+  versions     DemandLetterVersion[]
+  packages     DemandPackage[]
+  audits       DemandAudit[]
+  resolutions  DemandAuditResolution[]
   deliveryJobs DeliveryJob[]
 
   @@index([assessmentId])
@@ -2557,38 +2574,38 @@ model AttorneyReview {
 }
 
 model AttorneyCaseReview {
-  id                 String     @id @default(cuid())
-  attorneyId         String
-  attorney           Attorney   @relation(fields: [attorneyId], references: [id], onDelete: Cascade)
-  caseId             String
-  case               Assessment @relation(fields: [caseId], references: [id], onDelete: Cascade)
-  predictionId       String?
-  prediction         Prediction? @relation(fields: [predictionId], references: [id], onDelete: Restrict)
-  acceptCase         Boolean
-  liabilityDisagrees Boolean    @default(false)
-  liabilityScore     Float?
-  liabilityNotes     String?    @db.Text
-  evidenceDisagrees  Boolean    @default(false)
+  id                      String                 @id @default(cuid())
+  attorneyId              String
+  attorney                Attorney               @relation(fields: [attorneyId], references: [id], onDelete: Cascade)
+  caseId                  String
+  case                    Assessment             @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  predictionId            String?
+  prediction              Prediction?            @relation(fields: [predictionId], references: [id], onDelete: Restrict)
+  acceptCase              Boolean
+  liabilityDisagrees      Boolean                @default(false)
+  liabilityScore          Float?
+  liabilityNotes          String?                @db.Text
+  evidenceDisagrees       Boolean                @default(false)
   // JSON: { additions: string[], removals: string[] }
-  evidenceRecommendations String? @db.Text
-  evidenceNotes      String?    @db.Text
-  valuationDisagrees Boolean    @default(false)
-  settlementLow      Float?
-  settlementExpected Float?
-  settlementHigh     Float?
-  trialLow           Float?
-  trialHigh          Float?
-  valuationNotes     String?    @db.Text
-  confidence         Float?
-  notes              String?    @db.Text
-  createdAt          DateTime   @default(now())
-  updatedAt          DateTime   @updatedAt
-  predictionDiscrepancy PredictionDiscrepancy?
+  evidenceRecommendations String?                @db.Text
+  evidenceNotes           String?                @db.Text
+  valuationDisagrees      Boolean                @default(false)
+  settlementLow           Float?
+  settlementExpected      Float?
+  settlementHigh          Float?
+  trialLow                Float?
+  trialHigh               Float?
+  valuationNotes          String?                @db.Text
+  confidence              Float?
+  notes                   String?                @db.Text
+  createdAt               DateTime               @default(now())
+  updatedAt               DateTime               @updatedAt
+  predictionDiscrepancy   PredictionDiscrepancy?
 
+  @@unique([attorneyId, predictionId])
   @@index([attorneyId])
   @@index([caseId])
   @@index([predictionId])
-  @@unique([attorneyId, predictionId])
   @@map("attorney_case_reviews")
 }
 
@@ -4120,12 +4137,12 @@ model DocumentEnvelope {
 
   // What was sent, frozen at send time: the firm template it came from, the
   // essential-field values filled in, and the SHA-256 of the exact PDF sent.
-  templateId     String?
+  templateId      String?
   // FirmTemplateVersion.version of that template at send time.
   templateVersion Int?
-  fieldValues    String? @db.Text
-  sourceFilePath String?
-  sourceSha256   String?
+  fieldValues     String? @db.Text
+  sourceFilePath  String?
+  sourceSha256    String?
 
   // Attorney countersignature: signs after the client. The envelope only reaches
   // 'signed' once both have; clientSignedAt marks the client's part.
@@ -5005,10 +5022,10 @@ model QualityReport {
   reportReason String?
 
   // Resolution
-  status       String  @default("pending") // 'pending', 'investigating', 'resolved', 'dismissed'
-  resolution   String?
-  creditIssued Float   @default(0)
-  disputeType          String?
+  status              String    @default("pending") // 'pending', 'investigating', 'resolved', 'dismissed'
+  resolution          String?
+  creditIssued        Float     @default(0)
+  disputeType         String?
   requestedResolution String?
   resolvedResolution  String?
   refundPaymentLink   String?
@@ -6000,35 +6017,35 @@ model SyncApiKey {
 /// Durable, firm-scoped export job. Rows remain after artifact expiry so the
 /// request, reconciliation, and delivery activity stay auditable.
 model DataExportRun {
-  id                   String   @id @default(cuid())
+  id                   String    @id @default(cuid())
   lawFirmId            String
   requestedByUserId    String?
   requestedBySyncKeyId String?
-  kind                 String   @default("snapshot") // snapshot | incremental
+  kind                 String    @default("snapshot") // snapshot | incremental
   sinceCursor          Int?
   cutoffCursor         Int?
-  status               String   @default("queued") // queued | building | ready | failed | expired
-  attempts             Int      @default(0)
+  status               String    @default("queued") // queued | building | ready | failed | expired
+  attempts             Int       @default(0)
   startedAt            DateTime?
   completedAt          DateTime?
   failedAt             DateTime?
-  error                String?  @db.Text
-  rowCounts            String?  @db.Text
-  reconciliation       String?  @db.Text
+  error                String?   @db.Text
+  rowCounts            String?   @db.Text
+  reconciliation       String?   @db.Text
   filePath             String?
   fileSize             Int?
-  contentHash          String?  @db.VarChar(64)
-  manifestHash         String?  @db.VarChar(64)
+  contentHash          String?   @db.VarChar(64)
+  manifestHash         String?   @db.VarChar(64)
   expiresAt            DateTime?
   webhookUrl           String?
-  webhookSecret        String?  @db.Text
-  webhookEventId       String?  @unique
+  webhookSecret        String?   @db.Text
+  webhookEventId       String?   @unique
   webhookStatus        String?
-  webhookAttempts      Int      @default(0)
+  webhookAttempts      Int       @default(0)
   webhookNextAttemptAt DateTime?
   webhookDeliveredAt   DateTime?
-  createdAt            DateTime @default(now())
-  updatedAt            DateTime @updatedAt
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
 
   artifacts DataExportArtifact[]
 
@@ -6065,22 +6082,22 @@ model DataExportArtifact {
 // ---------------------------------------------------------------------------
 
 model SignatureTemplate {
-  id          String  @id @default(cuid())
-  lawFirmId   String
-  lawFirm     LawFirm @relation(fields: [lawFirmId], references: [id], onDelete: Cascade)
-  name        String
+  id           String   @id @default(cuid())
+  lawFirmId    String
+  lawFirm      LawFirm  @relation(fields: [lawFirmId], references: [id], onDelete: Cascade)
+  name         String
   // e.g. automobile, truck, premises, medical_malpractice, wrongful_death, other
-  category    String  @default("other")
-  description String? @db.Text
+  category     String   @default("other")
+  description  String?  @db.Text
   // retainer | fee_agreement | hipaa_authorization | police_report_authorization | other
   documentType String?
-  language    String  @default("en")
+  language     String   @default("en")
   // draft | published | archived
-  status      String  @default("draft")
-  isDefault   Boolean @default(false)
-  createdById String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  status       String   @default("draft")
+  isDefault    Boolean  @default(false)
+  createdById  String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
   versions  SignatureTemplateVersion[]
   envelopes SignatureEnvelope[]
@@ -6091,17 +6108,17 @@ model SignatureTemplate {
 }
 
 model SignatureTemplateVersion {
-  id         String            @id @default(cuid())
-  templateId String
-  template   SignatureTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
-  version    Int
+  id            String            @id @default(cuid())
+  templateId    String
+  template      SignatureTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  version       Int
   // Immutable once published. draft | published
-  status     String            @default("draft")
-  publishedAt DateTime?
+  status        String            @default("draft")
+  publishedAt   DateTime?
   publishedById String?
   // SHA-256 of the published PDF bytes
-  sha256     String?           @db.VarChar(64)
-  createdAt  DateTime          @default(now())
+  sha256        String?           @db.VarChar(64)
+  createdAt     DateTime          @default(now())
 
   documents SignatureTemplateDocument[]
   fields    SignatureTemplateField[]
@@ -6113,92 +6130,92 @@ model SignatureTemplateVersion {
 }
 
 model SignatureTemplateDocument {
-  id        String                   @id @default(cuid())
-  versionId String
-  version   SignatureTemplateVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  id               String                   @id @default(cuid())
+  versionId        String
+  version          SignatureTemplateVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
   // original | published | quarantine
-  kind      String                   @default("original")
-  fileName  String
-  filePath  String
-  fileMime  String                   @default("application/pdf")
-  fileSize  Int
-  pageCount Int?
-  sha256    String                   @db.VarChar(64)
+  kind             String                   @default("original")
+  fileName         String
+  filePath         String
+  fileMime         String                   @default("application/pdf")
+  fileSize         Int
+  pageCount        Int?
+  sha256           String                   @db.VarChar(64)
   // pending_validation | validated | rejected | quarantined
-  validationStatus String            @default("pending_validation")
-  validationNotes  String?           @db.Text
-  createdAt DateTime                 @default(now())
+  validationStatus String                   @default("pending_validation")
+  validationNotes  String?                  @db.Text
+  createdAt        DateTime                 @default(now())
 
   @@index([versionId, kind])
   @@map("signature_template_documents")
 }
 
 model SignatureTemplateField {
-  id        String                   @id @default(cuid())
-  versionId String
-  version   SignatureTemplateVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
-  fieldKey  String
-  fieldType String
-  page      Int
+  id             String                   @id @default(cuid())
+  versionId      String
+  version        SignatureTemplateVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  fieldKey       String
+  fieldType      String
+  page           Int
   // Normalized page fractions (independent of zoom), same convention as FirmTemplate.
-  x         Float
-  y         Float
-  width     Float
-  height    Float
+  x              Float
+  y              Float
+  width          Float
+  height         Float
   // plaintiff | attorney | additional_client | representative | guardian | additional_attorney | cc
-  recipientRole String               @default("plaintiff")
-  required  Boolean                  @default(true)
-  readOnly  Boolean                  @default(false)
-  label     String?
+  recipientRole  String                   @default("plaintiff")
+  required       Boolean                  @default(true)
+  readOnly       Boolean                  @default(false)
+  label          String?
   // JSON: validation rules, options for dropdown/radio, default value
-  configJson String?                 @db.Text
+  configJson     String?                  @db.Text
   // Controlled mapping key, e.g. plaintiff.fullName — never arbitrary expressions
   dataMappingKey String?
-  sortOrder Int                      @default(0)
+  sortOrder      Int                      @default(0)
 
   @@index([versionId])
   @@map("signature_template_fields")
 }
 
 model SignatureEnvelope {
-  id          String  @id @default(cuid())
-  lawFirmId   String
-  lawFirm     LawFirm @relation(fields: [lawFirmId], references: [id], onDelete: Cascade)
-  leadId      String?
-  assessmentId String?
-  attorneyId  String?
-  templateId  String?
-  template    SignatureTemplate?        @relation(fields: [templateId], references: [id], onDelete: SetNull)
-  templateVersionId String?
-  templateVersion   SignatureTemplateVersion? @relation(fields: [templateVersionId], references: [id], onDelete: SetNull)
+  id                    String                    @id @default(cuid())
+  lawFirmId             String
+  lawFirm               LawFirm                   @relation(fields: [lawFirmId], references: [id], onDelete: Cascade)
+  leadId                String?
+  assessmentId          String?
+  attorneyId            String?
+  templateId            String?
+  template              SignatureTemplate?        @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  templateVersionId     String?
+  templateVersion       SignatureTemplateVersion? @relation(fields: [templateVersionId], references: [id], onDelete: SetNull)
   // Always clearcaseiq_sign for rows in this table; DocumentEnvelope.provider mirrors it.
-  provider    String  @default("clearcaseiq_sign")
+  provider              String                    @default("clearcaseiq_sign")
   // Bridge to legacy Documents & E-sign UI
-  documentEnvelopeId String? @unique
-  title       String
+  documentEnvelopeId    String?                   @unique
+  title                 String
   // DRAFT | SENT | IN_PROGRESS | FINALIZING | COMPLETED | DECLINED | EXPIRED | VOIDED | FINALIZATION_FAILED
-  status      String  @default("DRAFT")
-  signingOrder String @default("sequential") // sequential | parallel
-  expiresAt   DateTime?
+  status                String                    @default("DRAFT")
+  signingOrder          String                    @default("sequential") // sequential | parallel
+  expiresAt             DateTime?
   reminderIntervalHours Int?
-  sentAt      DateTime?
-  completedAt DateTime?
-  declinedAt  DateTime?
-  voidedAt    DateTime?
-  voidReason  String? @db.Text
-  createdById String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  sentAt                DateTime?
+  completedAt           DateTime?
+  declinedAt            DateTime?
+  voidedAt              DateTime?
+  voidReason            String?                   @db.Text
+  createdById           String?
+  createdAt             DateTime                  @default(now())
+  updatedAt             DateTime                  @updatedAt
 
-  documents      SignatureDocument[]
-  recipients     SignatureRecipient[]
-  fields         SignatureField[]
-  sessions       SignatureSession[]
-  consents       SignatureConsent[]
-  events         SignatureEvent[]
-  certificates   SignatureCertificate[]
-  notifications  SignatureNotification[]
-  finalizationJobs SignatureFinalizationJob[]
+  documents         SignatureDocument[]
+  recipients        SignatureRecipient[]
+  fields            SignatureField[]
+  sessions          SignatureSession[]
+  consents          SignatureConsent[]
+  events            SignatureEvent[]
+  certificates      SignatureCertificate[]
+  notifications     SignatureNotification[]
+  finalizationJobs  SignatureFinalizationJob[]
   retainerAgreement RetainerAgreement?
   webhookDeliveries SignatureWebhookDelivery[]
 
@@ -6229,25 +6246,25 @@ model SignatureDocument {
 }
 
 model SignatureRecipient {
-  id         String            @id @default(cuid())
-  envelopeId String
-  envelope   SignatureEnvelope @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
-  role       String
-  name       String
-  email      String
-  phone      String?
-  routingOrder Int             @default(1)
+  id            String            @id @default(cuid())
+  envelopeId    String
+  envelope      SignatureEnvelope @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
+  role          String
+  name          String
+  email         String
+  phone         String?
+  routingOrder  Int               @default(1)
   // PENDING | NOTIFIED | VIEWED | CONSENTED | SIGNED | DECLINED | EXPIRED
-  status     String            @default("PENDING")
-  userId     String?
-  notifiedAt DateTime?
-  viewedAt   DateTime?
-  consentedAt DateTime?
-  signedAt   DateTime?
-  declinedAt DateTime?
-  declineReason String?        @db.Text
-  createdAt  DateTime          @default(now())
-  updatedAt  DateTime          @updatedAt
+  status        String            @default("PENDING")
+  userId        String?
+  notifiedAt    DateTime?
+  viewedAt      DateTime?
+  consentedAt   DateTime?
+  signedAt      DateTime?
+  declinedAt    DateTime?
+  declineReason String?           @db.Text
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
 
   fields        SignatureField[]
   sessions      SignatureSession[]
@@ -6262,27 +6279,27 @@ model SignatureRecipient {
 }
 
 model SignatureField {
-  id           String             @id @default(cuid())
-  envelopeId   String
-  envelope     SignatureEnvelope  @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
-  recipientId  String?
-  recipient    SignatureRecipient? @relation(fields: [recipientId], references: [id], onDelete: SetNull)
-  fieldKey     String
-  fieldType    String
-  page         Int
-  x            Float
-  y            Float
-  width        Float
-  height       Float
-  required     Boolean            @default(true)
-  readOnly     Boolean            @default(false)
-  label        String?
-  configJson   String?            @db.Text
+  id             String              @id @default(cuid())
+  envelopeId     String
+  envelope       SignatureEnvelope   @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
+  recipientId    String?
+  recipient      SignatureRecipient? @relation(fields: [recipientId], references: [id], onDelete: SetNull)
+  fieldKey       String
+  fieldType      String
+  page           Int
+  x              Float
+  y              Float
+  width          Float
+  height         Float
+  required       Boolean             @default(true)
+  readOnly       Boolean             @default(false)
+  label          String?
+  configJson     String?             @db.Text
   dataMappingKey String?
   // Value frozen from mapping at send time (JSON string or plain text)
-  frozenValue  String?            @db.Text
-  frozenSource String?
-  sortOrder    Int                @default(0)
+  frozenValue    String?             @db.Text
+  frozenSource   String?
+  sortOrder      Int                 @default(0)
 
   values SignatureFieldValue[]
 
@@ -6292,16 +6309,16 @@ model SignatureField {
 }
 
 model SignatureFieldValue {
-  id          String             @id @default(cuid())
+  id          String              @id @default(cuid())
   fieldId     String
-  field       SignatureField     @relation(fields: [fieldId], references: [id], onDelete: Cascade)
+  field       SignatureField      @relation(fields: [fieldId], references: [id], onDelete: Cascade)
   recipientId String?
   recipient   SignatureRecipient? @relation(fields: [recipientId], references: [id], onDelete: SetNull)
   // text | boolean | signature_png_path | initials | date
-  valueType   String             @default("text")
-  valueText   String?            @db.Text
+  valueType   String              @default("text")
+  valueText   String?             @db.Text
   valuePath   String?
-  submittedAt DateTime           @default(now())
+  submittedAt DateTime            @default(now())
 
   @@index([fieldId])
   @@index([recipientId])
@@ -6354,16 +6371,16 @@ model SignatureConsent {
 }
 
 model SignatureVerification {
-  id          String             @id @default(cuid())
-  recipientId String
-  recipient   SignatureRecipient @relation(fields: [recipientId], references: [id], onDelete: Cascade)
-  sessionId   String?
-  session     SignatureSession?  @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  id           String             @id @default(cuid())
+  recipientId  String
+  recipient    SignatureRecipient @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  sessionId    String?
+  session      SignatureSession?  @relation(fields: [sessionId], references: [id], onDelete: SetNull)
   // email_link | sms_otp | password_session | mfa
-  method      String
-  status      String             @default("passed")
-  evidenceJson String?           @db.Text
-  createdAt   DateTime           @default(now())
+  method       String
+  status       String             @default("passed")
+  evidenceJson String?            @db.Text
+  createdAt    DateTime           @default(now())
 
   @@index([recipientId])
   @@index([sessionId])
@@ -6371,21 +6388,21 @@ model SignatureVerification {
 }
 
 model SignatureEvent {
-  id           String            @id @default(cuid())
-  envelopeId   String?
-  envelope     SignatureEnvelope? @relation(fields: [envelopeId], references: [id], onDelete: SetNull)
-  lawFirmId    String?
-  eventType    String
-  actorType    String?
-  actorId      String?
-  recipientId  String?
-  correlationId String?
-  documentVersion String?
-  documentHash String?           @db.VarChar(64)
-  previousEventHash String?      @db.VarChar(64)
-  eventHash    String            @db.VarChar(64)
-  metadataJson String?           @db.Text
-  createdAt    DateTime          @default(now())
+  id                String             @id @default(cuid())
+  envelopeId        String?
+  envelope          SignatureEnvelope? @relation(fields: [envelopeId], references: [id], onDelete: SetNull)
+  lawFirmId         String?
+  eventType         String
+  actorType         String?
+  actorId           String?
+  recipientId       String?
+  correlationId     String?
+  documentVersion   String?
+  documentHash      String?            @db.VarChar(64)
+  previousEventHash String?            @db.VarChar(64)
+  eventHash         String             @db.VarChar(64)
+  metadataJson      String?            @db.Text
+  createdAt         DateTime           @default(now())
 
   @@index([envelopeId, createdAt])
   @@index([lawFirmId, createdAt])
@@ -6408,21 +6425,21 @@ model SignatureCertificate {
 }
 
 model SignatureNotification {
-  id           String            @id @default(cuid())
-  envelopeId   String
-  envelope     SignatureEnvelope @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
-  recipientId  String?
-  channel      String            // email | sms | in_app
-  kind         String            // sent | reminder | completed | declined | voided | ...
-  status       String            @default("queued") // queued | sent | failed | deduped
-  dedupeKey    String?
-  providerRef  String?
-  error        String?           @db.Text
-  attemptCount Int               @default(0)
+  id            String            @id @default(cuid())
+  envelopeId    String
+  envelope      SignatureEnvelope @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
+  recipientId   String?
+  channel       String // email | sms | in_app
+  kind          String // sent | reminder | completed | declined | voided | ...
+  status        String            @default("queued") // queued | sent | failed | deduped
+  dedupeKey     String?
+  providerRef   String?
+  error         String?           @db.Text
+  attemptCount  Int               @default(0)
   nextAttemptAt DateTime?
-  sentAt       DateTime?
-  createdAt    DateTime          @default(now())
-  updatedAt    DateTime          @updatedAt
+  sentAt        DateTime?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
 
   @@unique([dedupeKey])
   @@index([envelopeId, kind])
@@ -6431,17 +6448,17 @@ model SignatureNotification {
 }
 
 model SignatureWebhookDelivery {
-  id             String            @id @default(cuid())
+  id             String             @id @default(cuid())
   envelopeId     String?
   envelope       SignatureEnvelope? @relation(fields: [envelopeId], references: [id], onDelete: SetNull)
-  provider       String            @default("clearcaseiq_sign")
+  provider       String             @default("clearcaseiq_sign")
   eventType      String
   idempotencyKey String
-  payloadHash    String            @db.VarChar(64)
-  status         String            @default("received")
+  payloadHash    String             @db.VarChar(64)
+  status         String             @default("received")
   processedAt    DateTime?
-  error          String?           @db.Text
-  createdAt      DateTime          @default(now())
+  error          String?            @db.Text
+  createdAt      DateTime           @default(now())
 
   @@unique([idempotencyKey])
   @@index([envelopeId])
@@ -6471,24 +6488,24 @@ model SignatureFinalizationJob {
 }
 
 model RetainerAgreement {
-  id          String            @id @default(cuid())
-  lawFirmId   String
-  lawFirm     LawFirm           @relation(fields: [lawFirmId], references: [id], onDelete: Cascade)
-  envelopeId  String            @unique
-  envelope    SignatureEnvelope @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
-  leadId      String?
-  assessmentId String?
-  attorneyId  String?
+  id                      String            @id @default(cuid())
+  lawFirmId               String
+  lawFirm                 LawFirm           @relation(fields: [lawFirmId], references: [id], onDelete: Cascade)
+  envelopeId              String            @unique
+  envelope                SignatureEnvelope @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
+  leadId                  String?
+  assessmentId            String?
+  attorneyId              String?
   // NOT_CREATED | DRAFT | SENT | AWAITING_CLIENT | AWAITING_ATTORNEY | EXECUTED | DECLINED | EXPIRED | VOIDED
-  retainerStatus String         @default("DRAFT")
-  contingencyFeePercent Float?
-  litigationFeePercent  Float?
-  scopeOfRepresentation String? @db.Text
+  retainerStatus          String            @default("DRAFT")
+  contingencyFeePercent   Float?
+  litigationFeePercent    Float?
+  scopeOfRepresentation   String?           @db.Text
   // Explicit attorney confirmation required before lead → retained (FR-021)
-  engagementConfirmedAt DateTime?
+  engagementConfirmedAt   DateTime?
   engagementConfirmedById String?
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
+  createdAt               DateTime          @default(now())
+  updatedAt               DateTime          @updatedAt
 
   @@index([lawFirmId, retainerStatus])
   @@index([leadId])
@@ -6510,25 +6527,25 @@ model ClearCaseIqSchemaChange {
 }
 
 model TrustLedgerEntry {
-  id             String     @id @default(cuid())
+  id             String            @id @default(cuid())
   assessmentId   String
-  assessment     Assessment @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
+  assessment     Assessment        @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
   entryType      String
   bucket         String
-  amount         Decimal    @db.Decimal(19, 2)
+  amount         Decimal           @db.Decimal(19, 2)
   description    String
   effectiveAt    DateTime
-  status         String     @default("pending")
+  status         String            @default("pending")
   approvedById   String?
   approvedByName String?
   approvedAt     DateTime?
   reportedById   String?
   reportedByName String?
   idempotencyKey String?
-  reversalOfId   String?    @unique
+  reversalOfId   String?           @unique
   reversalOf     TrustLedgerEntry? @relation("TrustLedgerReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
   reversal       TrustLedgerEntry? @relation("TrustLedgerReversal")
-  createdAt      DateTime   @default(now())
+  createdAt      DateTime          @default(now())
 
   @@unique([assessmentId, idempotencyKey])
   @@index([assessmentId, effectiveAt, createdAt])
@@ -6648,30 +6665,30 @@ model ApprovedCorrectionExample {
 }
 
 model CalibrationRun {
-  id                       String   @id @default(cuid())
-  activeKey                String?  @unique
-  status                   String   @default("pending_approval")
-  datasetHash              String   @db.VarChar(64)
-  datasetSize              Int
-  trainingSize             Int
-  holdoutSize              Int
-  candidateVersion         String
-  candidateCalibration     Json
-  baselineCalibration      Json
-  beforeMetrics            Json
-  afterMetrics             Json
-  holdoutBeforeMetrics     Json
-  holdoutAfterMetrics      Json
-  createdById              String?
-  createdAt                DateTime @default(now())
-  approvedById             String?
-  approvedAt               DateTime?
-  deployedAt               DateTime?
-  rejectedAt               DateTime?
-  rejectionReason          String?
-  rolledBackAt             DateTime?
-  rolledBackById           String?
-  rollbackReason           String?
+  id                   String    @id @default(cuid())
+  activeKey            String?   @unique
+  status               String    @default("pending_approval")
+  datasetHash          String    @db.VarChar(64)
+  datasetSize          Int
+  trainingSize         Int
+  holdoutSize          Int
+  candidateVersion     String
+  candidateCalibration Json
+  baselineCalibration  Json
+  beforeMetrics        Json
+  afterMetrics         Json
+  holdoutBeforeMetrics Json
+  holdoutAfterMetrics  Json
+  createdById          String?
+  createdAt            DateTime  @default(now())
+  approvedById         String?
+  approvedAt           DateTime?
+  deployedAt           DateTime?
+  rejectedAt           DateTime?
+  rejectionReason      String?
+  rolledBackAt         DateTime?
+  rolledBackById       String?
+  rollbackReason       String?
 
   @@index([status, createdAt])
   @@index([datasetHash])
@@ -6727,17 +6744,17 @@ model DeliveryJob {
 }
 
 model DeliveryAttempt {
-  id            String      @id @default(cuid())
-  deliveryJobId String
-  deliveryJob   DeliveryJob @relation(fields: [deliveryJobId], references: [id], onDelete: Cascade)
-  attemptNumber Int
-  status        String
+  id             String      @id @default(cuid())
+  deliveryJobId  String
+  deliveryJob    DeliveryJob @relation(fields: [deliveryJobId], references: [id], onDelete: Cascade)
+  attemptNumber  Int
+  status         String
   providerStatus String?
-  externalId    String?
-  error         String?
-  response      Json?
-  startedAt     DateTime    @default(now())
-  finishedAt    DateTime?
+  externalId     String?
+  error          String?
+  response       Json?
+  startedAt      DateTime    @default(now())
+  finishedAt     DateTime?
 
   @@unique([deliveryJobId, attemptNumber])
   @@index([deliveryJobId, startedAt])
@@ -6761,17 +6778,17 @@ model DeliveryStatusHistory {
 
 /// Heuristic-versus-model comparison captured while production still serves the heuristic.
 model PredictionShadowComparison {
-  id                     String   @id @default(cuid())
-  assessmentId           String
-  predictionId           String?
-  heuristicModelVersion  String
-  shadowModelVersion     String
-  heuristicOverall       Float?
-  shadowOverall          Float?
-  absoluteGap            Float?
-  leakageFlags           String?  @db.Text
-  leaked                 Boolean  @default(false)
-  createdAt              DateTime @default(now())
+  id                    String   @id @default(cuid())
+  assessmentId          String
+  predictionId          String?
+  heuristicModelVersion String
+  shadowModelVersion    String
+  heuristicOverall      Float?
+  shadowOverall         Float?
+  absoluteGap           Float?
+  leakageFlags          String?  @db.Text
+  leaked                Boolean  @default(false)
+  createdAt             DateTime @default(now())
 
   @@index([assessmentId, createdAt])
   @@index([leaked, createdAt])
@@ -6781,14 +6798,14 @@ model PredictionShadowComparison {
 /// A review of whether shadow comparisons are good enough to consider promotion.
 /// Recording an eligible decision does not switch the live prediction mode.
 model PredictionPromotionDecision {
-  id                 String   @id @default(cuid())
-  decision           String
-  reason             String   @db.Text
-  comparisonCount    Int
-  leakedCount        Int
-  medianAbsoluteGap  Float?
-  decidedById        String?
-  createdAt          DateTime @default(now())
+  id                String   @id @default(cuid())
+  decision          String
+  reason            String   @db.Text
+  comparisonCount   Int
+  leakedCount       Int
+  medianAbsoluteGap Float?
+  decidedById       String?
+  createdAt         DateTime @default(now())
 
   @@index([createdAt])
   @@map("prediction_promotion_decisions")

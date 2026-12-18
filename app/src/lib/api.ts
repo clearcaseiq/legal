@@ -4047,7 +4047,34 @@ export type AdjusterProfile = {
   cases?: { policyId: string; carrierName: string; leadId: string | null; clientName: string }[]
 }
 
+export type PolicyRequestState = {
+  status: 'sent' | 'received' | 'reviewed' | null
+  sentAt: string | null
+  dueAt: string | null
+  letterId: string | null
+  receivedAt: string | null
+  reviewedAt: string | null
+  reviewedByName: string | null
+  coverageStartDate: string | null
+  coverageEndDate: string | null
+  policyExclusions: string | null
+  coverageApplies: 'yes' | 'partial' | 'no' | null
+  policyLimit: number | null
+  policyLimitBasis: string | null
+  rule: { days: number; citation: string | null; state: string | null }
+}
+
+export type PolicyReviewPayload = {
+  policyLimit: number | null
+  policyLimitBasis: string | null
+  coverageStartDate: string | null
+  coverageEndDate: string | null
+  policyExclusions: string | null
+  coverageApplies: 'yes' | 'partial' | 'no'
+}
+
 export type PolicyWorkbench = {
+  policyRequest: PolicyRequestState
   milestones: ClaimMilestone[]
   thread: InsuranceThreadItem[]
   documents: PolicyDocument[]
@@ -4173,6 +4200,26 @@ export async function sendLimitsDemand(leadId: string, insuranceId: string, payl
 
 export async function setLimitsDemandStatus(leadId: string, insuranceId: string, status: 'accepted' | 'rejected' | 'sent') {
   const { data } = await api.patch(`${insuranceBase(leadId, insuranceId)}/limits-demand`, { status })
+  return data
+}
+
+export async function getPolicyRequestPreview(leadId: string, insuranceId: string) {
+  const { data } = await api.get(`${insuranceBase(leadId, insuranceId)}/policy-request/preview`)
+  return data as LetterPreview & { due: string }
+}
+
+export async function sendPolicyRequest(leadId: string, insuranceId: string, payload: { body: string; recipientEmail: string }) {
+  const { data } = await api.post(`${insuranceBase(leadId, insuranceId)}/policy-request`, payload)
+  return data as { letterId: string; emailed: boolean }
+}
+
+export async function markPolicyRequestReceived(leadId: string, insuranceId: string) {
+  const { data } = await api.post(`${insuranceBase(leadId, insuranceId)}/policy-request/received`)
+  return data
+}
+
+export async function recordPolicyReview(leadId: string, insuranceId: string, payload: PolicyReviewPayload) {
+  const { data } = await api.post(`${insuranceBase(leadId, insuranceId)}/policy-review`, payload)
   return data
 }
 
@@ -4526,6 +4573,9 @@ export interface LiabilityEvidenceItem {
   evidenceFileId: string | null
   evidenceFileName: string | null
   witnessName?: string | null
+  witnessPhone?: string | null
+  witnessEmail?: string | null
+  witnessAddress?: string | null
   summary?: string | null
   /** Quoted in the demand letter once the statement is received. */
   demandExcerpt?: string | null

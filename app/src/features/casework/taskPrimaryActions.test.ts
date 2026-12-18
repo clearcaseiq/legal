@@ -76,6 +76,13 @@ describe('resolveTaskPrimaryAction', () => {
     },
   )
 
+  it('opens the insurance request form for the Day-1 insurance task', () => {
+    const action = resolveTaskPrimaryAction({ title: 'Request insurance details from client and defendant', taskType: 'general' })
+    expect(action?.kind).toBe('request_insurance')
+    expect(sectionForTaskAction(action!.kind)).toBe('insurance?request=1')
+    expect(sectionForTaskAction(action!.kind, { done: true })).toBe('insurance')
+  })
+
   it.each(['Request Dec Page from State Farm', 'Request declarations page from Zion'])(
     'opens Insurance for "%s"',
     (title) => {

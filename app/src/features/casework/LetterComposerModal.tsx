@@ -54,6 +54,7 @@ export default function LetterComposerModal({
   footnote,
   docLabel = 'Letter of representation',
   templateUse,
+  emailOnly = false,
 }: {
   leadId: string
   title: string
@@ -71,6 +72,8 @@ export default function LetterComposerModal({
   footnote?: ReactNode
   /** Offer the firm's templates tagged for this letter as starting points. */
   templateUse?: LetterUse
+  /** Hide the download-to-fax option; the letter can only be emailed. */
+  emailOnly?: boolean
 }) {
   const [body, setBody] = useState('')
   const [loadedBody, setLoadedBody] = useState('')
@@ -297,15 +300,17 @@ export default function LetterComposerModal({
             </button>
           ) : (
             <>
-              <button
-                type="button"
-                onClick={() => send('download')}
-                disabled={loading || busy !== null || !body.trim() || blocked}
-                title="Download the PDF to fax or mail yourself. It is logged as sent."
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
-              >
-                <Download className="h-4 w-4" /> {busy === 'download' ? 'Preparing…' : 'Download PDF to fax'}
-              </button>
+              {emailOnly ? null : (
+                <button
+                  type="button"
+                  onClick={() => send('download')}
+                  disabled={loading || busy !== null || !body.trim() || blocked}
+                  title="Download the PDF to fax or mail yourself. It is logged as sent."
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <Download className="h-4 w-4" /> {busy === 'download' ? 'Preparing…' : 'Download PDF to fax'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => send('email')}

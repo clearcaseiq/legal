@@ -28,8 +28,14 @@ import {
   POLICY_DOC_LABELS,
   POLICY_DOC_SLOTS,
   isPolicyDocType,
+  markPolicyRequestReceived,
+  policyDisclosureBody,
+  policyDisclosureDueDate,
+  policyDisclosureRule,
+  recordPolicyReview,
   runInsuranceFollowUps,
   sendLimitsDemand,
+  sendPolicyDisclosureRequest,
 } from '../lib/insurance-workbench'
 import {
   checkLeadIsAccepted,
@@ -249,7 +255,12 @@ router.get('/leads/:leadId/insurance/:id/workbench', authMiddleware, async (req:
         kind: 'letter' as const,
         direction: 'outbound',
         channel: l.deliveredVia === 'email' ? 'email' : 'letter',
-        subject: l.kind === 'limits_demand' ? 'Policy-limits demand' : 'Letter of representation',
+        subject:
+          l.kind === 'limits_demand'
+            ? 'Policy-limits demand'
+            : l.kind === 'policy_disclosure'
+              ? 'Policy disclosure request'
+              : 'Letter of representation',
         body: l.deliveredVia === 'email' ? `Emailed to ${l.recipientEmail}` : 'Downloaded for fax or mail',
         contactName: null,
         occurredAt: l.createdAt,
@@ -282,7 +293,24 @@ router.get('/leads/:leadId/insurance/:id/workbench', authMiddleware, async (req:
       adjuster = (await buildAdjusterDirectory([...scope.keys()])).find((a) => a.key === key) || null
     }
 
+    const rule = policyDisclosureRule(await caseVenueState(auth.lead.assessmentId))
     res.json({
+      policyRequest: {
+        status: insurance.policyRequestStatus,
+        sentAt: insurance.policyRequestSentAt,
+        dueAt: insurance.policyRequestDueAt,
+        letterId: insurance.policyRequestLetterId,
+        receivedAt: insurance.policyRequestReceivedAt,
+        reviewedAt: insurance.policyReviewedAt,
+        reviewedByName: insurance.policyReviewedByName,
+        coverageStartDate: insurance.coverageStartDate,
+        coverageEndDate: insurance.coverageEndDate,
+        policyExclusions: insurance.policyExclusions,
+        coverageApplies: insurance.coverageApplies,
+        policyLimit: insurance.policyLimit,
+        policyLimitBasis: insurance.policyLimitBasis,
+        rule,
+      },
       milestones,
       thread: items,
       requests: requests.map((r) => ({ ...r, requestedDocs: parseIdList(r.requestedDocs) })),
@@ -474,6 +502,9 @@ router.post('/leads/:leadId/insurance/:id/documents', authMiddleware, async (req
         where: { id: insurance.id },
         data: { liabilityDecision: 'denied', liabilityDecisionAt: new Date(), claimStatus: 'denied' },
       })
+    }
+    if (parsed.data.docType === 'dec_page' || parsed.data.docType === 'policy') {
+      await markPolicyRequestReceived(insurance.id, { createdByName: actorName(req) })
     }
     res.json(doc)
   } catch (error: any) {
@@ -688,6 +719,140 @@ router.patch('/leads/:leadId/insurance/:id/limits-demand', authMiddleware, async
   } catch (error: any) {
     logger.error('Failed to update limits demand', { error: error.message })
     res.status(500).json({ error: 'Failed to update the demand' })
+  }
+})
+
+// Policy disclosure request: formal letter, response deadline, receipt, review.
+async function caseVenueState(assessmentId: string): Promise<string | null> {
+  const a = await prisma.assessment.findUnique({ where: { id: assessmentId }, select: { venueState: true } })
+  return a?.venueState || null
+}
+
+router.get('/leads/:leadId/insurance/:id/policy-request/preview', authMiddleware, async (req: any, res) => {
+  try {
+    const auth = await getAuthorizedLead(req, req.params.leadId, { allowFirmMember: true })
+    if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
+    const insurance = await loadPolicy(auth.lead.assessmentId, req.params.id)
+    if (!insurance) return res.status(404).json({ error: 'Insurance record not found' })
+    const ctx = await loadLetterContext(auth.lead.id)
+    if (!ctx) return res.status(404).json({ error: 'Case not found' })
+    const rule = policyDisclosureRule(await caseVenueState(auth.lead.assessmentId))
+    const due = policyDisclosureDueDate(rule.days)
+    const body = policyDisclosureBody(ctx, insurance, { due, citation: rule.citation })
+    const { isTest } = await isTestCase(auth.lead.assessmentId)
+    res.json({ body, blanks: countBlanks(body), due, rule, recipientName: insurance.carrierName, recipientEmail: insurance.adjusterEmail, isTest })
+  } catch (error: any) {
+    logger.error('Failed to build policy request preview', { error: error.message })
+    res.status(500).json({ error: 'Failed to build the request letter' })
+  }
+})
+
+const policyRequestSchema = z.object({
+  body: z.string().trim().min(50).max(30000),
+  recipientEmail: z.string().trim().email(),
+})
+
+router.post('/leads/:leadId/insurance/:id/policy-request', authMiddleware, firmGate('request'), async (req: any, res) => {
+  try {
+    const auth: any = await getAuthorizedLead(req, req.params.leadId, { staffCan: 'request' })
+    if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
+    const notAccepted = checkLeadIsAccepted(auth.lead, 'sending a policy disclosure request')
+    if (notAccepted) return res.status(notAccepted.status).json({ error: notAccepted.message })
+    const parsed = policyRequestSchema.safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ error: 'The letter is empty or the email address is invalid.' })
+    if ((await isTestCase(auth.lead.assessmentId)).isTest) {
+      return res.status(409).json({ error: 'This case contains test documents, so the request cannot be sent to the carrier.', code: 'TEST_CASE' })
+    }
+    if (/_{4,}/.test(parsed.data.body)) {
+      return res.status(409).json({ error: 'The letter still has blanks (__________). Fill them in or remove them before sending.' })
+    }
+    const insurance = await loadPolicy(auth.lead.assessmentId, req.params.id)
+    if (!insurance) return res.status(404).json({ error: 'Insurance record not found' })
+    const attorney = await resolveActingAttorney(auth)
+    if (!attorney) return res.status(409).json({ error: 'Assign a lead attorney to this case first.' })
+    const ctx = await loadLetterContext(auth.lead.id)
+    if (!ctx) return res.status(404).json({ error: 'Case not found' })
+    const rule = policyDisclosureRule(await caseVenueState(auth.lead.assessmentId))
+    const result = await sendPolicyDisclosureRequest({
+      ctx,
+      insurance,
+      attorneyId: attorney.id,
+      body: parsed.data.body,
+      recipientEmail: parsed.data.recipientEmail,
+      due: policyDisclosureDueDate(rule.days),
+      uploadBaseUrl: (token) => webUrl(`/respond/documents/${token}`),
+      sentByEmail: req.user?.email || null,
+      createdById: req.user?.id || null,
+      createdByName: actorName(req),
+    })
+    res.json({ letterId: result.letter.id, emailed: true, insurance: result.insurance })
+  } catch (error: any) {
+    logger.error('Failed to send policy disclosure request', { error: error.message })
+    res.status(500).json({ error: error.message || 'Failed to send the request' })
+  }
+})
+
+router.post('/leads/:leadId/insurance/:id/policy-request/received', authMiddleware, async (req: any, res) => {
+  try {
+    const auth = await getAuthorizedLead(req, req.params.leadId, { staffCan: 'manage' })
+    if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
+    const insurance = await loadPolicy(auth.lead.assessmentId, req.params.id)
+    if (!insurance) return res.status(404).json({ error: 'Insurance record not found' })
+    if (insurance.policyRequestStatus !== 'sent') return res.status(409).json({ error: 'There is no outstanding policy request on this policy.' })
+    const updated = await markPolicyRequestReceived(insurance.id, { createdByName: actorName(req) })
+    res.json(updated)
+  } catch (error: any) {
+    logger.error('Failed to mark policy request received', { error: error.message })
+    res.status(500).json({ error: 'Failed to update the request' })
+  }
+})
+
+const optionalDate = z
+  .string()
+  .trim()
+  .optional()
+  .nullable()
+  .transform((v) => (v ? new Date(v) : null))
+  .refine((d) => d === null || !Number.isNaN(d.getTime()), 'Invalid date')
+
+const policyReviewSchema = z
+  .object({
+    policyLimit: z.number().positive().max(1e9).nullable().optional(),
+    policyLimitBasis: z.enum(['per_person', 'per_accident', 'combined_single', 'aggregate']).nullable().optional(),
+    coverageStartDate: optionalDate,
+    coverageEndDate: optionalDate,
+    policyExclusions: z.string().trim().max(5000).nullable().optional(),
+    coverageApplies: z.enum(['yes', 'partial', 'no']),
+  })
+  .refine((v) => !v.coverageStartDate || !v.coverageEndDate || v.coverageStartDate <= v.coverageEndDate, {
+    message: 'The policy period ends before it starts.',
+  })
+
+router.post('/leads/:leadId/insurance/:id/policy-review', authMiddleware, async (req: any, res) => {
+  try {
+    const auth = await getAuthorizedLead(req, req.params.leadId, { staffCan: 'manage' })
+    if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
+    const parsed = policyReviewSchema.safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Check the review fields.' })
+    const insurance = await loadPolicy(auth.lead.assessmentId, req.params.id)
+    if (!insurance) return res.status(404).json({ error: 'Insurance record not found' })
+    const v = parsed.data
+    const updated = await recordPolicyReview(
+      insurance,
+      {
+        policyLimit: v.policyLimit ?? null,
+        policyLimitBasis: v.policyLimitBasis ?? null,
+        coverageStartDate: v.coverageStartDate,
+        coverageEndDate: v.coverageEndDate,
+        policyExclusions: v.policyExclusions || null,
+        coverageApplies: v.coverageApplies,
+      },
+      { createdById: req.user?.id || null, createdByName: actorName(req) },
+    )
+    res.json(updated)
+  } catch (error: any) {
+    logger.error('Failed to record policy review', { error: error.message })
+    res.status(500).json({ error: 'Failed to save the review' })
   }
 })
 

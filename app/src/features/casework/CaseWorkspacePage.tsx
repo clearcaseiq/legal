@@ -55,6 +55,7 @@ import {
   Undo2,
   Upload,
   User,
+  Users,
   Workflow,
   X,
 } from 'lucide-react'
@@ -122,8 +123,9 @@ import ModalPortal from '../../components/ModalPortal'
 import { ChannelButton, displayTitle, type Channel } from '../../components/EnvelopeList'
 import ClientContactDialog from './ClientContactDialog'
 import ClientInfoPanel from './ClientInfoPanel'
+import PartiesPanel from './PartiesPanel'
 import type { ClaimantContact } from '../../lib/api'
-import { useRealtimeEvent } from '../../lib/realtime'
+import { useCaseChanged, useRealtimeEvent } from '../../lib/realtime'
 import { createEchoSafeRefetch } from '../../lib/echoSafeRefetch'
 import { markCaseLoad } from '../../lib/caseLoadTiming'
 import { useVisibilityPoll } from '../../hooks/useVisibilityPoll'
@@ -210,6 +212,7 @@ const STAFF_HIDDEN_TABS: ReadonlySet<Tab> = new Set<Tab>(['Referrals'])
  */
 const TAB_WRITE_ACTION: Partial<Record<Tab, { action: FirmAction; what: string }>> = {
   'Client Info': { action: 'manage', what: 'editing case details' },
+  Parties: { action: 'manage', what: 'editing case details' },
   Liability: { action: 'manage', what: 'editing case details' },
   Insurance: { action: 'manage', what: 'editing case details' },
   Damages: { action: 'manage', what: 'editing case details' },
@@ -243,6 +246,7 @@ type TabMeta = { icon: ComponentType<{ className?: string }>; blurb: string }
 const TAB_META: Record<Tab, TabMeta> = {
   Overview: { icon: LayoutDashboard, blurb: 'AI case summary, valuation, and readiness at a glance.' },
   'Client Info': { icon: User, blurb: 'The client’s contact details and mailing address on file. Edit to correct them.' },
+  Parties: { icon: Users, blurb: 'Every defendant and witness on the case. Use + to add another.' },
   Notes: { icon: PenLine, blurb: 'Private team notes and a log of every call, email, text, and meeting with the client.' },
   'AI Copilot': {
     icon: Sparkles,
@@ -566,6 +570,8 @@ export default function CaseWorkspacePage() {
     void reloadCc(signal)
     void reloadTasks()
   }, 30_000, { immediate: false })
+
+  useCaseChanged(leadId, () => reloadCc(), { cooldownMs: 3000 })
 
   useEffect(() => {
     if (!leadId) return
@@ -1172,6 +1178,9 @@ function WorkstreamPanel({
   if (tab === 'Client Info') {
     return <ClientInfoPanel leadId={lead.id} tasks={tasks} reloadTasks={reloadTasks} onSaved={onContactSaved} />
   }
+  if (tab === 'Parties') {
+    return <PartiesPanel leadId={lead.id} onChanged={() => void reloadCc()} />
+  }
 
   if (tab === 'Notes') {
     return <CaseNotesPanel leadId={lead.id} />
@@ -1234,6 +1243,7 @@ function WorkstreamPanel({
         claimType={detail.claimType}
         onChanged={() => void reloadCc()}
         openLetter={searchParams.get('letter') === '1'}
+        openRequest={searchParams.get('request') === '1'}
       />
     )
   }
@@ -2760,6 +2770,8 @@ function EvidenceClientNotes({ assessmentId, reloadKey }: { assessmentId?: strin
   )
 }
 
+const DOCUMENT_CHANGE_KINDS = ['EvidenceFile', 'DocumentFinding', 'DocumentRequest', 'DocumentEnvelope', 'SignatureEnvelope', 'RetainerAgreement', 'Consent']
+
 function DocumentsPanel({ lead, detail, section }: { lead: any; detail: CaseDetailVM; section?: string }) {
   const [searchParams, setSearchParams] = useSearchParams()
   const { can } = useFirmAccess()
@@ -2800,6 +2812,7 @@ function DocumentsPanel({ lead, detail, section }: { lead: any; detail: CaseDeta
   }
   const [requestUploads, setRequestUploads] = useState<string[] | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
+  useCaseChanged(lead.id, () => setReloadKey((k) => k + 1), { kinds: DOCUMENT_CHANGE_KINDS })
   const [notice, setNotice] = useState<string | null>(null)
   const [signDocType, setSignDocType] = useState<string | null>(null)
   const [coverage, setCoverage] = useState<CoverageData | null>(null)
@@ -5099,6 +5112,7 @@ function TasksPanel({
       case 'run_conflict':
         return ShieldAlert
       case 'open_insurance':
+      case 'request_insurance':
         return Shield
       case 'collect_bills':
       case 'open_damages':

@@ -1,0 +1,12 @@
+-- Policy disclosure request lifecycle on insurance_details.
+ALTER TABLE "insurance_details" ADD COLUMN "policyRequestStatus" TEXT;
+ALTER TABLE "insurance_details" ADD COLUMN "policyRequestSentAt" TIMESTAMP(3);
+ALTER TABLE "insurance_details" ADD COLUMN "policyRequestDueAt" TIMESTAMP(3);
+ALTER TABLE "insurance_details" ADD COLUMN "policyRequestLetterId" TEXT;
+ALTER TABLE "insurance_details" ADD COLUMN "policyRequestReceivedAt" TIMESTAMP(3);
+ALTER TABLE "insurance_details" ADD COLUMN "policyReviewedAt" TIMESTAMP(3);
+ALTER TABLE "insurance_details" ADD COLUMN "policyReviewedByName" TEXT;
+ALTER TABLE "insurance_details" ADD COLUMN "coverageStartDate" TIMESTAMP(3);
+ALTER TABLE "insurance_details" ADD COLUMN "coverageEndDate" TIMESTAMP(3);
+ALTER TABLE "insurance_details" ADD COLUMN "policyExclusions" TEXT;
+ALTER TABLE "insurance_details" ADD COLUMN "coverageApplies" TEXT;

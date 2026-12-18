@@ -7,6 +7,7 @@ import {
   type MedicalOverviewTab,
   type MedicalReadinessState,
 } from '../../lib/api'
+import { useCaseChanged } from '../../lib/realtime'
 import DocumentFindingsPanel from './DocumentFindingsPanel'
 
 const TABS: { id: MedicalOverviewTab; label: string }[] = [
@@ -123,6 +124,8 @@ export default function MedicalWorkspace({
   useEffect(() => {
     void load()
   }, [load])
+
+  useCaseChanged(leadId, load, { kinds: ['MedicalTreatmentEntry', 'MedicalCaseRecord', 'DocumentFinding', 'EvidenceFile', 'DamageItem'] })
 
   // Findings for older uploads are read in the background on first open.
   useEffect(() => {

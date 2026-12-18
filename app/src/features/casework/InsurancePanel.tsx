@@ -40,7 +40,9 @@ import {
   type CaseLetter,
   type CoverageStack,
 } from '../../lib/api'
+import { useCaseChanged } from '../../lib/realtime'
 import LetterComposerModal, { saveLetterPdf } from './LetterComposerModal'
+import RequestInsuranceModal from './RequestInsuranceModal'
 
 type InsuredParty = 'defendant' | 'client'
 type CoverageType = 'liability' | 'um' | 'uim' | 'medpay' | 'other'
@@ -173,13 +175,17 @@ export default function InsurancePanel({
   leadId,
   onChanged,
   openLetter = false,
+  openRequest = false,
 }: {
   leadId: string
   claimType?: string
   onChanged?: () => void
   /** Open the letter of representation for the first policy that has none yet. */
   openLetter?: boolean
+  /** Open the "Request insurance details" form (from the Day-1 task). */
+  openRequest?: boolean
 }) {
+  const [requesting, setRequesting] = useState(openRequest)
   const [records, setRecords] = useState<InsuranceRecord[]>([])
   const [letters, setLetters] = useState<CaseLetter[]>([])
   const [composing, setComposing] = useState<InsuranceRecord | null>(null)
@@ -213,6 +219,8 @@ export default function InsurancePanel({
       setLoading(false)
     }
   }, [leadId])
+
+  useCaseChanged(leadId, load, { kinds: ['InsuranceDetail', 'InsuranceCorrespondence', 'InsuranceDocument', 'CaseLetter', 'DamageItem'] })
 
   useEffect(() => {
     void load()
@@ -416,6 +424,13 @@ export default function InsurancePanel({
           >
             <Users className="h-4 w-4" /> Adjusters
           </button>
+          <button
+            type="button"
+            onClick={() => setRequesting(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+          >
+            <Send className="h-4 w-4" /> Request insurance details
+          </button>
           {editingId === null ? (
             <button
               type="button"
@@ -437,6 +452,17 @@ export default function InsurancePanel({
           destination="the policies on this tab"
           onAccepted={() => {
             void load()
+            onChanged?.()
+          }}
+        />
+      ) : null}
+      {requesting ? (
+        <RequestInsuranceModal
+          leadId={leadId}
+          onClose={() => setRequesting(false)}
+          onSent={(text) => {
+            setRequesting(false)
+            setBanner({ tone: 'ok', text })
             onChanged?.()
           }}
         />

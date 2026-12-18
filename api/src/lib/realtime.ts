@@ -265,6 +265,10 @@ function pushOnWrites(): void {
       const assessmentId = result?.assessmentId ?? params.args?.where?.assessmentId ?? params.args?.data?.assessmentId
       if (typeof assessmentId === 'string') void emitNegotiationUpdated(assessmentId)
     }
+    if (!readRequest.getStore() && CASE_CHANGE_MODELS[params.model] && TASK_WRITE_ACTIONS.has(params.action)) {
+      const key = caseKeyOf(CASE_CHANGE_MODELS[params.model], result, params.args)
+      if (key) queueCaseChanged(key, params.model)
+    }
     if (!tasksListSync.getStore() && params.model === 'CaseTask' && TASK_WRITE_ACTIONS.has(params.action)) {
       const assessmentId = result?.assessmentId ?? params.args?.where?.assessmentId ?? params.args?.data?.assessmentId
       if (typeof assessmentId === 'string') void emitTasksUpdated(assessmentId)
@@ -283,6 +287,122 @@ function pushOnWrites(): void {
 }
 
 const TASK_WRITE_ACTIONS = new Set(['create', 'update', 'upsert', 'delete', 'createMany', 'updateMany', 'deleteMany'])
+
+/**
+ * Writes made while serving a GET (list syncs, lazy backfills, view stamps)
+ * never push `case:changed`: the open page would refetch, the refetch would
+ * write again, and the tab would never settle.
+ */
+const readRequest = new AsyncLocalStorage<true>()
+
+export function realtimeRequestContext(req: { method?: string }, _res: unknown, next: () => void): void {
+  if (req.method === 'GET' || req.method === 'HEAD') readRequest.run(true, next)
+  else next()
+}
+
+type CaseKeyField = 'assessmentId' | 'leadId' | 'id'
+
+/**
+ * Case data an attorney's open workspace shows, and the field on each model
+ * that names the case. `id` means the row is the assessment itself. Tasks and
+ * negotiation events have their own events and are not listed.
+ */
+const CASE_CHANGE_MODELS: Record<string, { field: CaseKeyField; lead?: boolean }> = {
+  Assessment: { field: 'id' },
+  LeadSubmission: { field: 'assessmentId' },
+  EvidenceFile: { field: 'assessmentId' },
+  DocumentFinding: { field: 'assessmentId' },
+  InsuranceDetail: { field: 'assessmentId' },
+  InsuranceCorrespondence: { field: 'assessmentId' },
+  InsuranceDocument: { field: 'assessmentId' },
+  LienHolder: { field: 'assessmentId' },
+  CaseExpense: { field: 'assessmentId' },
+  DamageItem: { field: 'assessmentId' },
+  LiabilityRecord: { field: 'assessmentId' },
+  LiabilityDefendant: { field: 'assessmentId' },
+  LiabilityEvidenceItem: { field: 'assessmentId' },
+  ImpactStatement: { field: 'assessmentId' },
+  MedicalTreatmentEntry: { field: 'assessmentId' },
+  MedicalCaseRecord: { field: 'assessmentId' },
+  CaseNote: { field: 'assessmentId' },
+  CaseQuestionAnswer: { field: 'assessmentId' },
+  Appointment: { field: 'assessmentId' },
+  Consent: { field: 'assessmentId' },
+  DemandLetter: { field: 'assessmentId' },
+  DemandPackage: { field: 'assessmentId' },
+  SignatureEnvelope: { field: 'assessmentId' },
+  RetainerAgreement: { field: 'assessmentId' },
+  TimeEntry: { field: 'assessmentId' },
+  BillingInvoice: { field: 'assessmentId' },
+  BillingPayment: { field: 'assessmentId' },
+  SettlementStatement: { field: 'assessmentId' },
+  DocumentRequest: { field: 'leadId', lead: true },
+  CaseLetter: { field: 'leadId', lead: true },
+  CaseContact: { field: 'leadId', lead: true },
+  DocumentEnvelope: { field: 'leadId', lead: true },
+}
+
+type CaseKey = { assessmentId: string } | { leadId: string }
+
+function caseKeyOf(spec: { field: CaseKeyField; lead?: boolean }, result: any, args: any): CaseKey | null {
+  const pick = (v: unknown) => (typeof v === 'string' && v ? v : null)
+  const value =
+    pick(result?.[spec.field]) ??
+    pick(args?.where?.[spec.field]) ??
+    pick(args?.data?.[spec.field]) ??
+    pick(args?.create?.[spec.field])
+  if (!value) return null
+  return spec.lead ? { leadId: value } : { assessmentId: value }
+}
+
+export type CaseChangedEvent = {
+  assessmentId: string
+  leadId: string
+  /** Prisma models written, e.g. ['EvidenceFile', 'DocumentFinding']. */
+  kinds: string[]
+}
+
+const CASE_CHANGED_FLUSH_MS = 750
+const pendingCaseChanges = new Map<string, { key: CaseKey; kinds: Set<string> }>()
+let caseChangedTimer: ReturnType<typeof setTimeout> | null = null
+
+/** Coalesce a burst of writes on one case (an upload, its OCR, its findings) into one push. */
+function queueCaseChanged(key: CaseKey, kind: string): void {
+  if (!io) return
+  const id = 'assessmentId' in key ? `a:${key.assessmentId}` : `l:${key.leadId}`
+  const entry = pendingCaseChanges.get(id) ?? { key, kinds: new Set<string>() }
+  entry.kinds.add(kind)
+  pendingCaseChanges.set(id, entry)
+  if (!caseChangedTimer) {
+    caseChangedTimer = setTimeout(() => {
+      caseChangedTimer = null
+      const batch = [...pendingCaseChanges.values()]
+      pendingCaseChanges.clear()
+      for (const entry of batch) void emitCaseChanged(entry.key, [...entry.kinds])
+    }, CASE_CHANGED_FLUSH_MS)
+    caseChangedTimer.unref?.()
+  }
+}
+
+async function emitCaseChanged(key: CaseKey, kinds: string[]): Promise<void> {
+  if (!io) return
+  try {
+    const lead = await prisma.leadSubmission.findFirst({
+      where: 'assessmentId' in key ? { assessmentId: key.assessmentId } : { id: key.leadId },
+      select: { id: true, assessmentId: true, assignedAttorneyId: true, assignedAttorney: { select: { lawFirmId: true } } },
+    })
+    if (!lead?.assessmentId) return
+    const rooms = [
+      lead.assignedAttorneyId ? `attorney:${lead.assignedAttorneyId}` : null,
+      lead.assignedAttorney?.lawFirmId ? `firm:${lead.assignedAttorney.lawFirmId}` : null,
+    ].filter((r): r is string => Boolean(r))
+    if (rooms.length) {
+      io.to(rooms).emit('case:changed', { assessmentId: lead.assessmentId, leadId: lead.id, kinds } satisfies CaseChangedEvent)
+    }
+  } catch (err) {
+    logger.warn('Realtime case:changed emit failed', { error: (err as Error).message })
+  }
+}
 
 /**
  * GET /tasks (and the workflow list) sync assignments and auto-complete rows

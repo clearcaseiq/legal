@@ -216,9 +216,59 @@ const evidenceInitial = (e?: LiabilityEvidenceItem): Editable => ({
   description: e?.description ?? '',
   evidenceFileId: e?.evidenceFileId ?? '',
   witnessName: e?.witnessName ?? '',
+  witnessPhone: e?.witnessPhone ?? '',
+  witnessEmail: e?.witnessEmail ?? '',
+  witnessAddress: e?.witnessAddress ?? '',
   summary: e?.summary ?? '',
   demandExcerpt: e?.demandExcerpt ?? '',
 })
+
+function WitnessContactFields({ d, set }: { d: Editable; set: (p: Editable) => void }) {
+  return (
+    <>
+      <Field label="Phone">
+        <input value={d.witnessPhone} onChange={(e) => set({ witnessPhone: e.target.value })} className={inputCls} />
+      </Field>
+      <Field label="Email">
+        <input type="email" value={d.witnessEmail} onChange={(e) => set({ witnessEmail: e.target.value })} className={inputCls} />
+      </Field>
+      <Field label="Address" wide>
+        <input value={d.witnessAddress} onChange={(e) => set({ witnessAddress: e.target.value })} className={inputCls} />
+      </Field>
+    </>
+  )
+}
+
+function WitnessStatementFields({ d, set }: { d: Editable; set: (p: Editable) => void }) {
+  return (
+    <>
+      <Field label="Interview summary" wide>
+        <textarea
+          value={d.summary}
+          onChange={(e) => set({ summary: e.target.value })}
+          rows={5}
+          placeholder="Where they were, what they saw, anything bearing on fault, credibility and ties to either party. Internal only."
+          className={inputCls}
+        />
+      </Field>
+      <Field label="Excerpt to quote in the demand (optional)" wide>
+        <textarea
+          value={d.demandExcerpt}
+          onChange={(e) => set({ demandExcerpt: e.target.value })}
+          rows={2}
+          maxLength={MAX_DEMAND_EXCERPT}
+          placeholder="e.g. The truck had a red light and never slowed down."
+          className={inputCls}
+        />
+        <span className="mt-1 block text-[11px] text-slate-500">
+          Quoted word-for-word in the demand's liability section once the status is Received. Use the witness's own words.
+        </span>
+      </Field>
+    </>
+  )
+}
+
+const witnessContactLine = (e: LiabilityEvidenceItem) => [e.witnessAddress, e.witnessPhone, e.witnessEmail].filter(Boolean).join(' · ')
 
 const MAX_DEMAND_EXCERPT = 600
 const isWitness = (d: Editable) => d.type === 'witness_statement'
@@ -238,8 +288,8 @@ function WitnessUploadRequest({
   const sent = item.uploadRequest
   const [open, setOpen] = useState(false)
   const [name, setName] = useState(sent?.recipientName ?? item.witnessName ?? '')
-  const [email, setEmail] = useState(sent?.recipientEmail ?? '')
-  const [phone, setPhone] = useState(sent?.recipientPhone ?? '')
+  const [email, setEmail] = useState(sent?.recipientEmail ?? item.witnessEmail ?? '')
+  const [phone, setPhone] = useState(sent?.recipientPhone ?? item.witnessPhone ?? '')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -392,28 +442,8 @@ export function EvidenceList({
       </Field>
       {isWitness(d) ? (
         <>
-          <Field label="Interview summary" wide>
-            <textarea
-              value={d.summary}
-              onChange={(e) => set({ summary: e.target.value })}
-              rows={5}
-              placeholder="Where they were, what they saw, anything bearing on fault, credibility and ties to either party. Internal only."
-              className={inputCls}
-            />
-          </Field>
-          <Field label="Excerpt to quote in the demand (optional)" wide>
-            <textarea
-              value={d.demandExcerpt}
-              onChange={(e) => set({ demandExcerpt: e.target.value })}
-              rows={2}
-              maxLength={MAX_DEMAND_EXCERPT}
-              placeholder="e.g. The truck had a red light and never slowed down."
-              className={inputCls}
-            />
-            <span className="mt-1 block text-[11px] text-slate-500">
-              Quoted word-for-word in the demand's liability section once the status is Received. Use the witness's own words.
-            </span>
-          </Field>
+          <WitnessContactFields d={d} set={set} />
+          <WitnessStatementFields d={d} set={set} />
         </>
       ) : null}
       <Field label="Document on the case" wide>
@@ -442,6 +472,7 @@ export function EvidenceList({
           {details ? <span className="text-xs font-normal text-slate-500">{details}</span> : null}
         </p>
         {e.witnessName ? <p className="mt-0.5 font-medium text-slate-800">{e.witnessName}</p> : null}
+        {witnessContactLine(e) ? <p className="mt-0.5 text-xs text-slate-500">{witnessContactLine(e)}</p> : null}
         {e.description ? <p className="mt-0.5 text-slate-600">{e.description}</p> : null}
         {e.summary ? <p className="mt-1 whitespace-pre-line text-slate-600">{e.summary}</p> : null}
         {e.demandExcerpt ? (
@@ -489,6 +520,99 @@ export function EvidenceList({
         />
       ) : (
         <AddButton onClick={() => setAdding(true)}>Add evidence</AddButton>
+      )}
+    </div>
+  )
+}
+
+// ---- Witnesses --------------------------------------------------------------
+
+/** Witnesses are the case's witness-statement evidence items, shown as people. */
+export function WitnessList({
+  leadId,
+  items,
+  onChanged,
+}: {
+  leadId: string
+  items: LiabilityEvidenceItem[]
+  onChanged: (parties: LiabilityParties) => void
+}) {
+  const [adding, setAdding] = useState(false)
+  const witnesses = items.filter((e) => e.type === 'witness_statement')
+
+  const form = (d: Editable, set: (p: Editable) => void) => (
+    <>
+      <Field label="Name">
+        <input value={d.witnessName} onChange={(e) => set({ witnessName: e.target.value })} placeholder="e.g. Jane Ruiz" className={inputCls} />
+      </Field>
+      <Field label="Statement status">
+        <select value={d.status} onChange={(e) => set({ status: e.target.value })} className={inputCls}>
+          {EVIDENCE_STATUSES.map((s) => (
+            <option key={s.value} value={s.value}>
+              {s.label}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <WitnessContactFields d={d} set={set} />
+      <Field label="What they saw" wide>
+        <input
+          value={d.description}
+          onChange={(e) => set({ description: e.target.value })}
+          placeholder="e.g. Bystander at the crosswalk, saw the light"
+          className={inputCls}
+        />
+      </Field>
+      <WitnessStatementFields d={d} set={set} />
+    </>
+  )
+
+  const summary = (e: LiabilityEvidenceItem) => (
+    <>
+      <p className="flex flex-wrap items-center gap-2 font-medium text-slate-900">
+        <User className="h-4 w-4 text-slate-400" /> {e.witnessName || 'Unnamed witness'}
+        <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${STATUS_TONE[e.status] ?? STATUS_TONE.needed}`}>
+          Statement {labelOf(EVIDENCE_STATUSES, e.status).toLowerCase()}
+        </span>
+      </p>
+      {witnessContactLine(e) ? <p className="mt-0.5 text-xs text-slate-500">{witnessContactLine(e)}</p> : null}
+      {e.description ? <p className="mt-0.5 text-slate-600">{e.description}</p> : null}
+      {e.summary ? <p className="mt-1 whitespace-pre-line text-slate-600">{e.summary}</p> : null}
+      <WitnessUploadRequest leadId={leadId} item={e} onChanged={onChanged} />
+    </>
+  )
+
+  const initial = (e?: LiabilityEvidenceItem): Editable => ({ ...evidenceInitial(e), type: 'witness_statement' })
+
+  return (
+    <div className="space-y-2">
+      {witnesses.length === 0 && !adding ? <p className="text-sm text-slate-500">No witnesses recorded yet.</p> : null}
+      {witnesses.map((e) => (
+        <ItemRow
+          key={`${e.id}:${JSON.stringify(initial(e))}`}
+          initial={initial(e)}
+          summary={summary(e)}
+          form={form}
+          canSave={(x) => Boolean(x.witnessName.trim())}
+          onSave={async (d) => onChanged(await updateLiabilityItem(leadId, 'evidence', e.id, d))}
+          onRemove={async () => onChanged(await deleteLiabilityItem(leadId, 'evidence', e.id))}
+        />
+      ))}
+      {adding ? (
+        <ItemRow
+          isNew
+          initial={initial()}
+          summary={null}
+          form={form}
+          canSave={(x) => Boolean(x.witnessName.trim())}
+          onCancelNew={() => setAdding(false)}
+          onSave={async (d) => {
+            onChanged(await createLiabilityItem(leadId, 'evidence', d))
+            setAdding(false)
+          }}
+        />
+      ) : (
+        <AddButton onClick={() => setAdding(true)}>Add witness</AddButton>
       )}
     </div>
   )

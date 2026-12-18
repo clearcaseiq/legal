@@ -12,6 +12,7 @@
  * - The time-limited policy-limits demand letter.
  * - A firm-wide adjuster directory with response-time and outcome stats.
  */
+import crypto from 'crypto'
 import fs from 'fs'
 import { prisma } from './prisma'
 import { logger } from './logger'
@@ -141,6 +142,9 @@ export async function fileCarrierPortalUpload(input: {
       where: { id: insurance.id, lorAcknowledgedAt: null },
       data: { lorAcknowledgedAt: new Date() },
     })
+  }
+  if (docType === 'dec_page' || docType === 'policy') {
+    await markPolicyRequestReceived(insurance.id)
   }
   await prisma.caseTask.create({
     data: {
@@ -717,6 +721,292 @@ export async function sendLimitsDemand(input: {
     },
   })
   return { letter, insurance: updated, emailed }
+}
+
+// ---------------------------------------------------------------------------
+// Policy disclosure request
+// ---------------------------------------------------------------------------
+
+/**
+ * States with a pre-suit statute requiring liability insurers to disclose
+ * policy information on a claimant's written request, and the response window
+ * it gives. Everywhere else the request is a courtesy with a 30-day follow-up.
+ */
+export const POLICY_DISCLOSURE_RULES: Record<string, { days: number; citation: string }> = {
+  FL: { days: 30, citation: 'Fla. Stat. § 627.4137' },
+  GA: { days: 60, citation: 'O.C.G.A. § 33-3-28' },
+  NC: { days: 30, citation: 'N.C. Gen. Stat. § 58-3-33' },
+  CO: { days: 30, citation: 'C.R.S. § 10-3-1117' },
+}
+
+export const DEFAULT_POLICY_DISCLOSURE_DAYS = 30
+
+export function policyDisclosureRule(state: string | null | undefined): { days: number; citation: string | null; state: string | null } {
+  const code = (state || '').trim().toUpperCase()
+  const rule = POLICY_DISCLOSURE_RULES[code]
+  return rule ? { ...rule, state: code } : { days: DEFAULT_POLICY_DISCLOSURE_DAYS, citation: null, state: code || null }
+}
+
+export function policyDisclosureDueDate(days: number, from = new Date()): Date {
+  const d = new Date(from.getTime() + days * DAY_MS)
+  d.setHours(17, 0, 0, 0)
+  return d
+}
+
+export function policyDisclosureBody(
+  ctx: LetterContext,
+  ins: { carrierName: string; adjusterName?: string | null; claimNumber?: string | null; policyNumber?: string | null },
+  opts: { due: Date; citation: string | null },
+): string {
+  const or = (v: string | null | undefined) => (v && v.trim() ? v.trim() : BLANK)
+  const due = opts.due.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
+  return [
+    ctx.today,
+    '',
+    ins.carrierName,
+    `Attn: ${ins.adjusterName?.trim() || 'Claims Department'}`,
+    '',
+    'REQUEST FOR DISCLOSURE OF INSURANCE POLICY INFORMATION',
+    `RE: Our client: ${or(ctx.clientName)}`,
+    `Your insured: ${BLANK}`,
+    `Claim number: ${ins.claimNumber?.trim() || 'Pending — please provide'}`,
+    `Policy number: ${ins.policyNumber?.trim() || 'Not yet known — please confirm'}`,
+    `Date of loss: ${or(ctx.dateOfLoss)}`,
+    '',
+    `Dear ${ins.adjusterName?.trim() || 'Claims Representative'}:`,
+    '',
+    `This office represents ${or(ctx.clientName)} for injuries sustained in the incident on ${or(ctx.dateOfLoss)} involving your insured.${
+      opts.citation ? ` Pursuant to ${opts.citation},` : ''
+    } we request a written statement of all insurance coverage that may apply to this claim, including:`,
+    '',
+    '- The name of each insurer and the named insured on every applicable policy',
+    '- The policy number, and the policy period (effective and expiration dates)',
+    '- The limits of liability for each coverage (per person, per accident, combined single limit)',
+    '- The declarations page and a certified copy of each policy, with all endorsements',
+    '- Any excess, umbrella, or other policies that may provide coverage',
+    '- Any reservation of rights or coverage defense you are asserting',
+    '',
+    `Please provide this information by ${due}. You can upload the documents securely using the link in the cover email, or reply to this office directly.`,
+    '',
+    'Thank you for your prompt attention to this request.',
+    '',
+    'Sincerely,',
+    '',
+    or(ctx.attorneyName),
+    or(ctx.firmName),
+  ].join('\n')
+}
+
+export async function sendPolicyDisclosureRequest(input: {
+  ctx: LetterContext
+  insurance: { id: string; carrierName: string; adjusterName: string | null; claimNumber: string | null; assessmentId: string }
+  attorneyId: string
+  body: string
+  recipientEmail: string
+  due: Date
+  uploadBaseUrl: (token: string) => string
+  sentByEmail: string | null
+  createdById: string | null
+  createdByName: string | null
+}) {
+  const { ctx, insurance } = input
+  const subject = `Request for Insurance Policy Disclosure — ${ctx.clientName || 'our client'}${insurance.claimNumber ? ` — Claim ${insurance.claimNumber}` : ''}`
+  const filePath = await renderLetterPdf(ctx, input.body, 'policy-disclosure')
+
+  const secureToken = crypto.randomUUID()
+  const uploadLink = input.uploadBaseUrl(secureToken)
+  const docRequest = await prisma.documentRequest.create({
+    data: {
+      leadId: ctx.leadId,
+      attorneyId: input.attorneyId,
+      requestedDocs: JSON.stringify(['dec_page', 'policy']),
+      secureToken,
+      uploadLink,
+      status: 'pending',
+      targetType: 'opposing_party',
+      recipientName: insurance.adjusterName || insurance.carrierName,
+      recipientEmail: input.recipientEmail,
+      recipientRole: 'insurer',
+      origin: 'attorney',
+      insuranceDetailId: insurance.id,
+    },
+  })
+
+  const emailed = await sendTransactionalEmail({
+    to: input.recipientEmail,
+    subject,
+    body: `Hello ${insurance.adjusterName?.trim() || 'Claims Representative'},\n\nPlease find attached our request for disclosure of insurance policy information for ${ctx.clientName || 'our client'}.\n\nYou can upload the declarations page and policy securely here:\n${uploadLink}\n\n${ctx.attorneyName}\n${ctx.firmName}`,
+    attachments: [{ filename: 'Policy-Disclosure-Request.pdf', content: fs.readFileSync(filePath), contentType: 'application/pdf' }],
+    replyTo: ctx.attorneyEmail || undefined,
+    fromName: [ctx.attorneyName, ctx.firmName].filter(Boolean).join(', ') || undefined,
+  })
+  if (!emailed) {
+    await prisma.documentRequest.delete({ where: { id: docRequest.id } }).catch(() => undefined)
+    throw new Error('The email could not be sent. Check the adjuster email and try again.')
+  }
+
+  const letter = await prisma.caseLetter.create({
+    data: {
+      leadId: ctx.leadId,
+      kind: 'policy_disclosure',
+      insuranceDetailId: insurance.id,
+      documentRequestId: docRequest.id,
+      recipientName: insurance.carrierName,
+      recipientEmail: input.recipientEmail,
+      deliveredVia: 'email',
+      subject,
+      body: input.body,
+      filePath,
+      sentByEmail: input.sentByEmail,
+    },
+  })
+  const updated = await prisma.insuranceDetail.update({
+    where: { id: insurance.id },
+    data: {
+      policyRequestStatus: 'sent',
+      policyRequestSentAt: new Date(),
+      policyRequestDueAt: input.due,
+      policyRequestLetterId: letter.id,
+      policyRequestReceivedAt: null,
+      policyReviewedAt: null,
+      policyReviewedByName: null,
+    },
+  })
+  await prisma.insuranceCorrespondence.create({
+    data: {
+      insuranceDetailId: insurance.id,
+      assessmentId: insurance.assessmentId,
+      direction: 'outbound',
+      channel: 'email',
+      subject,
+      body: `Policy disclosure request emailed to ${input.recipientEmail} with a secure upload link. Response due ${input.due.toLocaleDateString('en-US')}.`,
+      emailed: true,
+      createdById: input.createdById,
+      createdByName: input.createdByName,
+    },
+  })
+  await prisma.caseTask.create({
+    data: {
+      assessmentId: insurance.assessmentId,
+      title: `Follow up: policy disclosure from ${insurance.carrierName}`,
+      taskType: 'general',
+      dueDate: input.due,
+      assignedRole: 'paralegal',
+      priority: 'high',
+      notes: `Response to the policy disclosure request is due ${input.due.toLocaleDateString('en-US')}. If nothing has arrived, call or email the adjuster and log it on the policy.`,
+      sourceTemplateId: 'insurance-followup',
+      sourceTemplateStepId: policyRequestFollowUpKey(insurance.id, letter.id),
+    },
+  })
+  return { letter, insurance: updated }
+}
+
+function policyRequestFollowUpKey(insuranceId: string, letterId: string): string {
+  return `insurance-followup:${insuranceId}:policy_request:${letterId}`
+}
+
+/** Close the follow-up task for the current request once the carrier has answered. */
+async function closePolicyRequestFollowUp(insurance: { id: string; assessmentId: string; policyRequestLetterId: string | null }) {
+  if (!insurance.policyRequestLetterId) return
+  await prisma.caseTask.updateMany({
+    where: {
+      assessmentId: insurance.assessmentId,
+      sourceTemplateStepId: policyRequestFollowUpKey(insurance.id, insurance.policyRequestLetterId),
+      status: { notIn: ['done', 'completed', 'cancelled'] },
+    },
+    data: { status: 'done', completedAt: new Date() },
+  })
+}
+
+/** The carrier answered (portal upload or logged by hand): move the request to received. */
+export async function markPolicyRequestReceived(insuranceDetailId: string, opts: { createdByName?: string | null } = {}) {
+  const insurance = await prisma.insuranceDetail.findUnique({
+    where: { id: insuranceDetailId },
+    select: { id: true, assessmentId: true, carrierName: true, policyRequestStatus: true, policyRequestLetterId: true },
+  })
+  if (!insurance || insurance.policyRequestStatus !== 'sent') return null
+  const updated = await prisma.insuranceDetail.update({
+    where: { id: insurance.id },
+    data: { policyRequestStatus: 'received', policyRequestReceivedAt: new Date() },
+  })
+  await closePolicyRequestFollowUp(insurance)
+  if (opts.createdByName) {
+    await prisma.insuranceCorrespondence.create({
+      data: {
+        insuranceDetailId: insurance.id,
+        assessmentId: insurance.assessmentId,
+        direction: 'inbound',
+        channel: 'note',
+        subject: 'Policy documents received',
+        createdByName: opts.createdByName,
+      },
+    })
+  }
+  return updated
+}
+
+export interface PolicyReviewInput {
+  policyLimit: number | null
+  policyLimitBasis: string | null
+  coverageStartDate: Date | null
+  coverageEndDate: Date | null
+  policyExclusions: string | null
+  coverageApplies: 'yes' | 'partial' | 'no'
+}
+
+/** Attorney review of the received policy: record what it covers and complete the request. */
+export async function recordPolicyReview(
+  insurance: { id: string; assessmentId: string; carrierName: string; policyRequestLetterId: string | null },
+  review: PolicyReviewInput,
+  actor: { createdById: string | null; createdByName: string | null },
+) {
+  const now = new Date()
+  const updated = await prisma.insuranceDetail.update({
+    where: { id: insurance.id },
+    data: {
+      policyLimit: review.policyLimit,
+      policyLimitBasis: review.policyLimitBasis,
+      coverageStartDate: review.coverageStartDate,
+      coverageEndDate: review.coverageEndDate,
+      policyExclusions: review.policyExclusions,
+      coverageApplies: review.coverageApplies,
+      policyRequestStatus: 'reviewed',
+      policyReviewedAt: now,
+      policyReviewedByName: actor.createdByName,
+      ...(review.coverageApplies === 'yes' ? { coverageConfirmed: true, coverageConfirmedAt: now } : {}),
+    },
+  })
+  await closePolicyRequestFollowUp(insurance)
+  await prisma.caseTask.updateMany({
+    where: {
+      assessmentId: insurance.assessmentId,
+      title: { in: [`Review declarations page from ${insurance.carrierName}`, `Review full certified policy from ${insurance.carrierName}`] },
+      status: { notIn: ['done', 'completed', 'cancelled'] },
+    },
+    data: { status: 'done', completedAt: now },
+  })
+  const applies = { yes: 'applies', partial: 'applies in part', no: 'does not apply' }[review.coverageApplies]
+  await prisma.insuranceCorrespondence.create({
+    data: {
+      insuranceDetailId: insurance.id,
+      assessmentId: insurance.assessmentId,
+      direction: 'inbound',
+      channel: 'note',
+      subject: `Policy reviewed: coverage ${applies}`,
+      body: [
+        review.policyLimit ? `Limit $${Math.round(review.policyLimit).toLocaleString()}${review.policyLimitBasis ? ` (${review.policyLimitBasis.replace(/_/g, ' ')})` : ''}` : null,
+        review.coverageStartDate || review.coverageEndDate
+          ? `Policy period ${review.coverageStartDate?.toLocaleDateString('en-US') || '?'} to ${review.coverageEndDate?.toLocaleDateString('en-US') || '?'}`
+          : null,
+        review.policyExclusions ? `Exclusions / notes: ${review.policyExclusions}` : null,
+      ]
+        .filter(Boolean)
+        .join('\n') || null,
+      createdById: actor.createdById,
+      createdByName: actor.createdByName,
+    },
+  })
+  return updated
 }
 
 // ---------------------------------------------------------------------------

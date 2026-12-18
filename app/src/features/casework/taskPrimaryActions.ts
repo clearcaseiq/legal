@@ -13,6 +13,7 @@ export type TaskPrimaryActionKind =
   | 'collect_medical_records'
   | 'collect_bills'
   | 'open_insurance'
+  | 'request_insurance'
   | 'send_lor'
   | 'send_lor_providers'
   | 'send_welcome'
@@ -485,6 +486,16 @@ export function resolveTaskPrimaryAction(task: TaskLike): TaskPrimaryAction | nu
   const title = String(task.title || '')
   if (!title.trim()) return null
 
+  if (/request insurance (details|info)/i.test(title)) {
+    return {
+      kind: 'request_insurance',
+      label: 'Request',
+      doneLabel: 'View',
+      hint: 'Ask the client and the at-fault party or their insurer for policy details',
+      doneHint: 'Open Insurance to review the policies on file',
+    }
+  }
+
   if (/\bdec(larations?)? page\b/i.test(title)) {
     return openSection(
       'open_insurance',
@@ -684,6 +695,8 @@ export function sectionForTaskAction(kind: TaskPrimaryActionKind, opts: { done?:
       return 'documents?view=files'
     case 'open_insurance':
       return 'insurance'
+    case 'request_insurance':
+      return done ? 'insurance' : 'insurance?request=1'
     case 'open_overview':
       return 'overview'
     case 'open_client_info':

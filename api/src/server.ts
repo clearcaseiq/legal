@@ -16,7 +16,7 @@ import { checkObjectStorageConfig, ensureLocalCopy, isObjectStorageEnabled } fro
 import { checkEmailProviderConfig } from './lib/claims'
 import { checkSmsProviderConfig } from './lib/sms'
 import { checkStripeConfig } from './lib/stripe'
-import { pgConfigFromPrismaUrl } from './lib/realtime'
+import { pgConfigFromPrismaUrl, realtimeRequestContext } from './lib/realtime'
 
 const AUDITED_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 // Successful writes that are telemetry rather than changes; a once-a-minute
@@ -339,6 +339,7 @@ export function createServer(): Express {
   app.use('/v1/webhooks/zoom', express.raw({ type: '*/*' }))
   app.use(express.json({ limit: '10mb' }))
   app.use(express.urlencoded({ extended: true }))
+  app.use(realtimeRequestContext)
   
   // Logging
   // Combined format plus server time, so slow endpoints show in the access log.

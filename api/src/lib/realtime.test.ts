@@ -46,6 +46,12 @@ vi.mock('./prisma', () => ({
             }
           : null,
     },
+    leadSubmission: {
+      findFirst: async ({ where }: any) =>
+        where.assessmentId === 'asm-9' || where.id === 'lead-9'
+          ? { id: 'lead-9', assessmentId: 'asm-9', assignedAttorneyId: 'att-loser', assignedAttorney: { lawFirmId: 'firm-b' } }
+          : null,
+    },
     $use: (fn: any) => {
       hooks.middleware = fn
     },
@@ -59,6 +65,7 @@ import {
   initRealtime,
   pgConfigFromPrismaUrl,
   REALTIME_PATH,
+  realtimeRequestContext,
 } from './realtime'
 
 let httpServer: HttpServer
@@ -157,6 +164,57 @@ describe('realtime negotiation:updated', () => {
       async () => ({ count: 1 }),
     )
     expect(await pending).toEqual({ assessmentId: 'asm-9', leadId: 'lead-9' })
+  })
+})
+
+describe('realtime case:changed', () => {
+  it("coalesces a burst of writes into one push to the case's attorney and firm", async () => {
+    const [plaintiff, winner, loser, staff] = await Promise.all([
+      open('tok-plaintiff'),
+      open('tok-winner'),
+      open('tok-loser'),
+      open('tok-staff'),
+    ])
+    const received: unknown[] = []
+    loser.on('case:changed', (e) => received.push(e))
+    const pending = [plaintiff, winner, loser, staff].map((s) => nextEvent(s, 'case:changed', 1500))
+
+    // A client upload: the file row, then the findings read from it, then a lead-keyed request update.
+    await hooks.middleware!(
+      { model: 'EvidenceFile', action: 'create', args: { data: { assessmentId: 'asm-9' } } },
+      async () => ({ id: 'ef-1', assessmentId: 'asm-9' }),
+    )
+    await hooks.middleware!(
+      { model: 'DocumentFinding', action: 'createMany', args: { data: [] } },
+      async () => ({ count: 2 }),
+    )
+    await hooks.middleware!(
+      { model: 'DocumentFinding', action: 'updateMany', args: { where: { assessmentId: 'asm-9' } } },
+      async () => ({ count: 2 }),
+    )
+
+    const [toPlaintiff, toWinner, toLoser, toStaff] = await Promise.all(pending)
+    const event = { assessmentId: 'asm-9', leadId: 'lead-9', kinds: ['EvidenceFile', 'DocumentFinding'] }
+    expect(toLoser).toEqual(event)
+    expect(toStaff).toEqual(event)
+    expect(toPlaintiff).toBeNull()
+    expect(toWinner).toBeNull()
+    await new Promise((r) => setTimeout(r, 300))
+    expect(received).toHaveLength(1)
+  })
+
+  it('stays quiet for writes made while serving a GET', async () => {
+    const loser = await open('tok-loser')
+    const pending = nextEvent(loser, 'case:changed', 1500)
+    await new Promise<void>((resolve) =>
+      realtimeRequestContext({ method: 'GET' }, null, () => {
+        void hooks.middleware!(
+          { model: 'EvidenceFile', action: 'update', args: { where: { id: 'ef-1' } } },
+          async () => ({ id: 'ef-1', assessmentId: 'asm-9' }),
+        ).then(() => resolve())
+      }),
+    )
+    expect(await pending).toBeNull()
   })
 })
 

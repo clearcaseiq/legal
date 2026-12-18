@@ -32,18 +32,25 @@ import {
   downloadPolicyDocument,
   getLeadEvidenceFiles,
   getLimitsDemandPreview,
+  getPolicyRequestPreview,
   getPolicyWorkbench,
   logInsuranceCorrespondence,
+  markPolicyRequestReceived,
+  recordPolicyReview,
   removePolicyDocument,
   requestCarrierDocuments,
   sendLimitsDemand,
+  sendPolicyRequest,
   setLimitsDemandStatus,
   updateLeadInsurance,
   updatePolicyMilestones,
   uploadLeadEvidenceOnBehalf,
   type ClaimMilestone,
+  type PolicyRequestState,
+  type PolicyReviewPayload,
   type PolicyWorkbench as Workbench,
 } from '../../lib/api'
+import { useCaseChanged } from '../../lib/realtime'
 import LetterComposerModal, { saveLetterPdf } from './LetterComposerModal'
 
 export interface WorkbenchPolicy {
@@ -118,6 +125,8 @@ export default function PolicyWorkbench({
   const [requesting, setRequesting] = useState(false)
   const [demandOpen, setDemandOpen] = useState(false)
   const [demandDays, setDemandDays] = useState(30)
+  const [policyRequestOpen, setPolicyRequestOpen] = useState(false)
+  const [reviewOpen, setReviewOpen] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -133,6 +142,8 @@ export default function PolicyWorkbench({
   useEffect(() => {
     void load()
   }, [load])
+
+  useCaseChanged(leadId, load, { kinds: ['InsuranceDetail', 'InsuranceCorrespondence', 'InsuranceDocument', 'CaseLetter', 'DocumentRequest'] })
 
   const run = async (key: string, fn: () => Promise<unknown>, ok?: string) => {
     setBusy(key)
@@ -209,6 +220,19 @@ export default function PolicyWorkbench({
       ) : null}
 
       {data.adjuster ? <AdjusterLine profile={data.adjuster} /> : null}
+
+      {!isClient ? (
+        <PolicyRequestTracker
+          request={data.policyRequest}
+          adjusterEmail={policy.adjusterEmail}
+          busy={busy === 'policy-request'}
+          onSend={() => setPolicyRequestOpen(true)}
+          onReceived={() => run('policy-request', () => markPolicyRequestReceived(leadId, policy.id), 'Marked received. Review the policy next.')}
+          onFollowUp={() => setComposer('entry')}
+          onViewLetter={(letterId) => void saveLetterPdf(leadId, letterId, `Policy-Disclosure-Request-${policy.carrierName.replace(/[^a-z0-9]+/gi, '-')}.pdf`)}
+          onReview={() => setReviewOpen(true)}
+        />
+      ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-semibold">
@@ -467,6 +491,319 @@ export default function PolicyWorkbench({
           }
         />
       ) : null}
+
+      {policyRequestOpen ? (
+        <LetterComposerModal
+          leadId={leadId}
+          title="Policy disclosure request"
+          docLabel="Policy disclosure request"
+          recipientLabel={policy.adjusterName ? `${policy.adjusterName}, ${policy.carrierName}` : policy.carrierName}
+          defaultEmail={policy.adjusterEmail}
+          emailOnly
+          loadPreview={() => getPolicyRequestPreview(leadId, policy.id)}
+          onSend={async (payload) => {
+            const res = await sendPolicyRequest(leadId, policy.id, { body: payload.body, recipientEmail: payload.recipientEmail || '' })
+            return { letter: { id: res.letterId } as any, emailed: res.emailed, tasksCompleted: 0 }
+          }}
+          onSent={(_r, message) => {
+            setPolicyRequestOpen(false)
+            setBanner({
+              tone: 'ok',
+              text: `${message} A copy is saved to the case, the adjuster got a secure upload link, and a follow-up task is on the board for the due date.`,
+            })
+            void load()
+            onChanged()
+          }}
+          onClose={() => setPolicyRequestOpen(false)}
+          footnote={
+            <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+              {policyRuleText(data.policyRequest.rule)} The email includes a secure link; documents uploaded there are filed on this policy and mark the request received.
+            </p>
+          }
+        />
+      ) : null}
+
+      {reviewOpen ? (
+        <PolicyReviewModal
+          request={data.policyRequest}
+          carrierName={policy.carrierName}
+          onClose={() => setReviewOpen(false)}
+          onSave={async (payload) => {
+            await recordPolicyReview(leadId, policy.id, payload)
+            setReviewOpen(false)
+            setBanner({ tone: 'ok', text: 'Policy review saved. The request is complete.' })
+            await load()
+            onChanged()
+          }}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+function policyRuleText(rule: PolicyRequestState['rule']) {
+  if (rule.citation) return `${rule.state}: the carrier has ${rule.days} days to respond under ${rule.citation}.`
+  return `${rule.state ? `${rule.state} has` : 'This case has'} no pre-suit disclosure statute on file, so follow-up is set for ${rule.days} days.`
+}
+
+const REQUEST_STEPS = [
+  { key: 'sent', label: 'Request sent' },
+  { key: 'awaiting', label: 'Awaiting response' },
+  { key: 'received', label: 'Documents received' },
+  { key: 'reviewed', label: 'Policy reviewed' },
+] as const
+
+const LIMIT_BASIS_LABELS: Record<string, string> = {
+  per_person: 'per person',
+  per_accident: 'per accident',
+  combined_single: 'combined single limit',
+  aggregate: 'aggregate',
+}
+
+const APPLIES_LABELS = { yes: 'Coverage applies', partial: 'Coverage applies in part', no: 'Coverage does not apply' } as const
+
+function PolicyRequestTracker({
+  request,
+  adjusterEmail,
+  busy,
+  onSend,
+  onReceived,
+  onFollowUp,
+  onViewLetter,
+  onReview,
+}: {
+  request: PolicyRequestState
+  adjusterEmail: string | null
+  busy: boolean
+  onSend: () => void
+  onReceived: () => void
+  onFollowUp: () => void
+  onViewLetter: (letterId: string) => void
+  onReview: () => void
+}) {
+  const status = request.status
+  const reached = status === 'reviewed' ? 4 : status === 'received' ? 3 : status === 'sent' ? 1 : 0
+  const due = request.dueAt ? new Date(request.dueAt) : null
+  const daysLeft = due ? Math.ceil((due.getTime() - Date.now()) / (24 * 60 * 60 * 1000)) : null
+  const overdue = status === 'sent' && daysLeft != null && daysLeft < 0
+  const btn = 'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold disabled:opacity-50'
+
+  return (
+    <div className={`rounded-xl border px-3 py-2.5 ${overdue ? 'border-rose-200 bg-rose-50/50' : 'border-slate-200 bg-white'}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+          <FileText className="h-4 w-4 text-slate-400" /> Policy disclosure request
+        </p>
+        <ol className="flex flex-wrap items-center gap-1 text-[11px] font-semibold">
+          {REQUEST_STEPS.map((s, i) => {
+            const done = i < reached
+            const current = i === reached && status !== null
+            return (
+              <li
+                key={s.key}
+                className={`rounded-full px-2 py-0.5 ring-1 ring-inset ${
+                  done
+                    ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                    : current
+                      ? overdue
+                        ? 'bg-rose-50 text-rose-700 ring-rose-200'
+                        : 'bg-amber-50 text-amber-700 ring-amber-200'
+                      : 'bg-slate-50 text-slate-400 ring-slate-200'
+                }`}
+              >
+                {done ? '✓ ' : ''}
+                {s.label}
+              </li>
+            )
+          })}
+        </ol>
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+        {status === null ? (
+          <>
+            <span>{adjusterEmail ? policyRuleText(request.rule) : "Add the adjuster's email to this policy to send the request."}</span>
+            <button type="button" disabled={!adjusterEmail} onClick={onSend} className={`${btn} border-brand-200 bg-brand-600 text-white hover:bg-brand-700`}>
+              <Mail className="h-3.5 w-3.5" /> Send policy request
+            </button>
+          </>
+        ) : status === 'sent' ? (
+          <>
+            <span className={overdue ? 'font-semibold text-rose-700' : ''}>
+              Sent {shortDate(request.sentAt)} · response due {shortDate(request.dueAt)}
+              {daysLeft != null ? (overdue ? ` · ${-daysLeft} day${daysLeft === -1 ? '' : 's'} overdue, follow up with the adjuster` : ` · ${daysLeft} day${daysLeft === 1 ? '' : 's'} left`) : ''}
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {request.letterId ? (
+                <button type="button" onClick={() => onViewLetter(request.letterId!)} className={`${btn} border-slate-200 text-slate-700 hover:bg-slate-50`}>
+                  <Download className="h-3.5 w-3.5" /> Letter
+                </button>
+              ) : null}
+              <button type="button" onClick={onFollowUp} className={`${btn} border-slate-200 text-slate-700 hover:bg-slate-50`}>
+                <Phone className="h-3.5 w-3.5" /> Log follow-up
+              </button>
+              <button type="button" disabled={busy} onClick={onReceived} className={`${btn} border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-50`}>
+                <Check className="h-3.5 w-3.5" /> Mark received
+              </button>
+            </div>
+          </>
+        ) : status === 'received' ? (
+          <>
+            <span>Documents received {shortDate(request.receivedAt)}. Verify limits, policy period, exclusions and whether coverage applies.</span>
+            <button type="button" onClick={onReview} className={`${btn} border-brand-200 bg-brand-600 text-white hover:bg-brand-700`}>
+              <FileText className="h-3.5 w-3.5" /> Review policy
+            </button>
+          </>
+        ) : (
+          <>
+            <span>
+              <span className="font-semibold text-slate-800">{request.coverageApplies ? APPLIES_LABELS[request.coverageApplies] : 'Reviewed'}</span>
+              {request.policyLimit ? ` · $${Math.round(request.policyLimit).toLocaleString()}${request.policyLimitBasis ? ` ${LIMIT_BASIS_LABELS[request.policyLimitBasis] || ''}` : ''}` : ''}
+              {request.coverageStartDate || request.coverageEndDate
+                ? ` · ${shortDate(request.coverageStartDate) || '?'} – ${shortDate(request.coverageEndDate) || '?'}`
+                : ''}
+              {` · reviewed ${shortDate(request.reviewedAt)}${request.reviewedByName ? ` by ${request.reviewedByName}` : ''}`}
+              {request.policyExclusions ? <span className="mt-0.5 block text-slate-500">Exclusions / notes: {request.policyExclusions}</span> : null}
+            </span>
+            <button type="button" onClick={onReview} className={`${btn} border-slate-200 text-slate-700 hover:bg-slate-50`}>
+              Edit review
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function dateInput(value: string | null) {
+  return value ? new Date(value).toISOString().slice(0, 10) : ''
+}
+
+function PolicyReviewModal({
+  request,
+  carrierName,
+  onClose,
+  onSave,
+}: {
+  request: PolicyRequestState
+  carrierName: string
+  onClose: () => void
+  onSave: (payload: PolicyReviewPayload) => Promise<void>
+}) {
+  const [limit, setLimit] = useState(request.policyLimit ? String(Math.round(request.policyLimit)) : '')
+  const [basis, setBasis] = useState(request.policyLimitBasis || '')
+  const [start, setStart] = useState(dateInput(request.coverageStartDate))
+  const [end, setEnd] = useState(dateInput(request.coverageEndDate))
+  const [exclusions, setExclusions] = useState(request.policyExclusions || '')
+  const [applies, setApplies] = useState<PolicyReviewPayload['coverageApplies'] | ''>(request.coverageApplies || '')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const limitValue = limit.trim() ? Number(limit.replace(/[$,\s]/g, '')) : null
+  const limitInvalid = limitValue !== null && !(Number.isFinite(limitValue) && limitValue > 0)
+  const periodInvalid = Boolean(start && end && start > end)
+  const canSave = Boolean(applies) && !limitInvalid && !periodInvalid && !saving
+
+  const save = async () => {
+    if (!applies) return
+    setSaving(true)
+    setError(null)
+    try {
+      await onSave({
+        policyLimit: limitValue,
+        policyLimitBasis: basis || null,
+        coverageStartDate: start || null,
+        coverageEndDate: end || null,
+        policyExclusions: exclusions.trim() || null,
+        coverageApplies: applies,
+      })
+    } catch (err: any) {
+      setError(err?.response?.data?.error || 'Could not save the review.')
+      setSaving(false)
+    }
+  }
+
+  const field = 'w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-100'
+  const label = 'mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500'
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-3" role="dialog" aria-modal="true">
+      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">Review policy</h2>
+            <p className="mt-0.5 text-sm text-slate-500">{carrierName}. Record what the declarations page and policy show.</p>
+          </div>
+          <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600" aria-label="Close">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        <div className="space-y-3 px-5 py-4">
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block">
+              <span className={label}>Policy limit ($)</span>
+              <input value={limit} onChange={(e) => setLimit(e.target.value)} inputMode="numeric" placeholder="100000" className={field} />
+            </label>
+            <label className="block">
+              <span className={label}>Limit type</span>
+              <select value={basis} onChange={(e) => setBasis(e.target.value)} className={field}>
+                <option value="">Not stated</option>
+                {Object.entries(LIMIT_BASIS_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>{v[0].toUpperCase() + v.slice(1)}</option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className={label}>Coverage starts</span>
+              <input type="date" value={start} onChange={(e) => setStart(e.target.value)} className={field} />
+            </label>
+            <label className="block">
+              <span className={label}>Coverage ends</span>
+              <input type="date" value={end} onChange={(e) => setEnd(e.target.value)} className={field} />
+            </label>
+          </div>
+          {limitInvalid ? <p className="text-xs text-rose-600">Enter the limit as a dollar amount.</p> : null}
+          {periodInvalid ? <p className="text-xs text-rose-600">The policy period ends before it starts.</p> : null}
+          <label className="block">
+            <span className={label}>Exclusions and notes</span>
+            <textarea
+              value={exclusions}
+              onChange={(e) => setExclusions(e.target.value)}
+              rows={3}
+              placeholder="e.g. Excluded driver endorsement; business-use exclusion; reservation of rights"
+              className={field}
+            />
+          </label>
+          <fieldset>
+            <span className={label}>Does coverage apply to this claim?</span>
+            <div className="flex flex-wrap gap-2">
+              {(Object.keys(APPLIES_LABELS) as (keyof typeof APPLIES_LABELS)[]).map((k) => (
+                <label
+                  key={k}
+                  className={`cursor-pointer rounded-lg border px-3 py-1.5 text-sm ${applies === k ? 'border-brand-400 bg-brand-50 text-brand-800' : 'border-slate-300 text-slate-700 hover:bg-slate-50'}`}
+                >
+                  <input type="radio" name="coverage-applies" value={k} checked={applies === k} onChange={() => setApplies(k)} className="sr-only" />
+                  {k === 'yes' ? 'Yes' : k === 'partial' ? 'In part' : 'No'}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          {error ? <p className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p> : null}
+        </div>
+        <div className="flex justify-end gap-2 border-t border-slate-100 px-5 py-3">
+          <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 px-3.5 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={save}
+            disabled={!canSave}
+            className="rounded-lg bg-brand-600 px-3.5 py-1.5 text-sm font-semibold text-white shadow-sm hover:bg-brand-700 disabled:opacity-50"
+          >
+            {saving ? 'Saving…' : 'Complete review'}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }

@@ -10,8 +10,9 @@
  * and subscribers also refetch on reconnect, so an event missed while the
  * socket was down is caught up rather than lost.
  */
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { io, type Socket } from 'socket.io-client'
+import { createEchoSafeRefetch } from './echoSafeRefetch'
 import { getApiOrigin } from './runtimeEnv'
 
 const REALTIME_PATH = '/v1/realtime'
@@ -72,7 +73,16 @@ export type NegotiationUpdatedEvent = {
   leadId: string | null
 }
 
+/** Case data the attorney's workspace shows was written (by the client, staff, or a background job). */
+export type CaseChangedEvent = {
+  assessmentId: string
+  leadId: string
+  /** Prisma models written, e.g. ['EvidenceFile', 'DocumentFinding']. */
+  kinds: string[]
+}
+
 type RealtimeEvents = {
+  'case:changed': CaseChangedEvent
   'negotiation:updated': NegotiationUpdatedEvent
   'client:updated': ClientUpdatedEvent
   'tasks:updated': TasksUpdatedEvent
@@ -159,4 +169,35 @@ export function useRealtimeEvent<E extends keyof RealtimeEvents>(
       s.off('connect', onConnect)
     }
   }, [event])
+}
+
+/**
+ * Refetch when this case's data changes elsewhere, and after a reconnect.
+ * `kinds` limits it to writes of those models; a burst of pushes (and the
+ * echo of an edit made on this page) becomes one refetch plus at most one more.
+ */
+export function useCaseChanged(
+  leadId: string | null | undefined,
+  refetch: () => unknown,
+  opts: { kinds?: string[]; cooldownMs?: number } = {},
+) {
+  const refetchRef = useRef(refetch)
+  refetchRef.current = refetch
+  const kindsKey = (opts.kinds || []).join(',')
+  const run = useMemo(
+    () => createEchoSafeRefetch(async () => void (await refetchRef.current()), opts.cooldownMs ?? 1500),
+    [leadId, opts.cooldownMs],
+  )
+  useRealtimeEvent(
+    'case:changed',
+    (event) => {
+      if (!leadId || event.leadId !== leadId) return
+      const kinds = kindsKey ? kindsKey.split(',') : null
+      if (kinds && !event.kinds.some((k) => kinds.includes(k))) return
+      void run()
+    },
+    () => {
+      if (leadId) void run()
+    },
+  )
 }

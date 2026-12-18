@@ -509,6 +509,7 @@ export default function TaskDetailModal({ leadId, taskId, caseLabel, onClose, on
       case 'run_conflict':
         return ShieldAlert
       case 'open_insurance':
+      case 'request_insurance':
         return Shield
       case 'collect_bills':
       case 'open_damages':

@@ -43,6 +43,9 @@ export interface EvidenceItemView {
   evidenceFileId: string | null
   evidenceFileName: string | null
   witnessName: string | null
+  witnessPhone: string | null
+  witnessEmail: string | null
+  witnessAddress: string | null
   summary: string | null
   demandExcerpt: string | null
   /** The latest upload link sent to a witness for this item, if any. */
@@ -117,6 +120,13 @@ async function evidenceData(assessmentId: string, body: any, partial: boolean) {
   }
   if (has('evidenceFileId')) data.evidenceFileId = await checkFileLink(assessmentId, body?.evidenceFileId)
   if (has('witnessName')) data.witnessName = text(body?.witnessName)?.slice(0, 191) ?? null
+  if (has('witnessPhone')) data.witnessPhone = text(body?.witnessPhone)?.slice(0, 40) ?? null
+  if (has('witnessEmail')) {
+    const email = text(body?.witnessEmail)
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new LiabilityInputError("Check the witness's email address.")
+    data.witnessEmail = email?.slice(0, 191) ?? null
+  }
+  if (has('witnessAddress')) data.witnessAddress = text(body?.witnessAddress)?.slice(0, 500) ?? null
   if (has('summary')) data.summary = text(body?.summary)
   if (has('demandExcerpt')) {
     const excerpt = text(body?.demandExcerpt)
@@ -203,6 +213,9 @@ export async function listLiabilityParties(assessmentId: string): Promise<{
       evidenceFileId: fileName.has(e.evidenceFileId) ? e.evidenceFileId : null,
       evidenceFileName: fileName.get(e.evidenceFileId) ?? null,
       witnessName: e.witnessName ?? null,
+      witnessPhone: e.witnessPhone ?? null,
+      witnessEmail: e.witnessEmail ?? null,
+      witnessAddress: e.witnessAddress ?? null,
       summary: e.summary ?? null,
       demandExcerpt: e.demandExcerpt ?? null,
       uploadRequest: latestRequest.get(e.id) ?? null,
