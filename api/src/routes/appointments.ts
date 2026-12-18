@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { authMiddleware, AuthRequest } from '../lib/auth'
 import { generateAvailableTimeSlots, getDayBounds, getDayBoundsInTimezone, hasAppointmentConflict } from '../lib/availability-slots'
 import { isEngagedLeadStatus } from '../lib/lead-status'
+import { calendarEventBusy } from '../lib/calendar-event-busy'
 import { formatInSchedulingTimezone, resolveSchedulingTimezone } from '../lib/scheduling-timezone'
 import { recordRoutingEvent } from '../lib/routing-lifecycle'
 import { createExternalCalendarEvent, deleteExternalCalendarEvent } from '../lib/calendar-sync'
@@ -136,7 +137,7 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
       }
     }
 
-    const [existingAppointments, calendarBusyBlocks] = await Promise.all([
+    const [existingAppointments, calendarBusyBlocks, eventBusy] = await Promise.all([
       prisma.appointment.findMany({
         where: {
           attorneyId,
@@ -159,12 +160,14 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
           startTime: true,
           endTime: true
         }
-      })
+      }),
+      calendarEventBusy(attorneyId, startOfDay, endOfDay),
     ])
 
     if (hasAppointmentConflict(scheduledStart, duration, [
       ...existingAppointments,
-      ...busyBlocksToAppointments(calendarBusyBlocks)
+      ...busyBlocksToAppointments(calendarBusyBlocks),
+      ...eventBusy,
     ])) {
       return res.status(409).json({ error: 'Time slot is not available' })
     }
@@ -479,7 +482,7 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res) => {
       const nextStart = updateData.scheduledAt || existing.scheduledAt
       const nextDuration = updateData.duration || existing.duration
       const { startOfDay, endOfDay } = getDayBounds(nextStart)
-      const [sameDayAppointments, calendarBusyBlocks] = await Promise.all([
+      const [sameDayAppointments, calendarBusyBlocks, eventBusy] = await Promise.all([
         prisma.appointment.findMany({
           where: {
             attorneyId: existing.attorneyId,
@@ -499,11 +502,13 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res) => {
             endTime: true
           }
         }),
+        calendarEventBusy(existing.attorneyId, startOfDay, endOfDay),
       ])
 
       if (hasAppointmentConflict(nextStart, nextDuration, [
         ...sameDayAppointments,
         ...busyBlocksToAppointments(calendarBusyBlocks),
+        ...eventBusy,
       ])) {
         return res.status(409).json({ error: 'Rescheduled time is not available' })
       }
@@ -908,7 +913,7 @@ router.get('/attorney/:attorneyId/availability', async (req, res) => {
     // Busy lookup uses attorney-local day bounds (09:00 Pacific ≠ 09:00 UTC).
     const { startOfDay, endOfDay } = getDayBoundsInTimezone(dateStr, timezone)
 
-    const [existingAppointments, calendarBusyBlocks] = await Promise.all([
+    const [existingAppointments, calendarBusyBlocks, eventBusy] = await Promise.all([
       prisma.appointment.findMany({
         where: {
           attorneyId,
@@ -931,12 +936,13 @@ router.get('/attorney/:attorneyId/availability', async (req, res) => {
           startTime: true,
           endTime: true
         }
-      })
+      }),
+      calendarEventBusy(attorneyId, startOfDay, endOfDay),
     ])
 
     // Generate available slots across every window. Windows are pre-sorted and
     // non-overlapping (enforced on save), so concatenation stays chronological.
-    const busy = [...existingAppointments, ...busyBlocksToAppointments(calendarBusyBlocks)]
+    const busy = [...existingAppointments, ...busyBlocksToAppointments(calendarBusyBlocks), ...eventBusy]
     const notBefore = new Date(Date.now() + MIN_BOOKING_NOTICE_MINUTES * 60000)
     const slots = windows.flatMap((w) =>
       generateAvailableTimeSlots({

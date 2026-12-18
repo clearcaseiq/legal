@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { prisma } from '../lib/prisma'
 import { logger } from '../lib/logger'
+import { calendarEventBusy } from '../lib/calendar-event-busy'
 import { z } from 'zod'
 import { authMiddleware, AuthRequest } from '../lib/auth'
 import { generateAvailableTimeSlots, getDayBoundsInTimezone } from '../lib/availability-slots'
@@ -308,7 +309,7 @@ router.get('/:attorneyId/availability', async (req, res) => {
     // Busy lookup uses attorney-local day bounds (09:00 Pacific ≠ 09:00 UTC).
     const { startOfDay, endOfDay } = getDayBoundsInTimezone(dateStr, timezone)
 
-    const [existingAppointments, calendarBusyBlocks] = await Promise.all([
+    const [existingAppointments, calendarBusyBlocks, eventBusy] = await Promise.all([
       prisma.appointment.findMany({
         where: {
           attorneyId,
@@ -331,11 +332,12 @@ router.get('/:attorneyId/availability', async (req, res) => {
           startTime: true,
           endTime: true
         }
-      })
+      }),
+      calendarEventBusy(attorneyId, startOfDay, endOfDay),
     ])
 
     // Generate available slots across every window (pre-sorted, non-overlapping).
-    const busy = [...existingAppointments, ...busyBlocksToAppointments(calendarBusyBlocks)]
+    const busy = [...existingAppointments, ...busyBlocksToAppointments(calendarBusyBlocks), ...eventBusy]
     const slots = windows.flatMap((w) =>
       generateAvailableTimeSlots({
         dateStr,

@@ -12,6 +12,7 @@ import { notifyAttorneyInApp } from '../lib/case-notifications'
 import { ATTORNEY_EVENTS } from '../lib/notification-events'
 import { webBaseUrl } from '../lib/app-url'
 import { resolveSchedulingTimezone } from '../lib/scheduling-timezone'
+import { calendarEventBusy } from '../lib/calendar-event-busy'
 
 function manageUrlFor(token: string): string {
   return `${webBaseUrl()}/booking/manage/${token}`
@@ -135,7 +136,7 @@ router.get('/:slug/:eventSlug/slots', async (req, res) => {
     const rangeEnd = new Date(`${to}T23:59:59Z`)
     rangeEnd.setUTCDate(rangeEnd.getUTCDate() + 1)
 
-    const [availability, appointments, busyBlocks] = await Promise.all([
+    const [availability, appointments, busyBlocks, eventBusy] = await Promise.all([
       prisma.attorneyAvailability.findMany({ where: { attorneyId: attorney.id } }),
       prisma.appointment.findMany({
         where: {
@@ -149,6 +150,7 @@ router.get('/:slug/:eventSlug/slots', async (req, res) => {
         where: { attorneyId: attorney.id, startTime: { lt: rangeEnd }, endTime: { gt: rangeStart } },
         select: { startTime: true, endTime: true },
       }),
+      calendarEventBusy(attorney.id, rangeStart, rangeEnd),
     ])
 
     const slots = computeBookableSlots({
@@ -160,7 +162,7 @@ router.get('/:slug/:eventSlug/slots', async (req, res) => {
       bufferAfterMinutes: eventType.bufferAfterMinutes,
       minNoticeMinutes: eventType.minNoticeMinutes,
       availability,
-      busy: [...appointments, ...busyBlocksToBusy(busyBlocks)],
+      busy: [...appointments, ...busyBlocksToBusy(busyBlocks), ...eventBusy],
     })
 
     res.json({ timezone, durationMinutes: eventType.durationMinutes, slots })
@@ -211,7 +213,7 @@ router.post('/:slug/:eventSlug', optionalAuthMiddleware, async (req: AuthRequest
     const rangeEnd = new Date(dayAfter)
     rangeEnd.setUTCHours(23, 59, 59, 999)
 
-    const [availability, appointments, busyBlocks] = await Promise.all([
+    const [availability, appointments, busyBlocks, eventBusy] = await Promise.all([
       prisma.attorneyAvailability.findMany({ where: { attorneyId: attorney.id } }),
       prisma.appointment.findMany({
         where: {
@@ -225,6 +227,7 @@ router.post('/:slug/:eventSlug', optionalAuthMiddleware, async (req: AuthRequest
         where: { attorneyId: attorney.id, startTime: { lt: rangeEnd }, endTime: { gt: rangeStart } },
         select: { startTime: true, endTime: true },
       }),
+      calendarEventBusy(attorney.id, rangeStart, rangeEnd),
     ])
 
     const validSlots = computeBookableSlots({
@@ -236,7 +239,7 @@ router.post('/:slug/:eventSlug', optionalAuthMiddleware, async (req: AuthRequest
       bufferAfterMinutes: eventType.bufferAfterMinutes,
       minNoticeMinutes: eventType.minNoticeMinutes,
       availability,
-      busy: [...appointments, ...busyBlocksToBusy(busyBlocks)],
+      busy: [...appointments, ...busyBlocksToBusy(busyBlocks), ...eventBusy],
     })
 
     if (!validSlots.includes(startDate.toISOString())) {
@@ -525,7 +528,7 @@ router.post('/manage/:token/reschedule', async (req, res) => {
     const rangeEnd = new Date(dayAfter)
     rangeEnd.setUTCHours(23, 59, 59, 999)
 
-    const [availability, appointments, busyBlocks] = await Promise.all([
+    const [availability, appointments, busyBlocks, eventBusy] = await Promise.all([
       prisma.attorneyAvailability.findMany({ where: { attorneyId: appointment.attorneyId } }),
       prisma.appointment.findMany({
         where: {
@@ -540,6 +543,7 @@ router.post('/manage/:token/reschedule', async (req, res) => {
         where: { attorneyId: appointment.attorneyId, startTime: { lt: rangeEnd }, endTime: { gt: rangeStart } },
         select: { startTime: true, endTime: true },
       }),
+      calendarEventBusy(appointment.attorneyId, rangeStart, rangeEnd),
     ])
 
     const validSlots = computeBookableSlots({
@@ -551,7 +555,7 @@ router.post('/manage/:token/reschedule', async (req, res) => {
       bufferAfterMinutes: eventType?.bufferAfterMinutes ?? 0,
       minNoticeMinutes: eventType?.minNoticeMinutes ?? 0,
       availability,
-      busy: [...appointments, ...busyBlocksToBusy(busyBlocks)],
+      busy: [...appointments, ...busyBlocksToBusy(busyBlocks), ...eventBusy],
     })
 
     if (!validSlots.includes(startDate.toISOString())) {
