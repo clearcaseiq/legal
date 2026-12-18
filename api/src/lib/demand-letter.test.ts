@@ -16,6 +16,7 @@ vi.mock('openai', () => ({
 
 import {
   acceptNarratedSection,
+  acceptEvidenceNarration,
   buildDemandLetterSections,
   generateDemandLetter,
   moneyMentions,
@@ -136,7 +137,7 @@ describe('buildDemandLetterSections with the case tabs', () => {
     expect(letter).toContain('Defendant ran the red light')
     expect(letter).toContain('Bob Driver admitted fault.')
     expect(letter).toContain('Report No. LA-778')
-    expect(letter).toContain('2 independent witnesses corroborate')
+    expect(letter).toContain('2 potential witnesses are identified')
   })
 
   it('quotes approved witness excerpts, attributed by name', () => {
@@ -156,7 +157,7 @@ describe('buildDemandLetterSections with the case tabs', () => {
       },
     })
     expect(withQuotes).toContain('- Witness Jane Ruiz stated: \u201cThe truck had a red light and never slowed down.\u201d')
-    expect(withQuotes).toContain('- An independent witness stated: \u201cOur client was stopped when she was hit.\u201d')
+    expect(withQuotes).toContain('- A witness stated: \u201cOur client was stopped when she was hit.\u201d')
     expect(withQuotes).not.toContain('Witness Blank')
     expect(letter).not.toContain('stated: \u201c')
   })
@@ -268,6 +269,53 @@ describe('acceptNarratedSection', () => {
   })
 })
 
+describe('evidence-grounded demand drafting', () => {
+  it('does not turn model speculation into a liability finding or impact statement', () => {
+    const sections = buildDemandLetterSections({
+      ...baseInput,
+      analysis: { liabilityOutline: 'Liability is clear.', demandPackage: { damageSummary: 'Unable to work for six months.' } },
+    })
+    expect(sections.liability).not.toContain('Liability is clear')
+    expect(sections.painAndSuffering).not.toContain('Unable to work')
+  })
+
+  it('reports recorded symptoms without inventing functional limitations', () => {
+    const sections = buildDemandLetterSections({
+      ...baseInput,
+      caseRecord: { medical: { entries: [], status: { symptoms: ['neck stiffness'] } } },
+    })
+    expect(sections.painAndSuffering).toContain('neck stiffness')
+    expect(sections.painAndSuffering).not.toContain('missed work')
+  })
+
+  it('adds a chronological medical narrative only for source-linked diagnoses', () => {
+    const sections = buildDemandLetterSections({
+      ...baseInput,
+      caseRecord: {
+        medical: { entries: [
+          { provider: 'City ER', visitType: 'er', startDate: '2026-03-03', endDate: null, diagnosis: 'Neck strain', sourceFileId: 'one', sourcePage: 2 },
+          { provider: 'Bay Ortho', visitType: 'follow_up', startDate: '2026-03-20', endDate: null, diagnosis: 'Cervical strain', sourceFileId: 'two', sourcePage: 4 },
+        ] },
+        exhibits: [
+          { number: 1, section: 'treatment', label: 'ER record', fileId: 'one' },
+          { number: 2, section: 'treatment', label: 'Ortho record', fileId: 'two' },
+        ],
+      },
+    })
+    expect(sections.treatmentTimeline).toContain('record from City ER lists Neck strain (Ex. 1, p. 2).')
+    expect(sections.treatmentTimeline).toContain('record from Bay Ortho lists Cervical strain (Ex. 2, p. 4).')
+  })
+
+  it('rejects new numeric facts, amounts, and invented pinpoint citations', () => {
+    const original = 'The case record identifies a collision at an intersection.'
+    const evidence = 'A police report (Ex. 3, p. 2) identifies the intersection.'
+    expect(acceptEvidenceNarration(original, 'The report describes a collision involving 4 vehicles.', evidence)).toBe(original)
+    expect(acceptEvidenceNarration(original, 'The collision is described in Ex. 3, p. 9.', evidence)).toBe(original)
+    expect(acceptEvidenceNarration(original, 'The claimant incurred $3 in charges at the intersection.', evidence)).toBe(original)
+    expect(acceptEvidenceNarration(original, 'The police report (Ex. 3, p. 2) identifies the intersection.', evidence)).toContain('Ex. 3, p. 2')
+  })
+})
+
 describe('narrateDemandLetter', () => {
   beforeEach(() => {
     createCompletion.mockReset()
@@ -284,7 +332,7 @@ describe('narrateDemandLetter', () => {
               intro: 'We represent the claimant in this matter and write to demand settlement of the claim in full.',
               accidentSummary: 'Your insured struck our client from behind while she was stopped at a red light.',
               liability:
-                'Your insured owed a duty of care, breached it by failing to stop, and caused every injury described below.',
+                'The account of the rear-end collision should be evaluated alongside the evidence when assessing responsibility.',
               painAndSuffering:
                 'Our client endured months of pain that disrupted her work, her sleep, and her time with her family.',
             }),
@@ -298,7 +346,8 @@ describe('narrateDemandLetter', () => {
 
     expect(result.source).toBe('ai')
     expect(createCompletion.mock.calls[0]?.[0]?.model).toBe('gpt-4o')
-    expect(result.sections.liability).toContain('breached it by failing to stop')
+    expect(result.sections.liability).toContain('assessing responsibility')
+    expect(result.sections.painAndSuffering).toBe(sections.painAndSuffering)
     // Numeric sections are never sent for rewriting, so they must be untouched.
     expect(result.sections.medicalBills).toBe(sections.medicalBills)
     expect(result.sections.damagesSummary).toEqual(sections.damagesSummary)
@@ -311,6 +360,7 @@ describe('narrateDemandLetter', () => {
         {
           message: {
             content: JSON.stringify({
+              intro: 'We represent the claimant in this matter and write to demand settlement of the claim in full.',
               liability: 'Our client has incurred $250,000 in damages and your insured is plainly at fault for all of it.',
               painAndSuffering:
                 'Our client endured months of pain that disrupted her work, her sleep, and her time with her family.',
@@ -324,7 +374,7 @@ describe('narrateDemandLetter', () => {
     const result = await narrateDemandLetter(sections, context)
 
     expect(result.sections.liability).toBe(sections.liability)
-    expect(result.sections.painAndSuffering).toContain('disrupted her work')
+    expect(result.sections.painAndSuffering).toBe(sections.painAndSuffering)
     expect(renderDemandLetter(result.sections)).not.toContain('$250,000')
   })
 
