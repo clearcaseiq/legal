@@ -126,6 +126,14 @@ export async function buildMedicalOverview(assessmentId: string, opts: { canShar
   if (pendingVisits) {
     gaps.push({ key: 'pending_visits', label: `${pendingVisits} visit${pendingVisits === 1 ? '' : 's'} found in the records to review`, severity: 'high', tab: 'evidence' })
   }
+  for (const bill of summary.heldBackBills ?? []) {
+    gaps.push({
+      key: `bill_names_someone_else:${bill.fileId}`,
+      label: `${bill.fileName} ($${bill.amount.toLocaleString('en-US')}) names ${bill.documentName || 'someone else'}, not the client. Confirm on the Documents tab that it belongs to this case to read its charges.`,
+      severity: 'high',
+      tab: 'bills',
+    })
+  }
   if (pendingCharges.length) {
     gaps.push({ key: 'pending_charges', label: `${pendingCharges.length} charge${pendingCharges.length === 1 ? '' : 's'} found on bills to review`, severity: 'high', tab: 'bills' })
   }

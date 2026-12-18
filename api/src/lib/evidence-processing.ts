@@ -15,7 +15,7 @@ import {
   shouldFlagForReview,
   type VisionRelevanceResult,
 } from './evidence-vision'
-import { checkDocumentIdentity } from './claimant-identity-check'
+import { carryConfirmation, checkDocumentIdentity, parseIdentityCheck } from './claimant-identity-check'
 import { FINDING_CATEGORIES, generateDocumentFindings } from './document-findings'
 import {
   careDates,
@@ -1010,12 +1010,15 @@ export async function processEvidenceFileForExtraction(fileId: string) {
     // against the category the file ends up in, not the one it arrived with, so
     // a texted record promoted out of `other` is still compared — that path is
     // the one where nobody chose a category and nobody verified a sender.
-    const identityCheck = await checkDocumentIdentity({
-      assessmentId: evidenceFile.assessmentId,
-      category: nextCategory || evidenceFile.category,
-      documentName: extractedData.patientName,
-      documentText: ocrText,
-    })
+    const identityCheck = carryConfirmation(
+      parseIdentityCheck(evidenceFile.identityCheck),
+      await checkDocumentIdentity({
+        assessmentId: evidenceFile.assessmentId,
+        category: nextCategory || evidenceFile.category,
+        documentName: extractedData.patientName,
+        documentText: ocrText,
+      }),
+    )
 
     const manualReview =
       !ocrText ||

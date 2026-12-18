@@ -7,6 +7,7 @@ import { prisma } from './prisma'
 import type { Prisma } from '@prisma/client'
 import { analyzeClinicalCodes } from './clinical-codes'
 import { isAttorneyOwnedCase } from './attorney-case-origin'
+import { isHardIdentityMismatch, parseIdentityCheck } from './claimant-identity-check'
 import {
   deriveTreatmentPosture,
   isPlausibleTreatmentDate,
@@ -53,6 +54,8 @@ export interface MedicalChronologySummary {
   billedTotal: number
   /** Where `billedTotal` came from: uploaded bills, chronology amounts, or the client's intake answer. */
   billedSource?: 'bills' | 'timeline' | 'intake' | null
+  /** Bills left out of `billedTotal` because they name someone other than the client. */
+  heldBackBills?: Array<{ fileId: string; fileName: string; documentName: string; amount: number }>
   treatmentGaps: { startDate: string; endDate: string; gapDays: number }[]
   firstTreatmentDate: string | null
   lastTreatmentDate: string | null
@@ -625,9 +628,11 @@ export async function buildMedicalChronologySummary(
         facts: true,
         evidenceFiles: {
           select: {
+            id: true,
             category: true,
             originalName: true,
             aiSummary: true,
+            identityCheck: true,
             extractedData: {
               take: 1,
               select: {
@@ -673,6 +678,7 @@ export async function buildMedicalChronologySummary(
   const imaging = new Set<string>()
   const providers = new Set<string>()
   let billedTotal = 0
+  const heldBackBills: NonNullable<MedicalChronologySummary['heldBackBills']> = []
 
   for (const file of evidenceFiles) {
     const ex = file.extractedData?.[0]
@@ -692,7 +698,14 @@ export async function buildMedicalChronologySummary(
       imaging.add(file.originalName || entities.visitType || 'Imaging study')
     }
     if (file.category === 'bills' && typeof ex?.totalAmount === 'number') {
-      billedTotal += ex.totalAmount
+      const check = parseIdentityCheck(file.identityCheck)
+      if (isHardIdentityMismatch(file.category, check)) {
+        if (ex.totalAmount > 0) {
+          heldBackBills.push({ fileId: file.id, fileName: file.originalName || 'Bill', documentName: check?.documentName || '', amount: Math.round(ex.totalAmount) })
+        }
+      } else {
+        billedTotal += ex.totalAmount
+      }
     }
   }
 
@@ -769,6 +782,7 @@ export async function buildMedicalChronologySummary(
     surgeries: [...surgeries],
     billedTotal: Math.round(billedTotal),
     billedSource,
+    heldBackBills,
     treatmentGaps: preparation.treatmentGaps,
     firstTreatmentDate: treatmentDates[0] || null,
     lastTreatmentDate: treatmentDates[treatmentDates.length - 1] || null,

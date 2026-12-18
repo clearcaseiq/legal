@@ -7,8 +7,10 @@ import { resetUniversalPrismaMock } from '../test/universalPrismaMock'
 import {
   checkDocumentIdentity,
   claimantNameForAssessment,
+  carryConfirmation,
   claimantNamedInText,
   compareToClaimant,
+  confirmIdentity,
   nameTokens,
   parseIdentityCheck,
 } from './claimant-identity-check'
@@ -109,6 +111,22 @@ describe('finding the claimant in a report that names several people', () => {
 
   it('counts a repeated name once', () => {
     expect(claimantNamedInText(report, 'Maria Marteen Marteen')).toBe('mismatch')
+  })
+})
+
+describe('an attorney confirming a flagged document', () => {
+  const flagged = { verdict: 'mismatch' as const, documentName: 'John Michael Doe', claimantName: 'Maria Marteen', checkedAt: '2026-12-18T00:00:00Z' }
+
+  it('turns the flag into a match and records who confirmed it', () => {
+    const confirmed = confirmIdentity(flagged, 'Sridhar Reddy', new Date('2026-12-18T06:00:00Z'))
+    expect(confirmed).toMatchObject({ verdict: 'match', documentName: 'John Michael Doe', confirmedBy: 'Sridhar Reddy', confirmedAt: '2026-12-18T06:00:00.000Z' })
+  })
+
+  it('survives a re-read while the document prints the same name, but not a different one', () => {
+    const confirmed = confirmIdentity(flagged, 'Sridhar Reddy')
+    expect(carryConfirmation(confirmed, { ...flagged, documentName: 'JOHN MICHAEL DOE' })?.verdict).toBe('match')
+    expect(carryConfirmation(confirmed, { ...flagged, documentName: 'Jane Roe' })?.verdict).toBe('mismatch')
+    expect(carryConfirmation(null, flagged)?.verdict).toBe('mismatch')
   })
 })
 

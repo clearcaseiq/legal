@@ -62,6 +62,28 @@ export interface IdentityCheck {
   claimantName: string
   reason?: UnverifiedReason | MismatchReason
   checkedAt: string
+  /**
+   * Set when an attorney confirmed a flagged document belongs to this client
+   * (a guardian's name on a minor's bill, a legal name change). The verdict is
+   * then `match`; the name the document printed is kept for the record.
+   */
+  confirmedBy?: string
+  confirmedAt?: string
+}
+
+/** An attorney's confirmation that a flagged document is this client's. */
+export function confirmIdentity(check: IdentityCheck, confirmedBy: string, at = new Date()): IdentityCheck {
+  return { ...check, verdict: 'match', reason: undefined, confirmedBy, confirmedAt: at.toISOString() }
+}
+
+/**
+ * A re-read keeps an earlier attorney confirmation while the document still
+ * prints the same name; a different name read off it needs a fresh look.
+ */
+export function carryConfirmation(previous: IdentityCheck | null, next: IdentityCheck | null): IdentityCheck | null {
+  if (!next || !previous?.confirmedAt || next.verdict !== 'mismatch') return next
+  const same = nameTokens(previous.documentName).join(' ') === nameTokens(next.documentName).join(' ')
+  return same ? { ...next, verdict: 'match', reason: undefined, confirmedBy: previous.confirmedBy, confirmedAt: previous.confirmedAt } : next
 }
 
 /**
