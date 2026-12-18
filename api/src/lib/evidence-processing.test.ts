@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { buildStructuredMedicalEvents, extractPatientName, shouldAutoProcessEvidence } from './evidence-processing'
+import { buildStructuredMedicalEvents, computeDocumentTotal, extractPatientName, shouldAutoProcessEvidence } from './evidence-processing'
+
+describe('computeDocumentTotal', () => {
+  it('reads an invoice total written in USD without a dollar sign', () => {
+    const ocr =
+      'CITYVIEW MEDICAL BILL / INVOICE AMOUNT DUE USD 50,000.00 DESCRIPTION OF SERVICES QUANTITY UNIT PRICE (USD) TOTAL (USD) ' +
+      'Emergency Room Evaluation 1 3,000.00 3,000.00 CT Scan 1 7,500.00 7,500.00'
+    expect(computeDocumentTotal(ocr, [])).toBe(50000)
+  })
+
+  it('still prefers a labeled dollar total over summing line items', () => {
+    expect(computeDocumentTotal('Office visit $200\nX-ray $300\nTotal due: $500', ['$200', '$300', '$500'])).toBe(500)
+  })
+})
 
 describe('extractPatientName on insurance cards', () => {
   it('reads a name on the line after its label', () => {

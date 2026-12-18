@@ -68,11 +68,11 @@ export default function CaseRosePanel({ leadId, tasks, reloadTasks, onGoTasks }:
     setApproving(true)
     try {
       const res = await approveAllLeadTasks(leadId)
-      flash('ok', `Approved ${res.approved} task${res.approved === 1 ? '' : 's'} for this case.`)
+      flash('ok', `Added ${res.approved} task${res.approved === 1 ? '' : 's'} to this case.`)
       await reloadTasks()
       setCoachKey((k) => k + 1)
     } catch (err: any) {
-      flash('err', err?.response?.data?.error || 'Failed to approve tasks.')
+      flash('err', err?.response?.data?.error || 'Failed to add tasks.')
     } finally {
       setApproving(false)
     }
@@ -104,7 +104,7 @@ export default function CaseRosePanel({ leadId, tasks, reloadTasks, onGoTasks }:
                 className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-60"
               >
                 {approving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <BadgeCheck className="h-3.5 w-3.5" />}
-                Approve pending ({pendingReview.length})
+                Add all suggested tasks ({pendingReview.length})
               </button>
             ) : null}
             <button

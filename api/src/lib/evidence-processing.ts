@@ -511,7 +511,7 @@ export function buildStructuredMedicalEvents(params: {
 }
 
 const parseMoney = (raw: string): number => {
-  const num = parseFloat(String(raw).replace(/[$,\s]/g, ''))
+  const num = parseFloat(String(raw).replace(/US\$|USD|[$,\s]/gi, ''))
   return Number.isFinite(num) ? num : 0
 }
 
@@ -521,13 +521,13 @@ const parseMoney = (raw: string): number => {
  * has explicitly labeled totals ("Total", "Amount Due", "Balance Due", etc.) we use the
  * largest labeled figure; otherwise we fall back to summing all detected amounts.
  */
-function computeDocumentTotal(ocrText: string, dollarAmounts: string[]): number {
+export function computeDocumentTotal(ocrText: string, dollarAmounts: string[]): number {
   // The amount frequently lands on the line *after* its label — Word/DOCX tables
   // and OCR both emit "TOTAL MEDICAL BILLS\n$20,120" as separate lines. Allowing
   // the gap to span newlines (bounded) lets the grand total win over summing every
   // line item (which double-counts line items + the printed total + cost ranges).
   const labeledTotalRegex =
-    /(grand total|total economic damages|total lost wages|total charges|total billed|total medical(?: bills)?|total due|total amount|amount due|balance due|patient balance|total)[^$]{0,40}\$\s*([\d,]+(?:\.\d{1,2})?)/gi
+    /(grand total|total economic damages|total lost wages|total charges|total billed|total medical(?: bills)?|total due|total amount|amount due|balance due|patient balance|total)[^$]{0,40}?(?:US\$|\$|USD)\s*([\d,]+(?:\.\d{1,2})?)/gi
   const labeledTotals: number[] = []
   let match: RegExpExecArray | null
   while ((match = labeledTotalRegex.exec(ocrText)) !== null) {
@@ -741,7 +741,8 @@ function matchGroup(text: string, re: RegExp): string[] {
 
 async function processExtractedData(ocrText: string, category: string, originalName: string): Promise<any> {
   try {
-    const moneyRegex = /\$[\d,]+\.?\d*/g
+    // Invoices printed for international billing systems write "USD 50,000.00" with no "$".
+    const moneyRegex = /(?:US\$|\$|USD\s?)[\d,]+\.?\d*/gi
     const dollarAmounts = ocrText.match(moneyRegex) || []
 
     const dates = [...new Set(findDateStrings(ocrText))]

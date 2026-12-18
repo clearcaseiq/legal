@@ -51,6 +51,8 @@ export interface MedicalChronologySummary {
   imaging: string[]
   surgeries: string[]
   billedTotal: number
+  /** Where `billedTotal` came from: uploaded bills, chronology amounts, or the client's intake answer. */
+  billedSource?: 'bills' | 'timeline' | 'intake' | null
   treatmentGaps: { startDate: string; endDate: string; gapDays: number }[]
   firstTreatmentDate: string | null
   lastTreatmentDate: string | null
@@ -735,11 +737,16 @@ export async function buildMedicalChronologySummary(
   }
 
   // Bills fallback: sum timeline event amounts when no bill totals were extracted.
+  let billedSource: MedicalChronologySummary['billedSource'] = billedTotal > 0 ? 'bills' : null
   if (billedTotal === 0) {
     billedTotal = timeline.reduce((sum, e) => sum + (typeof e.amount === 'number' ? e.amount : 0), 0)
+    if (billedTotal > 0) billedSource = 'timeline'
   }
   const factMedCharges = Number(facts?.damages?.med_charges) || 0
-  if (billedTotal === 0 && factMedCharges > 0) billedTotal = factMedCharges
+  if (billedTotal === 0 && factMedCharges > 0) {
+    billedTotal = factMedCharges
+    billedSource = 'intake'
+  }
 
   const treatmentDates = timeline
     .filter((e) => (e.source === 'treatment' || e.source === 'medical_record') && e.date)
@@ -761,6 +768,7 @@ export async function buildMedicalChronologySummary(
     imaging: [...imaging],
     surgeries: [...surgeries],
     billedTotal: Math.round(billedTotal),
+    billedSource,
     treatmentGaps: preparation.treatmentGaps,
     firstTreatmentDate: treatmentDates[0] || null,
     lastTreatmentDate: treatmentDates[treatmentDates.length - 1] || null,

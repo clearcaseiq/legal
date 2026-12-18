@@ -5665,9 +5665,9 @@ function TasksPanel({
                   onClick={() => void setApproval(t, true)}
                   disabled={rowBusy}
                   className={`${taskActionBtn} bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50`}
-                  title="Approve: assign it and make it live"
+                  title="Add Task: assign it and make it live"
                 >
-                  <BadgeCheck className="h-3.5 w-3.5 shrink-0" /> Approve
+                  <BadgeCheck className="h-3.5 w-3.5 shrink-0" /> Add Task
                 </button>
               )
             }

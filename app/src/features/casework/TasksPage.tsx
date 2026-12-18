@@ -708,9 +708,9 @@ export default function TasksPage() {
                 onClick={() => void setTaskApproval(r, true)}
                 disabled={busyId === r.id}
                 className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
-                title="Approve: assign it and make it live"
+                title="Add Task: assign it and make it live"
               >
-                <BadgeCheck className="h-3.5 w-3.5" /> Approve
+                <BadgeCheck className="h-3.5 w-3.5" /> Add Task
               </button>
             ) : null}
             {r.reviewStatus === 'approved' && r.leadId && !viewingCompleted ? (

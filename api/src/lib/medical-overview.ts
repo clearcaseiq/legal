@@ -130,7 +130,16 @@ export async function buildMedicalOverview(assessmentId: string, opts: { canShar
     gaps.push({ key: 'pending_charges', label: `${pendingCharges.length} charge${pendingCharges.length === 1 ? '' : 's'} found on bills to review`, severity: 'high', tab: 'bills' })
   }
   if (summary.billedTotal > 0 && confirmedCharges === 0 && !pendingCharges.length) {
-    gaps.push({ key: 'charges_unverified', label: `$${summary.billedTotal.toLocaleString('en-US')} read from bills is not in the damages ledger yet`, severity: 'high', tab: 'bills' })
+    const amount = `$${summary.billedTotal.toLocaleString('en-US')}`
+    gaps.push({
+      key: 'charges_unverified',
+      label:
+        summary.billedSource === 'intake'
+          ? `${amount} in medical charges was reported by the client at intake; no bill total has been read yet`
+          : `${amount} read from bills is not in the damages ledger yet`,
+      severity: 'high',
+      tab: 'bills',
+    })
   }
   if (visitsFound > 0 && confirmedEntries.length === 0 && !pendingVisits) {
     gaps.push({ key: 'visits_unconfirmed', label: 'Treatment found in the records has not been added to the timeline', severity: 'high', tab: 'treatment' })

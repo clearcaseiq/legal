@@ -150,6 +150,21 @@ export function compareToClaimant(
   return shared ? 'match' : 'mismatch'
 }
 
+/**
+ * Whether text naming many people names the claimant. A shared first name alone
+ * is not enough — a report on Maria Marteen that lists a witness "Maria
+ * Gonzalez" does not name her — so the surname must appear, or at least two of
+ * the claimant's names (a record filed under a maiden name still carries the
+ * first and middle). A one-word name can only be matched on that word.
+ */
+function namesClaimant(tokens: Set<string>, claimantTokens: string[]): boolean {
+  const distinct = [...new Set(claimantTokens)]
+  if (distinct.length === 1) return tokens.has(distinct[0])
+  const surname = distinct[distinct.length - 1]
+  if (tokens.has(surname)) return true
+  return distinct.filter((t) => tokens.has(t)).length >= 2
+}
+
 /** `plaintiffContext.firstName/lastName` out of the facts blob. */
 function nameFromFacts(raw: string | null | undefined): string {
   if (!raw) return ''
@@ -158,8 +173,10 @@ function nameFromFacts(raw: string | null | undefined): string {
       plaintiffContext?: { firstName?: unknown; lastName?: unknown }
     }
     const first = typeof facts?.plaintiffContext?.firstName === 'string' ? facts.plaintiffContext.firstName : ''
-    const last = typeof facts?.plaintiffContext?.lastName === 'string' ? facts.plaintiffContext.lastName : ''
-    return [first, last].filter(Boolean).join(' ').trim()
+    const last = typeof facts?.plaintiffContext?.lastName === 'string' ? facts.plaintiffContext.lastName.trim() : ''
+    // Intake sometimes stores the full name in firstName as well ("Maria Marteen" + "Marteen").
+    const firstHasLast = last && first.trim().toLowerCase().endsWith(` ${last.toLowerCase()}`)
+    return [first.trim(), firstHasLast ? '' : last].filter(Boolean).join(' ').trim()
   } catch {
     // A case whose facts will not parse simply has no name to compare against,
     // which costs a check rather than failing an upload.
@@ -261,8 +278,8 @@ export function isHardIdentityMismatch(
 const MIN_PRESENCE_TEXT_CHARS = 25
 
 /**
- * Pure core of the whole-text check. Same lax rule as `compareToClaimant`: one
- * shared name token anywhere in the text counts as named.
+ * Pure core of the whole-text check. Stricter than `compareToClaimant`: a
+ * single extracted name is one person, but a page of text names many.
  */
 export function claimantNamedInText(
   text: string | null | undefined,
@@ -271,8 +288,7 @@ export function claimantNamedInText(
   const claimantTokens = nameTokens(claimantName)
   if (claimantTokens.length === 0) return null
   if (String(text ?? '').replace(/[^a-z]/gi, '').length < MIN_PRESENCE_TEXT_CHARS) return null
-  const textTokens = new Set(nameTokens(text))
-  return claimantTokens.some((token) => textTokens.has(token)) ? 'match' : 'mismatch'
+  return namesClaimant(new Set(nameTokens(text)), claimantTokens) ? 'match' : 'mismatch'
 }
 
 async function checkClaimantNamedInText(

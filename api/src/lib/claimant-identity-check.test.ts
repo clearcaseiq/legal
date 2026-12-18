@@ -7,6 +7,7 @@ import { resetUniversalPrismaMock } from '../test/universalPrismaMock'
 import {
   checkDocumentIdentity,
   claimantNameForAssessment,
+  claimantNamedInText,
   compareToClaimant,
   nameTokens,
   parseIdentityCheck,
@@ -93,6 +94,24 @@ describe('comparing a document name to the claimant', () => {
   })
 })
 
+describe('finding the claimant in a report that names several people', () => {
+  const report =
+    'POLICE INCIDENT REPORT WITNESSES Robert Lee Saw Party #2 run the red light. Maria Gonzalez Confirms collision in intersection. Officer David Johnson'
+
+  it('does not count a witness who shares only the first name', () => {
+    expect(claimantNamedInText(report, 'Maria Marteen')).toBe('mismatch')
+  })
+
+  it('matches on the surname, or on two of the claimant names', () => {
+    expect(claimantNamedInText(`${report} DRIVER 1 MARTEEN, M`, 'Maria Marteen')).toBe('match')
+    expect(claimantNamedInText('Party 1: Maria Elena Ortiz, driver of vehicle one, traveling north', 'Maria Elena Marteen')).toBe('match')
+  })
+
+  it('counts a repeated name once', () => {
+    expect(claimantNamedInText(report, 'Maria Marteen Marteen')).toBe('mismatch')
+  })
+})
+
 describe('finding the claimant a case belongs to', () => {
   it('prefers the name recorded in facts', async () => {
     onCase(assessment({ firstName: 'Dana', lastName: 'Reyes', userFirstName: 'Guest' }))
@@ -102,6 +121,11 @@ describe('finding the claimant a case belongs to', () => {
   it('falls back to the owning user when facts carry no name', async () => {
     onCase(assessment({ facts: null, userFirstName: 'Dana', userLastName: 'Reyes' }))
     await expect(claimantNameForAssessment('asm-1')).resolves.toBe('Dana Reyes')
+  })
+
+  it('does not repeat a last name already stored in the first-name field', async () => {
+    onCase(assessment({ firstName: 'Maria Marteen', lastName: 'Marteen' }))
+    await expect(claimantNameForAssessment('asm-1')).resolves.toBe('Maria Marteen')
   })
 
   it('returns nothing rather than throwing when facts will not parse', async () => {
