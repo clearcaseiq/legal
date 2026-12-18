@@ -14,10 +14,9 @@
  * discarded. With no API key, or on any failure, the deterministic text stands.
  */
 import { logger } from './logger'
-import { getLlmChatClient, LLM_CHAT_MODEL } from './llm-client'
+import { resolveLlmDemandCandidates, llmChatCompleteWithFallback } from './llm-client'
 import { withLlmSubject } from './llm-deidentify'
 import { loadLlmSubject } from './llm-subject'
-const openai = getLlmChatClient()
 
 export type DemandMode = 'represented' | 'pro_se'
 
@@ -627,7 +626,7 @@ export function buildDemandLetterSections({
     'LOST WAGES',
     lostWages > 0
       ? `${clientSubjectCap} incurred ${money(lostWages)} in lost earnings as a result of this incident and the resulting treatment and recovery. Wage-loss documentation (employer verification and/or pay records) is available upon request and incorporated herein by reference.`
-      : `${clientSubjectCap} experienced lost time from work as a result of this incident. Supporting wage-loss documentation will be provided.`,
+      : `No past wage-loss amount is included in this demand.`,
     ...(wageItems.length > 1 || (wageItems.length === 1 && wageItems[0].provider) ? wageItems.map(line) : []),
     ...(capacityItems.length
       ? [`${isPro ? 'My' : 'Our client\u2019s'} future earning capacity has also been diminished by ${money(earningCapacity)}:`, ...capacityItems.map(line)]
@@ -726,7 +725,7 @@ export function buildDemandLetterSections({
     painAndSuffering: record.impactStatement?.trim()
       ? [`${injuryClause}${treatmentSpanClause}`, record.impactStatement.trim()].join('\n\n')
       : [
-          `${injuryClause}${treatmentSpanClause} These injuries caused our client substantial physical pain, emotional distress, and disruption to daily activities, work, and quality of life. The course of treatment, the nature of the injuries, and their ongoing effects fully justify a meaningful award for non-economic damages.`,
+          `${injuryClause}${treatmentSpanClause} The nature of the reported injuries and the documented course of treatment should be considered in evaluating non-economic damages.`,
           painSufferingNarrative,
         ]
           .filter((s) => s && s.trim())
@@ -898,6 +897,9 @@ ${sections.painAndSuffering}
 
 Rules, all mandatory:
 - Do NOT introduce any dollar amount, date, diagnosis, provider name, or fact that is not already in the text you were given. If a figure is not shown to you, it does not exist.
+- Distinguish reported allegations from established findings. Do not increase the certainty of liability, causation, severity, prognosis, or treatment needs beyond the supplied text.
+- Do not infer pain, emotional distress, disability, missed work, or daily-life limitations from an injury label alone. If the record does not support an impact, use neutral language.
+- Treat attorney guidance and firm style as writing instructions only, not as evidence of a new fact.
 - Do NOT state or imply a settlement figure. The demand amount appears elsewhere in the letter.
 - Do NOT add headings, labels, bullet points, or a signature block.
 - Keep each section roughly its current length; write in prose paragraphs.
@@ -938,7 +940,8 @@ export async function narrateDemandLetter(
   sections: DemandLetterSections,
   context: DemandNarrationContext,
 ): Promise<NarratedDemandLetter> {
-  if (!openai) return { sections, source: 'deterministic' }
+  const candidates = resolveLlmDemandCandidates()
+  if (!candidates.length) return { sections, source: 'deterministic' }
 
   // Figures anywhere in the deterministic draft are fair game to restate; any
   // other amount is fabricated.
@@ -946,25 +949,32 @@ export async function narrateDemandLetter(
   const subject = await loadLlmSubject(context.assessmentId)
 
   try {
-    const completion = await openai.chat.completions.create(withLlmSubject({
-      model: LLM_CHAT_MODEL,
-      messages: [
-        {
-          role: 'system',
-          content:
-            'You are a senior personal-injury attorney. Always respond with valid JSON as specified. Never fabricate facts, dates, or figures.',
-        },
-        { role: 'user', content: buildNarrationPrompt(sections, context) },
-      ],
-      temperature: 0.4,
-      max_tokens: 1600,
-      response_format: { type: 'json_object' },
-    }, subject))
+    const { result: parsed, resolved } = await llmChatCompleteWithFallback({
+      kind: 'demand-narration',
+      candidates,
+      run: async ({ client, model }) => {
+        const completion = await client.chat.completions.create(withLlmSubject({
+          model,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'You are a senior personal-injury attorney. Always respond with valid JSON as specified. Never fabricate facts, dates, or figures.',
+            },
+            { role: 'user', content: buildNarrationPrompt(sections, context) },
+          ],
+          temperature: 0.4,
+          max_tokens: 1600,
+          response_format: { type: 'json_object' },
+        }, subject))
 
-    const responseText = completion.choices[0]?.message?.content
-    if (!responseText) throw new Error('Empty response')
-
-    const parsed = JSON.parse(responseText) as Partial<Record<NarrativeSection, unknown>>
+        const responseText = completion.choices[0]?.message?.content
+        if (!responseText) throw new Error('Empty response')
+        const result = JSON.parse(responseText) as Partial<Record<NarrativeSection, unknown>>
+        if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('Invalid demand narration result')
+        return result
+      },
+    })
     const narrated = { ...sections }
     let rewritten = 0
     for (const key of NARRATIVE_SECTIONS) {
@@ -981,7 +991,7 @@ export async function narrateDemandLetter(
       return { sections, source: 'deterministic' }
     }
 
-    logger.info('Narrated demand letter', { assessmentId: context.assessmentId, rewritten })
+    logger.info('Narrated demand letter', { assessmentId: context.assessmentId, rewritten, model: resolved.model })
     return { sections: narrated, source: 'ai' }
   } catch (error: any) {
     logger.warn('Demand narration failed; using deterministic copy', {

@@ -5,7 +5,7 @@ const { createCompletion } = vi.hoisted(() => ({ createCompletion: vi.fn() }))
 // LLM_ALLOW_PHI must be true to exercise the AI narration path; demand narration
 // is clinical and is gated behind the BAA flag (see narrateDemandLetter).
 vi.mock('../env', () => ({
-  ENV: { OPENAI_API_KEY: 'test-openai-key', OPENAI_ANALYSIS_MODEL: 'gpt-4o-mini', LLM_ALLOW_PHI: true },
+  ENV: { OPENAI_API_KEY: 'test-openai-key', OPENAI_ANALYSIS_MODEL: 'gpt-4o-mini', OPENAI_PLANNING_MODEL: 'gpt-4o', LLM_ALLOW_PHI: true },
 }))
 
 vi.mock('openai', () => ({
@@ -297,6 +297,7 @@ describe('narrateDemandLetter', () => {
     const result = await narrateDemandLetter(sections, context)
 
     expect(result.source).toBe('ai')
+    expect(createCompletion.mock.calls[0]?.[0]?.model).toBe('gpt-4o')
     expect(result.sections.liability).toContain('breached it by failing to stop')
     // Numeric sections are never sent for rewriting, so they must be untouched.
     expect(result.sections.medicalBills).toBe(sections.medicalBills)
@@ -347,6 +348,21 @@ describe('narrateDemandLetter', () => {
     })
     const result = await narrateDemandLetter(sections, { ...context, keepSections: ['painAndSuffering'] })
     expect(result.sections.painAndSuffering).toBe(sections.painAndSuffering)
+  })
+
+  it('uses the analysis model if the stronger demand model fails', async () => {
+    createCompletion.mockRejectedValueOnce(new Error('upstream down')).mockResolvedValueOnce({
+      choices: [{ message: { content: JSON.stringify({ intro: 'We represent the claimant in this matter and write to demand settlement of the claim in full.' }) } }],
+    })
+    const result = await narrateDemandLetter(buildDemandLetterSections(baseInput), context)
+    expect(result.source).toBe('ai')
+    expect(createCompletion.mock.calls.map(([body]) => body.model)).toEqual(['gpt-4o', 'gpt-4o-mini'])
+  })
+
+  it('does not invent pain or wage loss when missing from the record', () => {
+    const sections = buildDemandLetterSections({ ...baseInput, facts: { ...facts, damages: {} } })
+    expect(sections.painAndSuffering).not.toContain('emotional distress')
+    expect(sections.lostWages).not.toContain('experienced lost time from work')
   })
 
   it('falls back to the deterministic letter when the model fails', async () => {

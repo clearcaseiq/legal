@@ -166,6 +166,11 @@ export function resolveLlmWritingCandidates(): LlmChatResolved[] {
   return candidatesFor([ENV.OPENAI_WRITING_MODEL, ENV.OPENAI_ANALYSIS_MODEL])
 }
 
+/** Demand drafting uses the stronger planning model by default, without changing routine writing. */
+export function resolveLlmDemandCandidates(): LlmChatResolved[] {
+  return candidatesFor([ENV.OPENAI_WRITING_MODEL || ENV.OPENAI_PLANNING_MODEL, ENV.OPENAI_ANALYSIS_MODEL])
+}
+
 export function resolveLlmWriting(): LlmChatResolved | null {
   return resolveLlmWritingCandidates()[0] ?? null
 }

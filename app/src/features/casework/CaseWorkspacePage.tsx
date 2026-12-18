@@ -469,6 +469,8 @@ export default function CaseWorkspacePage() {
           : { to: '/attorney-dashboard/cases/active', label: 'Active cases' }
   const visibleTabs = isStaff ? TABS.filter((t) => !STAFF_HIDDEN_TABS.has(t)) : TABS
 
+  const activeCaseId = useRef(leadId)
+  activeCaseId.current = leadId
   const [lead, setLead] = useState<any | null>(null)
   const [cc, setCc] = useState<CaseCommandCenter | null>(null)
   // Applied over the fetched case so a contact edit shows immediately, rather
@@ -513,10 +515,11 @@ export default function CaseWorkspacePage() {
     if (!leadId) return
     try {
       const data = await getLeadTasks(leadId, { retries: 0 })
+      if (activeCaseId.current !== leadId) return
       setTasks((Array.isArray(data) ? data : []) as TaskRow[])
       setTasksError(null)
     } catch (err: any) {
-      setTasksError(err?.response?.data?.error || err?.message || 'Could not load tasks')
+      if (activeCaseId.current === leadId) setTasksError(err?.response?.data?.error || err?.message || 'Could not load tasks')
     }
   }, [leadId])
   const reloadTasks = useMemo(() => createEchoSafeRefetch(reloadTasksNow, 1500), [reloadTasksNow])
@@ -532,7 +535,7 @@ export default function CaseWorkspacePage() {
   const reloadContact = useCallback(() => {
     if (!leadId) return
     getClaimantContact(leadId)
-      .then(setContactOverride)
+      .then((contact) => { if (activeCaseId.current === leadId) setContactOverride(contact) })
       .catch(() => {
         /* keep the details already shown */
       })
@@ -546,16 +549,27 @@ export default function CaseWorkspacePage() {
     reloadContact,
   )
 
+  // The initial load, overview refresh, realtime and polling may all overlap.
+  // Share a single command-center request for the current case.
+  const requestCommandCenter = useMemo(() => {
+    let inFlight: Promise<CaseCommandCenter> | null = null
+    return () => {
+      if (!inFlight && leadId) {
+        inFlight = getLeadCommandCenter(leadId, { retries: 0 }).finally(() => { inFlight = null })
+      }
+      return inFlight
+    }
+  }, [leadId])
   const reloadCc = useCallback(async (signal?: AbortSignal) => {
     if (!leadId) return
     try {
-      const center = await getLeadCommandCenter(leadId, { retries: 0, signal })
-      if (signal?.aborted) return
+      const center = await requestCommandCenter()
+      if (!center || signal?.aborted || activeCaseId.current !== leadId) return
       setCc(center)
     } catch {
       /* command center optional */
     }
-  }, [leadId])
+  }, [leadId, requestCommandCenter])
 
   // The header metrics come from the command center; the plaintiff can change
   // the inputs (insurance, damages, uploads) while this page is open.
@@ -580,6 +594,11 @@ export default function CaseWorkspacePage() {
     setLoading(true)
     setNotFound(false)
     setError(null)
+    setCc(null)
+    setLead(null)
+    setContactOverride(null)
+    setTasks([])
+    setTasksError(null)
     const mark = (label: string) => markCaseLoad(leadId, label)
     mark('start')
 
@@ -596,9 +615,8 @@ export default function CaseWorkspacePage() {
       .catch((err: any) => {
         if (!cancelled) setTasksError(err?.response?.data?.error || err?.message || 'Could not load tasks')
       })
-    getLeadCommandCenter(leadId, { retries: 0 })
-      .then((center) => {
-        if (cancelled) return
+    requestCommandCenter()?.then((center) => {
+        if (cancelled || activeCaseId.current !== leadId) return
         setCc(center)
         mark('command-center')
       })
@@ -629,7 +647,10 @@ export default function CaseWorkspacePage() {
 
     ;(async () => {
       try {
-        const found = (await fromDashboard) || (await getLead(leadId, { retries: 0 }).catch(() => null as any))
+        const found = (await fromDashboard) || (await getLead(leadId, { retries: 0 }).catch((err) => {
+          if (err?.response?.status === 404) return null
+          throw err
+        }))
         if (cancelled) return
         setLead(found)
         if (!found) setNotFound(true)
@@ -643,7 +664,7 @@ export default function CaseWorkspacePage() {
     return () => {
       cancelled = true
     }
-  }, [leadId])
+  }, [leadId, requestCommandCenter])
 
   useEffect(() => {
     if (leadId && !loading && lead) markCaseLoad(leadId, 'rendered', true)

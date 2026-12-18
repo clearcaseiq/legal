@@ -548,7 +548,9 @@ export default function CaseIntelligencePanel({
           <SummaryStat label="SOL" value={s.sol.daysRemaining != null ? `${s.sol.daysRemaining}d` : 'Confirm'} tone={s.sol.daysRemaining != null && s.sol.daysRemaining < 180 ? 'text-rose-600' : 'text-slate-900'} />
         </div>
 
-        <div className="mt-3 flex flex-wrap gap-1.5">
+        <details className="mt-3">
+          <summary className="cursor-pointer text-xs font-semibold text-brand-700">View collected intake details</summary>
+          <div className="mt-2 flex flex-wrap gap-1.5">
           {intel.known
             .filter((k) => k.key !== 'attorney_interest' && !/attorney interest/i.test(k.label))
             .map((k) => (
@@ -558,7 +560,8 @@ export default function CaseIntelligencePanel({
               <span className="font-semibold capitalize text-slate-800">{k.value}</span>
             </span>
           ))}
-        </div>
+          </div>
+        </details>
       </CollapsibleSection>
 
       {intel.gaps.length > 0 && (
