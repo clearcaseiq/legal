@@ -10,6 +10,7 @@ import {
   downloadLeadLetterPdf,
   getLetterTemplates,
   type CaseLetter,
+  type CoverEmailDraft,
   type LetterCheck,
   type LetterDelivery,
   type LetterFact,
@@ -64,7 +65,7 @@ export default function LetterComposerModal({
   /** Changing this reloads the prefilled letter (e.g. toggling lien language). */
   previewKey?: string
   /** templateId is a firm template to start from; null means the built-in letter. */
-  loadPreview: (templateId: string | null) => Promise<LetterPreview>
+  loadPreview: (templateId: string | null) => Promise<LetterPreview & { email?: CoverEmailDraft }>
   onSend: (payload: LetterDelivery) => Promise<SendResult>
   onSent: (result: SendResult, message: string) => void
   onClose: () => void
@@ -90,6 +91,10 @@ export default function LetterComposerModal({
   const [facts, setFacts] = useState<LetterFact[]>([])
   const [recommendation, setRecommendation] = useState<string | null>(null)
   const [ack, setAck] = useState(false)
+  const [coverEmail, setCoverEmail] = useState<CoverEmailDraft | null>(null)
+  const [emailSubject, setEmailSubject] = useState('')
+  const [emailBody, setEmailBody] = useState('')
+  const [tab, setTab] = useState<'email' | 'letter'>('email')
 
   useEffect(() => {
     if (!templateUse) return
@@ -122,6 +127,11 @@ export default function LetterComposerModal({
         setTestDocuments(p.testDocuments || [])
         setFacts(p.facts || [])
         setRecommendation(p.recommendation ?? null)
+        setCoverEmail(p.email ?? null)
+        if (p.email) {
+          setEmailSubject(p.email.subject)
+          setEmailBody(p.email.body)
+        }
         if (!email && p.recipientEmail) setEmail(p.recipientEmail)
       })
       .catch((err) => !cancelled && setError(err?.response?.data?.error || 'Could not build the letter.'))
@@ -165,6 +175,7 @@ export default function LetterComposerModal({
         delivery,
         ...(warnings.length ? { acknowledgeWarnings: ack } : {}),
         ...(delivery === 'email' ? { recipientEmail: email.trim() } : {}),
+        ...(delivery === 'email' && coverEmail ? { emailSubject, emailBody } : {}),
       })
       if (delivery === 'download') {
         await saveLetterPdf(leadId, result.letter.id, `${docLabel.replace(/[^a-z0-9]+/gi, '-')}-${recipientLabel.replace(/[^a-z0-9]+/gi, '-')}.pdf`)
@@ -225,8 +236,47 @@ export default function LetterComposerModal({
           ) : null}
           {controls}
           {!loading && facts.length ? <LetterFacts facts={facts} recommendation={recommendation} /> : null}
+          {!loading && coverEmail ? (
+            <div className="flex gap-1 rounded-lg bg-slate-100 p-1 text-sm" role="tablist">
+              {(['email', 'letter'] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === t}
+                  onClick={() => setTab(t)}
+                  className={`flex-1 rounded-md px-3 py-1.5 font-semibold transition ${tab === t ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                >
+                  {t === 'email' ? (coverEmail.followUp ? 'Follow-up email' : 'Email') : 'Attached letter (PDF)'}
+                </button>
+              ))}
+            </div>
+          ) : null}
           {loading ? (
             <div className="rounded-xl border border-slate-200 px-4 py-10 text-center text-sm text-slate-400">Preparing the letter…</div>
+          ) : coverEmail && tab === 'email' ? (
+            <div className="space-y-2">
+              <label className="block">
+                <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Subject</span>
+                <input
+                  value={emailSubject}
+                  onChange={(e) => setEmailSubject(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-100"
+                />
+              </label>
+              <textarea
+                value={emailBody}
+                onChange={(e) => setEmailBody(e.target.value)}
+                className="h-[40vh] w-full resize-y rounded-xl border border-slate-300 px-4 py-3 text-[13px] leading-relaxed text-slate-800 outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-100"
+                spellCheck
+              />
+              <p className="text-xs text-slate-500">
+                Sent from your firm as a plain letter-style email with the letter of representation attached.{' '}
+                <code className="font-mono text-[11px]">{coverEmail.uploadToken}</code> becomes the carrier's secure upload link; delete
+                that line to leave it out.
+                {coverEmail.followUp ? ' A letter already went to this carrier, so this is written as a follow-up.' : ''}
+              </p>
+            </div>
           ) : (
             <textarea
               value={body}

@@ -464,6 +464,12 @@ model InsuranceDetail {
   insuredParty String? // 'defendant' | 'client'
   coverageType String? // 'liability' | 'um' | 'uim' | 'medpay' | 'other'
 
+  // Who the policy covers. The named insured (policyholder) and the insured
+  // driver may each differ from the defendants (LiabilityDefendant), e.g. an
+  // employee driving a company vehicle.
+  insuredName       String?
+  insuredDriverName String?
+
   // Claim setup with the adjuster.
   claimNumber   String?
   claimStatus   String    @default("not_opened") // not_opened | open | accepted | denied | closed

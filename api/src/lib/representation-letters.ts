@@ -113,6 +113,16 @@ export interface CarrierLetterInput {
   claimNumber?: string | null
   policyNumber?: string | null
   insuredParty?: string | null
+  /** Named insured (policyholder) on the policy record. */
+  insuredName?: string | null
+}
+
+const INSURED_UNKNOWN = 'To be confirmed — please identify'
+
+/** "Your insured" for the reference block: our client on their own policy, else the policyholder. */
+function yourInsured(ctx: LetterContext, ins: CarrierLetterInput): string | null {
+  if (ins.insuredParty === 'client') return ctx.clientName?.trim() || null
+  return ins.insuredName?.trim() || null
 }
 
 const CLAIM_PENDING = 'Pending — please provide'
@@ -147,6 +157,7 @@ export function carrierLetterBody(ctx: LetterContext, ins: CarrierLetterInput): 
     `Attn: ${adjuster || 'Claims Department'}`,
     '',
     `RE: Notice of Representation — ${or(ctx.clientName)}`,
+    `Your insured: ${yourInsured(ctx, ins) || INSURED_UNKNOWN}`,
     `Claim number: ${claimNumber || CLAIM_PENDING}`,
     `Policy number: ${policyNumber || POLICY_UNKNOWN}`,
     `Date of loss: ${or(ctx.dateOfLoss)}`,
@@ -172,6 +183,190 @@ export function carrierLetterBody(ctx: LetterContext, ins: CarrierLetterInput): 
     or(ctx.firmName),
   ]
   return lines.join('\n')
+}
+
+/** Where the secure upload link goes in the cover email; replaced when the email is sent. */
+export const SECURE_UPLOAD_TOKEN = '{{secure_upload_link}}'
+
+/** What the case already knows about this policy, which decides what the cover email asks for. */
+export interface CarrierEmailState {
+  /** Defendants linked to this policy on the case (case parties). */
+  defendantNames: string[]
+  insuredDriverName: string | null
+  decPageOnFile: boolean
+  lorAcknowledged: boolean
+  coverageConfirmed: boolean
+  policyLimitKnown: boolean
+  liabilityDecided: boolean
+  /** The last letter of representation sent to this carrier, if any: the email becomes a follow-up. */
+  priorLetterAt: Date | null
+}
+
+export async function loadCarrierEmailState(insurance: {
+  id: string
+  assessmentId: string
+  insuredDriverName?: string | null
+  lorAcknowledgedAt?: Date | null
+  coverageConfirmed?: boolean | null
+  policyLimit?: number | null
+  liabilityDecision?: string | null
+}): Promise<CarrierEmailState> {
+  const [defendants, decPages, prior] = await Promise.all([
+    (prisma as any).liabilityDefendant.findMany({
+      where: { assessmentId: insurance.assessmentId, insuranceDetailId: insurance.id },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+      select: { name: true },
+    }) as Promise<Array<{ name: string }>>,
+    prisma.insuranceDocument.count({ where: { insuranceDetailId: insurance.id, docType: 'dec_page' } }),
+    prisma.caseLetter.findFirst({
+      where: { insuranceDetailId: insurance.id, kind: 'carrier_lor' },
+      orderBy: { createdAt: 'desc' },
+      select: { createdAt: true },
+    }),
+  ])
+  return {
+    defendantNames: defendants.map((d) => d.name.trim()).filter(Boolean),
+    insuredDriverName: insurance.insuredDriverName?.trim() || null,
+    decPageOnFile: decPages > 0,
+    lorAcknowledged: Boolean(insurance.lorAcknowledgedAt),
+    coverageConfirmed: Boolean(insurance.coverageConfirmed),
+    policyLimitKnown: Boolean(insurance.policyLimit),
+    liabilityDecided: Boolean(insurance.liabilityDecision),
+    priorLetterAt: prior?.createdAt ?? null,
+  }
+}
+
+const sameName = (a: string | null | undefined, b: string | null | undefined) =>
+  Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase())
+
+function attorneySignatureName(name: string): string {
+  const n = name.trim()
+  if (!n) return ''
+  return /\besq\.?$|\besquire\b|,\s*(j\.?d\.?)$/i.test(n) ? n : `${n}, Esq.`
+}
+
+export function carrierAttachmentName(ctx: LetterContext): string {
+  return `Letter of Representation - ${safeFileName(ctx.clientName).replace(/-/g, ' ')}.pdf`
+}
+
+/**
+ * The cover email sent with the carrier letter of representation: the firm
+ * introduces itself, establishes representation, references the claim, and asks
+ * only for what the case does not have yet. Built from the same case data as
+ * the letter. Unknown facts are asked for rather than left blank, so the email
+ * never needs a blank filled before it can go.
+ */
+export function carrierCoverEmail(
+  ctx: LetterContext,
+  ins: CarrierLetterInput,
+  state: CarrierEmailState,
+  opts: { withUploadLink: boolean },
+): { subject: string; body: string } {
+  const ownPolicy = ins.insuredParty === 'client'
+  const client = ctx.clientName?.trim() || 'our client'
+  const firm = ctx.firmName?.trim() || 'our office'
+  const claimNumber = ins.claimNumber?.trim() || null
+  const policyNumber = ins.policyNumber?.trim() || null
+  const adjuster = ins.adjusterName?.trim() || null
+  const insured = yourInsured(ctx, ins)
+  const defendants = ownPolicy ? [] : state.defendantNames.filter((d) => !sameName(d, insured))
+  const driver = state.insuredDriverName && !sameName(state.insuredDriverName, insured) ? state.insuredDriverName : null
+  const followUp = Boolean(state.priorLetterAt)
+
+  const subject = [
+    `${followUp ? 'Follow-Up: ' : ''}Notice of Representation – ${client}`,
+    claimNumber ? `Claim #${claimNumber}` : insured && !ownPolicy ? `Your Insured: ${insured}` : null,
+  ]
+    .filter(Boolean)
+    .join(' | ')
+
+  const reference = [
+    `Our Client: ${client}`,
+    `Your Insured: ${insured || 'To be confirmed'}`,
+    driver ? `Insured Driver: ${driver}` : null,
+    `Claim Number: ${claimNumber || 'Please provide'}`,
+    `Policy Number: ${policyNumber || 'Please confirm'}`,
+    ctx.dateOfLoss ? `Date of Loss: ${ctx.dateOfLoss}` : null,
+  ].filter((l): l is string => Boolean(l))
+
+  const joinNames = (names: string[]) => (names.length <= 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`)
+  let involving: string
+  if (ownPolicy) {
+    involving = 'in connection with injuries and damages arising from the above-referenced incident, for which our client, your insured, is seeking benefits under the policy'
+  } else if (insured && defendants.length) {
+    involving = `in connection with injuries and damages arising from the above-referenced incident involving ${joinNames(defendants)} and your insured, ${insured}`
+  } else if (insured) {
+    involving = `in connection with injuries and damages arising from the above-referenced incident involving your insured, ${insured}`
+  } else if (defendants.length) {
+    involving = `in connection with injuries and damages arising from the above-referenced incident involving ${joinNames(defendants)}`
+  } else {
+    involving = 'in connection with injuries and damages arising from the above-referenced incident involving your insured'
+  }
+
+  const asks: string[] = []
+  if (!state.lorAcknowledged) asks.push('Written acknowledgment of our representation.')
+  if (!claimNumber) asks.push('The claim number assigned to this loss.')
+  if (!insured) {
+    asks.push(
+      defendants.length
+        ? `Confirmation of the named insured on the policy, and whether ${joinNames(defendants)} ${defendants.length === 1 ? 'is' : 'are'} insured under it.`
+        : 'The name of your insured (the named insured on the policy).',
+    )
+  }
+  if (!adjuster) asks.push('The name and direct contact information of the assigned adjuster.')
+  if (!state.coverageConfirmed) {
+    asks.push(
+      ownPolicy
+        ? 'Confirmation of all coverage available to our client under the policy, including any UM/UIM and medical payments coverage.'
+        : 'Confirmation of applicable insurance coverage.',
+    )
+  }
+  if (!state.decPageOnFile) {
+    asks.push(state.policyLimitKnown ? 'The declarations page confirming the applicable policy limits.' : 'Applicable policy limits and declarations page.')
+  }
+  asks.push(ownPolicy || state.liabilityDecided ? 'Current claim status.' : 'Current liability determination and claim status.')
+  asks.push('Relevant supporting claim documentation.')
+
+  const opening = followUp
+    ? [
+        `We wrote on ${state.priorLetterAt!.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })} to advise that ${firm} represents ${client} ${involving}. A copy of our Letter of Representation is attached again for your reference. Please continue to direct all communications concerning our client's claim to our office.`,
+        '',
+        'To date, we have not received the following. We kindly request it, to the extent available and authorized for disclosure:',
+      ]
+    : [
+        `Please be advised that ${firm} represents ${client} ${involving}.`,
+        '',
+        "Attached is our formal Letter of Representation. Please direct all future communications concerning our client's claim to our office.",
+        '',
+        'We kindly request the following information, to the extent available and authorized for disclosure:',
+      ]
+
+  const signature = [
+    attorneySignatureName(ctx.attorneyName || ''),
+    ctx.firmName?.trim() || null,
+    ctx.firmPhone?.trim() || ctx.attorneyPhone?.trim() || null,
+    ctx.attorneyEmail?.trim() || null,
+  ].filter((l): l is string => Boolean(l))
+
+  const body = [
+    `Dear ${adjuster || 'Claims Department'},`,
+    '',
+    ...reference,
+    '',
+    ...opening,
+    ...asks.map((a) => `- ${a}`),
+    ...(opts.withUploadLink ? ['', 'Documents may be uploaded securely at:', SECURE_UPLOAD_TOKEN] : []),
+    '',
+    'We look forward to your response and to working toward a resolution of this matter.',
+    '',
+    'Sincerely,',
+    '',
+    ...signature,
+    '',
+    `Attachment: ${carrierAttachmentName(ctx)}`,
+  ].join('\n')
+
+  return { subject, body }
 }
 
 export function countBlanks(body: string): number {
@@ -337,15 +532,14 @@ export async function sendCarrierLetter(
     insurance: CarrierLetterInput & { id: string; decPageRequestId?: string | null }
     /** The attorney the upload request belongs to; without one no upload link is offered. */
     attorneyId?: string | null
+    emailState: CarrierEmailState
+    /** The cover email as edited in the composer; generated from the case when omitted. */
+    email?: { subject?: string | null; body?: string | null }
   },
 ): Promise<SendLetterResult> {
   const { ctx, insurance } = input
-  const subject = [
-    `Letter of Representation — ${ctx.clientName || 'our client'}`,
-    insurance.claimNumber ? `Claim ${insurance.claimNumber}` : null,
-  ]
-    .filter(Boolean)
-    .join(' — ')
+  const generated = carrierCoverEmail(ctx, insurance, input.emailState, { withUploadLink: Boolean(input.attorneyId) })
+  const subject = input.email?.subject?.trim() || generated.subject
   const filePath = await renderLetterPdf(ctx, input.body, 'lor-carrier')
 
   let emailed = false
@@ -373,16 +567,19 @@ export async function sendCarrierLetter(
       : null
 
     const pdf = fs.readFileSync(filePath)
-    const claimRef = insurance.claimNumber ? ` (claim ${insurance.claimNumber})` : ''
-    const uploadAsk = uploadLink
-      ? `\n\nPlease upload the declarations page and any recorded statements, property damage estimates or photos for this claim through the secure link below.`
-      : ''
+    const template = input.email?.body?.trim() || generated.body
+    const emailBody = uploadLink
+      ? template.split(SECURE_UPLOAD_TOKEN).join(uploadLink)
+      : template
+          .split('\n')
+          .filter((line) => !line.includes(SECURE_UPLOAD_TOKEN) && line.trim() !== 'Documents may be uploaded securely at:')
+          .join('\n')
     emailed = await sendTransactionalEmail({
       to: input.recipientEmail,
       subject,
-      body: `Hello ${insurance.adjusterName?.trim() || 'Claims Representative'},\n\nPlease find attached our letter of representation for ${ctx.clientName || 'our client'}${claimRef}. Please direct all communication about this claim to our office.${uploadAsk}\n\n${ctx.attorneyName}\n${ctx.firmName}`,
-      ...(uploadLink ? { cta: { label: 'Upload documents securely', url: uploadLink } } : {}),
-      attachments: [{ filename: `Letter-of-Representation-${safeFileName(ctx.clientName)}.pdf`, content: pdf, contentType: 'application/pdf' }],
+      body: emailBody,
+      layout: 'correspondence',
+      attachments: [{ filename: carrierAttachmentName(ctx), content: pdf, contentType: 'application/pdf' }],
       replyTo: ctx.attorneyEmail || undefined,
       fromName: [ctx.attorneyName, ctx.firmName].filter(Boolean).join(', ') || undefined,
       fromEmail: ctx.attorneyEmail || undefined,

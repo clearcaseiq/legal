@@ -5367,6 +5367,8 @@ describe('HTTP operations regressions', () => {
         adjusterPhone: true,
         notes: true,
         insuredParty: true,
+        insuredName: true,
+        insuredDriverName: true,
         coverageType: true,
         claimNumber: true,
         claimStatus: true,

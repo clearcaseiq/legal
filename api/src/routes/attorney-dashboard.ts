@@ -78,7 +78,10 @@ import { firmIdForAssessment, listDemandStyles } from '../lib/demand-style'
 import { parseIdentityCheck } from '../lib/claimant-identity-check'
 import { runCaseRecalculation } from '../lib/case-recalculation'
 import {
+  carrierCoverEmail,
   carrierLetterBody,
+  loadCarrierEmailState,
+  SECURE_UPLOAD_TOKEN,
   countBlanks,
   listCaseProviders,
   loadLetterContext,
@@ -1769,6 +1772,8 @@ const insuranceDetailSelect = {
   adjusterPhone: true,
   notes: true,
   insuredParty: true,
+  insuredName: true,
+  insuredDriverName: true,
   coverageType: true,
   claimNumber: true,
   claimStatus: true,
@@ -1791,6 +1796,10 @@ const INSURED_PARTIES = ['defendant', 'client'] as const
 const COVERAGE_TYPES = ['liability', 'um', 'uim', 'medpay', 'pip', 'umbrella', 'health', 'other'] as const
 const CLAIM_STATUSES = ['not_opened', 'open', 'accepted', 'denied', 'closed'] as const
 const LIMIT_BASES = ['per_person', 'per_accident', 'combined_single', 'aggregate'] as const
+
+function cleanName(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim().slice(0, 191) : null
+}
 
 function normalizeEnum<T extends readonly string[]>(
   value: unknown,
@@ -11351,6 +11360,8 @@ router.post('/leads/:leadId/insurance', authMiddleware, async (req: any, res) =>
       adjusterPhone,
       notes,
       insuredParty,
+      insuredName,
+      insuredDriverName,
       coverageType,
       claimNumber,
       claimStatus,
@@ -11385,6 +11396,8 @@ router.post('/leads/:leadId/insurance', authMiddleware, async (req: any, res) =>
         adjusterPhone: adjusterPhone || null,
         notes: notes || null,
         insuredParty: normalizeEnum(insuredParty, INSURED_PARTIES),
+        insuredName: cleanName(insuredName),
+        insuredDriverName: cleanName(insuredDriverName),
         coverageType: normalizeEnum(coverageType, COVERAGE_TYPES),
         claimNumber: claimNumber || null,
         claimStatus: normalizedClaimStatus,
@@ -11476,6 +11489,8 @@ router.patch('/leads/:leadId/insurance/:id', authMiddleware, async (req: any, re
       adjusterPhone,
       notes,
       insuredParty,
+      insuredName,
+      insuredDriverName,
       coverageType,
       claimNumber,
       claimStatus,
@@ -11518,6 +11533,8 @@ router.patch('/leads/:leadId/insurance/:id', authMiddleware, async (req: any, re
         ...(adjusterPhone !== undefined ? { adjusterPhone } : {}),
         ...(notes !== undefined ? { notes } : {}),
         ...(insuredParty !== undefined ? { insuredParty: normalizeEnum(insuredParty, INSURED_PARTIES) } : {}),
+        ...(insuredName !== undefined ? { insuredName: cleanName(insuredName) } : {}),
+        ...(insuredDriverName !== undefined ? { insuredDriverName: cleanName(insuredDriverName) } : {}),
         ...(coverageType !== undefined ? { coverageType: normalizeEnum(coverageType, COVERAGE_TYPES) } : {}),
         ...(claimNumber !== undefined ? { claimNumber: claimNumber || null } : {}),
         ...(claimStatus !== undefined ? { claimStatus: normalizeEnum(claimStatus, CLAIM_STATUSES) ?? 'not_opened' } : {}),
@@ -11692,6 +11709,11 @@ const letterDeliverySchema = z.object({
   delivery: z.enum(['email', 'download']),
   recipientEmail: z.string().trim().email().optional().or(z.literal('')),
   acknowledgeWarnings: z.boolean().optional(),
+})
+
+const carrierEmailSchema = z.object({
+  emailSubject: z.string().trim().max(300).optional(),
+  emailBody: z.string().trim().max(20000).optional(),
 })
 
 interface LetterTracking {
@@ -11944,11 +11966,12 @@ router.get('/leads/:leadId/insurance/:id/lor-preview', authMiddleware, async (re
       representation: safety.representation,
       isTest: safety.isTest,
     })
-    const decPageOnFile =
-      (await prisma.insuranceDocument.count({ where: { insuranceDetailId: insurance.id, docType: 'dec_page' } })) > 0
-    const { facts, recommendation } = carrierLetterFacts(ctx, insurance, { decPageOnFile })
+    const emailState = await loadCarrierEmailState(insurance)
+    const { facts, recommendation } = carrierLetterFacts(ctx, insurance, { decPageOnFile: emailState.decPageOnFile })
+    const email = carrierCoverEmail(ctx, insurance, emailState, { withUploadLink: true })
     res.json({
       body,
+      email: { ...email, uploadToken: SECURE_UPLOAD_TOKEN, followUp: Boolean(emailState.priorLetterAt) },
       blanks: countBlanks(body),
       recipientName: insurance.carrierName,
       recipientEmail: insurance.adjusterEmail,
@@ -11999,9 +12022,12 @@ router.post('/leads/:leadId/insurance/:id/lor', authMiddleware, firmGate('reques
     if (refused) return res.status(refused.status).json(refused.body)
 
     const actingAttorney = await resolveActingAttorney(auth)
+    const email = carrierEmailSchema.safeParse(req.body)
     const result = await sendCarrierLetter({
       ctx,
       insurance,
+      emailState: await loadCarrierEmailState(insurance),
+      email: email.success ? { subject: email.data.emailSubject, body: email.data.emailBody } : undefined,
       attorneyId: actingAttorney?.id ?? null,
       body: parsed.data.body,
       delivery: parsed.data.delivery,

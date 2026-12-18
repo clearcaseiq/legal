@@ -3898,7 +3898,18 @@ export type LetterPreview = {
 
 export type LetterFact = { key: string; label: string; value: string | null; status: 'verified' | 'entered' | 'missing' }
 
-export type LetterDelivery = { body: string; delivery: 'email' | 'download'; recipientEmail?: string; acknowledgeWarnings?: boolean }
+export type LetterDelivery = {
+  body: string
+  delivery: 'email' | 'download'
+  recipientEmail?: string
+  acknowledgeWarnings?: boolean
+  /** Carrier letters only: the cover email as edited, sent with the letter attached. */
+  emailSubject?: string
+  emailBody?: string
+}
+
+/** The cover email the carrier letter is sent with. */
+export type CoverEmailDraft = { subject: string; body: string; uploadToken: string; followUp: boolean }
 
 export type HipaaCoverageStatus = 'ok' | 'missing' | 'expired' | 'other_provider'
 
@@ -3982,7 +3993,7 @@ export async function getCarrierLetterPreview(leadId: string, insuranceId: strin
   const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/insurance/${insuranceId}/lor-preview`, {
     params: templateId ? { templateId } : undefined,
   })
-  return data as LetterPreview
+  return data as LetterPreview & { email?: CoverEmailDraft }
 }
 
 export async function sendCarrierLetter(leadId: string, insuranceId: string, payload: LetterDelivery) {

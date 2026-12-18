@@ -58,6 +58,8 @@ interface InsuranceRecord {
   adjusterPhone: string | null
   notes: string | null
   insuredParty: InsuredParty | null
+  insuredName?: string | null
+  insuredDriverName?: string | null
   coverageType: CoverageType | null
   claimNumber: string | null
   claimStatus: ClaimStatus
@@ -94,6 +96,8 @@ interface FormState {
   policyLimitBasis: LimitBasis | ''
   coverageType: CoverageType | ''
   insuredParty: InsuredParty | ''
+  insuredName: string
+  insuredDriverName: string
   claimNumber: string
   claimStatus: ClaimStatus
   adjusterName: string
@@ -110,6 +114,8 @@ const EMPTY_FORM: FormState = {
   policyLimitBasis: '',
   coverageType: '',
   insuredParty: '',
+  insuredName: '',
+  insuredDriverName: '',
   claimNumber: '',
   claimStatus: 'not_opened',
   adjusterName: '',
@@ -161,6 +167,8 @@ function fromRecord(r: InsuranceRecord): FormState {
     policyLimitBasis: r.policyLimitBasis || '',
     coverageType: (r.coverageType as CoverageType) || '',
     insuredParty: (r.insuredParty as InsuredParty) || '',
+    insuredName: r.insuredName || '',
+    insuredDriverName: r.insuredDriverName || '',
     claimNumber: r.claimNumber || '',
     claimStatus: r.claimStatus || 'not_opened',
     adjusterName: r.adjusterName || '',
@@ -315,6 +323,8 @@ export default function InsurancePanel({
       policyLimitBasis: form.policyLimitBasis || null,
       coverageType: form.coverageType || null,
       insuredParty: form.insuredParty || null,
+      insuredName: form.insuredName.trim() || null,
+      insuredDriverName: form.insuredDriverName.trim() || null,
       claimNumber: form.claimNumber.trim() || null,
       claimStatus: form.claimStatus,
       adjusterName: form.adjusterName.trim() || null,
@@ -559,6 +569,24 @@ export default function InsurancePanel({
               </select>
             </div>
             <div>
+              <label className={labelCls}>Named insured (policyholder)</label>
+              <input
+                className={inputCls}
+                value={form.insuredName}
+                onChange={(e) => set('insuredName', e.target.value)}
+                placeholder={form.insuredParty === 'client' ? 'Your client, if the policy is theirs' : 'Leave blank to ask the carrier'}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Insured driver</label>
+              <input
+                className={inputCls}
+                value={form.insuredDriverName}
+                onChange={(e) => set('insuredDriverName', e.target.value)}
+                placeholder="If different from the policyholder"
+              />
+            </div>
+            <div>
               <label className={labelCls}>Policy number</label>
               <input className={inputCls} value={form.policyNumber} onChange={(e) => set('policyNumber', e.target.value)} />
             </div>
@@ -648,7 +676,17 @@ export default function InsurancePanel({
                     <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 ring-1 ring-inset ring-amber-200">Unverified</span>
                   )}
                 </div>
-                {r.insuredParty ? <p className="mt-0.5 text-xs text-slate-500">{PARTY_LABELS[r.insuredParty]}</p> : null}
+                {r.insuredParty || r.insuredName ? (
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {[
+                      r.insuredParty ? PARTY_LABELS[r.insuredParty] : null,
+                      r.insuredName ? `Insured: ${r.insuredName}` : null,
+                      r.insuredDriverName && r.insuredDriverName !== r.insuredName ? `Driver: ${r.insuredDriverName}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                ) : null}
               </div>
             </div>
             <div className="flex items-center gap-1.5">

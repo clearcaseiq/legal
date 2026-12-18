@@ -10,7 +10,10 @@ vi.mock('./workflow-step-tasks', () => ({ syncWorkflowItemFromTask: vi.fn(async 
 import { prisma } from './prisma'
 import {
   BLANK,
+  carrierCoverEmail,
   carrierLetterBody,
+  SECURE_UPLOAD_TOKEN,
+  type CarrierEmailState,
   completeLetterTasks,
   countBlanks,
   providerKey,
@@ -30,6 +33,74 @@ const ctx: LetterContext = {
   firmPhone: null,
   today: 'September 24, 2026',
 }
+
+describe('carrierCoverEmail', () => {
+  const fresh: CarrierEmailState = {
+    defendantNames: [],
+    insuredDriverName: null,
+    decPageOnFile: false,
+    lorAcknowledged: false,
+    coverageConfirmed: false,
+    policyLimitKnown: false,
+    liabilityDecided: false,
+    priorLetterAt: null,
+  }
+  const firm = { ...ctx, clientName: 'Maria Marteen', attorneyName: 'Sridhar Reddy', firmName: 'Reddy Law Firm' }
+
+  it('references the insured by name in the header and the opening paragraph', () => {
+    const { subject, body } = carrierCoverEmail(
+      firm,
+      { carrierName: 'GEICO', adjusterName: 'Luis Perez', claimNumber: 'GF-25-6621', policyNumber: 'P-1', insuredName: 'John Smith' },
+      { ...fresh, defendantNames: ['John Smith'] },
+      { withUploadLink: false },
+    )
+    expect(subject).toBe('Notice of Representation – Maria Marteen | Claim #GF-25-6621')
+    expect(body).toMatch(/^Dear Luis Perez,/)
+    expect(body).toContain('Your Insured: John Smith')
+    expect(body).toContain('involving your insured, John Smith.')
+    expect(body).not.toMatch(/Defendant/)
+    expect(body).toContain('- Applicable policy limits and declarations page.')
+    expect(body).toContain('Sridhar Reddy, Esq.\nReddy Law Firm')
+    expect(body).not.toContain(SECURE_UPLOAD_TOKEN)
+  })
+
+  it('asks the carrier to confirm an unknown insured instead of leaving a blank', () => {
+    const { subject, body } = carrierCoverEmail(firm, { carrierName: 'GEICO' }, { ...fresh, defendantNames: ['Ann Driver'] }, { withUploadLink: true })
+    expect(subject).toBe('Notice of Representation – Maria Marteen')
+    expect(body).toMatch(/^Dear Claims Department,/)
+    expect(body).toContain('Your Insured: To be confirmed')
+    expect(body).toContain('Claim Number: Please provide')
+    expect(body).toContain('Confirmation of the named insured on the policy, and whether Ann Driver is insured under it.')
+    expect(body).toContain(SECURE_UPLOAD_TOKEN)
+    expect(countBlanks(body)).toBe(0)
+  })
+
+  it('keeps the policyholder, driver and defendants apart', () => {
+    const { body } = carrierCoverEmail(
+      firm,
+      { carrierName: 'Progressive', insuredName: 'Acme Logistics LLC' },
+      { ...fresh, defendantNames: ['Ann Driver'], insuredDriverName: 'Ann Driver' },
+      { withUploadLink: false },
+    )
+    expect(body).toContain('Your Insured: Acme Logistics LLC')
+    expect(body).toContain('Insured Driver: Ann Driver')
+    expect(body).toContain('involving Ann Driver and your insured, Acme Logistics LLC.')
+  })
+
+  it('asks only for what is still outstanding, as a follow-up once a letter was sent', () => {
+    const { subject, body } = carrierCoverEmail(
+      firm,
+      { carrierName: 'GEICO', adjusterName: 'Luis Perez', claimNumber: 'GF-1', insuredName: 'John Smith' },
+      { ...fresh, lorAcknowledged: true, coverageConfirmed: true, policyLimitKnown: true, priorLetterAt: new Date('2026-12-01T12:00:00Z') },
+      { withUploadLink: false },
+    )
+    expect(subject.startsWith('Follow-Up: Notice of Representation')).toBe(true)
+    expect(body).toContain('We wrote on December 1, 2026')
+    expect(body).not.toContain('Written acknowledgment')
+    expect(body).not.toContain('Confirmation of applicable insurance coverage')
+    expect(body).toContain('- The declarations page confirming the applicable policy limits.')
+  })
+})
 
 describe('carrierLetterBody', () => {
   it('fills the claim details it knows and asks the carrier for the rest', () => {

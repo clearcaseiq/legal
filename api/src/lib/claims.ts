@@ -96,6 +96,12 @@ type EmailParams = {
    * turned into a call-to-action button.
    */
   compliance?: EmailCompliance
+  /**
+   * `correspondence` is for law-firm mail to third parties (carriers, opposing
+   * counsel): a plain white letter with the firm's signature, no platform logo,
+   * card or buttons, and a one-line platform footer.
+   */
+  layout?: 'branded' | 'correspondence'
 }
 
 export type EmailCompliance = {
@@ -355,6 +361,48 @@ function standaloneLinkToButton(line: string, ctaUrls: Set<string>): string | nu
   return ctaButtonHtml(cta, true) + ctaFallbackHtml([cta])
 }
 
+const CORRESPONDENCE_FOOTER = 'Sent securely via ClearCaseIQ'
+
+function correspondenceToHtml(body: string): string {
+  const urlRe = /(https?:\/\/[^\s<]+)/g
+  const lines = String(body || '')
+    .split('\n')
+    .map((line) => {
+      if (!line.trim()) return '<div style="height:10px;line-height:10px">&nbsp;</div>'
+      const linked = escapeHtml(line).replace(
+        urlRe,
+        (url) => `<a href="${url}" style="color:#1d4ed8;text-decoration:underline;word-break:break-all">${url}</a>`,
+      )
+      return `<p style="margin:0 0 2px;font-size:14px;line-height:1.55;color:#111827">${linked}</p>`
+    })
+    .join('')
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+</head>
+<body style="margin:0;padding:0;background-color:#ffffff;font-family:Arial,Helvetica,sans-serif;">
+  <div style="max-width:640px;padding:24px 20px;">
+    ${lines}
+    <p style="margin:28px 0 0;padding-top:10px;border-top:1px solid #e5e7eb;font-size:11px;line-height:1.4;color:#9ca3af">${CORRESPONDENCE_FOOTER}</p>
+  </div>
+</body>
+</html>`
+}
+
+function renderHtml(params: EmailParams): string {
+  return params.layout === 'correspondence'
+    ? correspondenceToHtml(params.body)
+    : bodyToHtml(params.body, params.cta, params.compliance)
+}
+
+function renderText(params: EmailParams): string {
+  return params.layout === 'correspondence'
+    ? `${params.body}\n\n--\n${CORRESPONDENCE_FOOTER}`
+    : bodyToText(params.body, params.cta, params.compliance)
+}
+
 function bodyToHtml(body: string, cta?: EmailCta | null | EmailCta[], compliance?: EmailCompliance): string {
   // Turn bare http(s) URLs into clickable links. We escape first, then match on
   // the escaped text (query separators become `&amp;`, which is still valid
@@ -490,8 +538,8 @@ async function sendViaSes(params: EmailParams): Promise<boolean> {
           Simple: {
             Subject: { Data: params.subject, Charset: 'UTF-8' },
             Body: {
-              Text: { Data: bodyToText(params.body, params.cta, params.compliance), Charset: 'UTF-8' },
-              Html: { Data: bodyToHtml(params.body, params.cta, params.compliance), Charset: 'UTF-8' },
+              Text: { Data: renderText(params), Charset: 'UTF-8' },
+              Html: { Data: renderHtml(params), Charset: 'UTF-8' },
             },
             ...(params.headers && Object.keys(params.headers).length
               ? { Headers: Object.entries(params.headers).map(([Name, Value]) => ({ Name, Value })) }
@@ -565,8 +613,8 @@ async function sendViaResend(params: EmailParams): Promise<boolean> {
         from: formatFromAddress(fromAddress, params.fromName),
         to: [params.to],
         subject: params.subject,
-        text: bodyToText(params.body, params.cta, params.compliance),
-        html: bodyToHtml(params.body, params.cta, params.compliance),
+        text: renderText(params),
+        html: renderHtml(params),
         ...(params.replyTo ? { reply_to: params.replyTo } : {}),
         ...(params.headers && Object.keys(params.headers).length ? { headers: params.headers } : {}),
         ...(params.attachments?.length
