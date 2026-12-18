@@ -145,6 +145,36 @@ function pushDrawnField(
 }
 
 /**
+ * A fill-in line drawn in running text (e.g. right after "Date of birth:"), so
+ * the signer's answer is printed where the document states the fact.
+ * `y` is the top of the text line it sits on.
+ */
+export function drawInlineTextField(
+  doc: PdfDoc,
+  params: { x: number; y: number; width: number; role: SignerRole; label: string; id: string },
+): { tag: string; field: AbsoluteField } {
+  const lineY = params.y + 11
+  doc.moveTo(params.x, lineY).lineTo(params.x + params.width, lineY).lineWidth(0.6).strokeColor('#111827').stroke()
+  const tag = paddedTag(doc, textTag('text', params.role, { label: params.label, id: params.id }), params.width - 4)
+  doc.font('Helvetica').fontSize(TAG_FONT_SIZE).fillColor('#ffffff')
+    .text(tag, params.x + 2, lineY - 13, { lineBreak: false })
+  const fields: AbsoluteField[] = []
+  pushDrawnField(fields, {
+    doc,
+    id: params.id,
+    type: 'text',
+    role: params.role,
+    label: params.label,
+    x: params.x,
+    yTop: lineY - 14,
+    width: params.width,
+    height: 14,
+  })
+  doc.font('Helvetica').fontSize(10).fillColor('#1f2937')
+  return { tag, field: fields[0] }
+}
+
+/**
  * Draw the signature block with Dropbox Sign text tags hidden on each line.
  * Returns the tags drawn plus exact field positions (so ClearCaseIQ Sign can
  * burn ink on the line above the printed name, not at a hardcoded page bottom).

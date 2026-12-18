@@ -13,7 +13,7 @@ import PDFDocument from 'pdfkit'
 import { logger } from '../logger'
 import { persistUpload } from '../object-storage'
 import { CONSENT_TEMPLATES } from '../consent-templates'
-import { drawSignatureBlock, type AbsoluteField } from './signature-fields'
+import { drawInlineTextField, drawSignatureBlock, type AbsoluteField } from './signature-fields'
 
 const OUTPUT_DIR = path.join(process.cwd(), 'uploads', 'signable-documents')
 
@@ -85,15 +85,29 @@ export async function renderHipaaAuthorizationPdf(
     // Filled-in header (the case-specific facts).
     doc.font('Helvetica-Bold').fontSize(9).fillColor('#6b7280').text('AUTHORIZATION FOR RELEASE OF PROTECTED HEALTH INFORMATION')
     doc.moveDown(0.5)
-    const facts: [string, string][] = [
+    // Records custodians match the authorization to the patient by date of
+    // birth. When intake did not capture one, the patient fills it in on this
+    // line, so the signed copy states it where the other facts are.
+    let dobField: AbsoluteField | null = null
+    const facts: [string, string | null][] = [
       ['Patient / authorizing party', ctx.clientName],
-      ['Date of birth', ctx.clientDob || 'Completed by the patient when signing'],
+      ['Date of birth', ctx.clientDob || null],
       ['Records custodian / provider', ctx.recordsCustodian || 'As directed by counsel'],
       ['Records date range', ctx.recordsDateRange || 'All dates relevant to the claim'],
       ['Authorization version', `${tpl.version} (effective ${tpl.effectiveDate})`],
       ['Case ID', ctx.caseRef || ctx.leadId],
     ]
+    const left = doc.page.margins.left
     for (const [label, value] of facts) {
+      if (value === null) {
+        const top = doc.y
+        doc.font('Helvetica-Bold').fontSize(10).fillColor('#111827').text(`${label}: `, left, top, { lineBreak: false })
+        const x = left + doc.widthOfString(`${label}: `) + 2
+        dobField = drawInlineTextField(doc, { x, y: top, width: 150, role: 'client', label: 'Patient date of birth', id: 'patient_dob' }).field
+        doc.x = left
+        doc.y = top + 15
+        continue
+      }
       doc.font('Helvetica-Bold').fontSize(10).fillColor('#111827').text(`${label}: `, { continued: true })
       doc.font('Helvetica').fillColor('#1f2937').text(value)
     }
@@ -102,15 +116,10 @@ export async function renderHipaaAuthorizationPdf(
     // Canonical authorization text.
     renderMarkdown(doc, tpl.content)
 
-    // Records custodians match the authorization to the patient by date of
-    // birth, so when intake did not capture one the patient supplies it here.
     const drawn = drawSignatureBlock(doc, [
-      ...(ctx.clientDob
-        ? []
-        : [{ label: 'Patient date of birth', role: 'client' as const, kind: 'text' as const, id: 'patient_dob' }]),
       { label: 'Patient signature', role: 'client', printedName: ctx.clientName },
     ])
-    placedFields = drawn.fields
+    placedFields = dobField ? [dobField, ...drawn.fields] : drawn.fields
 
     doc.end()
   })
