@@ -85,6 +85,27 @@ describe('renderSuperDemand', () => {
     }
   })
 
+  it('keeps the settlement demand apart from the damages it claims', () => {
+    const letter = renderSuperDemand(context())
+    const summary = letter.slice(letter.indexOf('XIV. SUMMARY OF DAMAGES'), letter.indexOf('XV. SETTLEMENT DEMAND'))
+    expect(summary).toContain('Total economic damages: $10,000')
+    expect(summary).not.toContain('$50,000')
+    expect(summary).not.toMatch(/Total damages|general damages\)?:\s*\$/i)
+    expect(letter.slice(letter.indexOf('XV. SETTLEMENT DEMAND'))).toContain('$50,000')
+  })
+
+  it('states fault in the summary only as strongly as the record does', () => {
+    const disputed = { ...caseRecord, liability: { ...caseRecord.liability!, faultTheory: null, comparativeNegPct: 25, faultPosture: 'disputed' } }
+    const sections = buildDemandLetterSections({ assessment, facts, targetAmount: 50000, recipient: { name: 'Sam Adjuster', address: 'Acme Mutual' }, caseRecord: disputed })
+    const letter = renderSuperDemand(context({ sections, caseRecord: disputed }))
+    const summary = letter.slice(letter.indexOf('EXECUTIVE SUMMARY'), letter.indexOf('STATEMENT OF FACTS'))
+    expect(summary).not.toMatch(/Liability:/)
+    expect(letter).not.toMatch(/primarily at fault|disputed and modest|negligence caused this loss|comparative/i)
+
+    const cited = { ...caseRecord, liability: { ...caseRecord.liability!, citationIssuedTo: 'defendant' } }
+    expect(renderSuperDemand(context({ caseRecord: cited }))).toContain('- Liability: John Driver was cited by the investigating officer.')
+  })
+
   it('groups the enclosure index by category and keeps exhibit numbering', () => {
     const letter = renderSuperDemand(context())
     const index = letter.slice(letter.indexOf('XVII. ENCLOSURE INDEX'))
@@ -96,6 +117,27 @@ describe('renderSuperDemand', () => {
   it('never leaks Demand Intelligence into the carrier letter', () => {
     const letter = renderSuperDemand(context())
     expect(letter).not.toMatch(/readiness|weakness|confidence|valuation|\$15,000/i)
+  })
+
+  it('summarizes treatment through the end of the longest course, and keeps future care out of the diagnoses', () => {
+    const record: DemandCaseRecord = {
+      ...caseRecord,
+      medical: {
+        entries: [
+          { provider: 'Rehab PT', visitType: 'therapy', startDate: '2026-03-04', endDate: '2026-10-20', diagnosis: 'Knee rehabilitation' },
+          { provider: 'Neuro Eval', visitType: 'initial_eval', startDate: '2026-06-10', endDate: null, diagnosis: 'TBI deficits' },
+          { provider: 'Ortho', visitType: 'surgery', startDate: '2027-06-01', endDate: null, isFuture: true, diagnosis: 'Hardware removal (recommended)' },
+        ],
+        status: { treatmentStatus: 'treating' },
+      },
+    }
+    const sections = buildDemandLetterSections({ assessment, facts, targetAmount: 50000, recipient: { name: 'Sam Adjuster', address: 'Acme Mutual' }, caseRecord: record })
+    const letter = renderSuperDemand(context({ sections, caseRecord: record }))
+    expect(letter).toContain('- Treatment: 2 documented encounters from March 4, 2026 through October 20, 2026.')
+    const start = letter.indexOf('Diagnoses documented by treating providers')
+    const diagnoses = letter.slice(start, letter.indexOf('\n\n', start))
+    expect(diagnoses).toContain('TBI deficits')
+    expect(diagnoses).not.toContain('Hardware removal')
   })
 })
 

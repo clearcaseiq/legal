@@ -86,7 +86,7 @@ vi.mock('../llm-client', () => ({
   }),
 }))
 
-import { draftHashOf, latestAudit, releaseDecision, resolveFinding, startDemandAudit } from './service'
+import { auditView, draftHashOf, latestAudit, releaseDecision, resolveFinding, startDemandAudit } from './service'
 import { CLEAN_LETTER, baseContext, baseFiles } from './fixtures'
 
 const fileRows = () => baseFiles().map((f) => ({ ...f, filePath: f.id, mimetype: 'application/pdf', aiSummary: null }))
@@ -218,6 +218,15 @@ describe('Demand Quality Audit release gate', () => {
 
     const b = await audit()
     expect(db.findings.find((x) => x.auditId === b.id && x.ruleId === 'DQA-405')).toMatchObject({ status: 'resolved', resolutionId: db.resolutions[0].id })
+  })
+
+  it('reports the same open counts as the release gate, not double them', async () => {
+    db.letter.content = CLEAN_LETTER.replace('Please respond', 'Smith v. Jones, 123 Cal. App. 4th 456 (2004). Please respond')
+    const a = await audit()
+    const view = await auditView(await latestAudit('d1'))
+    const gate = await releaseDecision('d1', 'finalize')
+    expect(gate.openBySeverity.critical).toBe(1)
+    expect(view.audit.summary).toMatchObject({ ...gate.openBySeverity, open: db.findings.filter((f) => f.auditId === a.id && f.status === 'open').length })
   })
 
   it('refuses a resolution on a superseded audit', async () => {

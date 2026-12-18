@@ -47,12 +47,11 @@ describe('buildDemandLetterSections', () => {
     expect(letter).toContain('Re: Personal Injury Claim — Date of Incident March 3, 2026')
   })
 
-  it('emits every required section', () => {
+  it('emits every section the record supports', () => {
     const letter = generateDemandLetter(baseInput)
     for (const heading of [
       'ACCIDENT SUMMARY',
       'LIABILITY',
-      'MEDICAL TREATMENT TIMELINE AND RECORDS',
       'TOTAL MEDICAL BILLS',
       'LOST WAGES',
       'PAIN AND SUFFERING',
@@ -63,6 +62,14 @@ describe('buildDemandLetterSections', () => {
     }
   })
 
+  it('leaves an undocumented chronology out of the letter and flags it internally', () => {
+    const sections = buildDemandLetterSections(baseInput)
+    const letter = renderDemandLetter(sections)
+    expect(letter).not.toContain('MEDICAL TREATMENT TIMELINE')
+    expect(letter).not.toMatch(/remain to be|being compiled|to be documented|may be provided as available/i)
+    expect(sections.gaps).toContainEqual(expect.objectContaining({ key: 'treatment_chronology_missing', tier: 'review' }))
+  })
+
   it('writes a self-help letter in the first person', () => {
     const letter = generateDemandLetter({ ...baseInput, mode: 'pro_se' })
     expect(letter).toContain('SETTLEMENT DEMAND')
@@ -70,10 +77,15 @@ describe('buildDemandLetterSections', () => {
     expect(letter).not.toContain('We represent')
   })
 
-  it('derives general damages as the demand less specials', () => {
+  it('totals economic damages and does not print the residual as general damages', () => {
     const sections = buildDemandLetterSections(baseInput)
-    // 60000 - (12400 + 3200) = 44400
-    expect(sections.damagesSummary.join('\n')).toContain('$44,400')
+    const summary = sections.damagesSummary.join('\n')
+    expect(summary).toContain('- Total economic damages: $15,600')
+    expect(summary).toContain('Non-economic damages')
+    // 60000 - (12400 + 3200) = 44400 is a residual, kept for the attorney only.
+    expect(summary).not.toContain('$44,400')
+    expect(summary).not.toContain('$60,000')
+    expect(sections.totals?.general).toBe(44400)
   })
 
   it('renders no case-tab blocks when there is no case record', () => {
@@ -137,7 +149,8 @@ describe('buildDemandLetterSections with the case tabs', () => {
     expect(letter).toContain('Defendant ran the red light')
     expect(letter).toContain('Bob Driver admitted fault.')
     expect(letter).toContain('Report No. LA-778')
-    expect(letter).toContain('2 potential witnesses are identified')
+    expect(letter).toContain('2 witnesses to the collision have been identified.')
+    expect(letter).not.toMatch(/potential witness|corroboration should be assessed|identified in the case record/i)
   })
 
   it('quotes approved witness excerpts, attributed by name', () => {
@@ -162,8 +175,39 @@ describe('buildDemandLetterSections with the case tabs', () => {
     expect(letter).not.toContain('stated: \u201c')
   })
 
+  it('ends the treatment span at the latest care, not the latest start', () => {
+    const spanning = generateDemandLetter({
+      ...baseInput,
+      caseRecord: {
+        ...caseRecord,
+        medical: {
+          ...caseRecord.medical!,
+          entries: [
+            { provider: 'Rehab PT', visitType: 'therapy', startDate: '2026-03-02T00:00:00Z', endDate: '2026-10-20T00:00:00Z', diagnosis: 'Knee rehab' },
+            { provider: 'Neuro Eval', visitType: 'initial_eval', startDate: '2026-06-10T00:00:00Z', endDate: null, diagnosis: 'TBI deficits' },
+          ],
+        },
+      },
+    })
+    expect(spanning).toContain('Treatment spanned March 2, 2026 through October 20, 2026')
+  })
+
+  it('names recorded injury types rather than the body part alone', async () => {
+    const { describeInjuries } = await import('./demand-letter')
+    expect(
+      describeInjuries({ injuries: [{ type: 'Right tibial plateau fracture', bodyPart: 'right knee' }, { type: 'Cervical strain', bodyPart: 'cervical' }] }),
+    ).toEqual(['Right tibial plateau fracture (right knee)', 'Cervical strain'])
+    expect(describeInjuries({ injuries: [{ bodyPart: 'neck' }, 'lumbar strain'] })).toEqual(['neck', 'lumbar strain'])
+  })
+
+  it('formats an ISO incident date for the carrier', () => {
+    const letter = generateDemandLetter({ ...baseInput, facts: { ...facts, incident: { ...facts.incident, date: '2026-01-18' } } })
+    expect(letter).toContain('Date of Incident January 18, 2026')
+    expect(letter).not.toContain('2026-01-18')
+  })
+
   it('builds the timeline from the Medical tab with MMI and complaints', () => {
-    expect(letter).toContain('City ER: Er — Dx: Neck strain — $2,100')
+    expect(letter).toContain('City ER: Emergency Care — Dx: Neck strain — $2,100')
     expect(letter).toContain('Bay Ortho (Orthopedics)')
     expect(letter).toContain('reached maximum medical improvement on June 1, 2026')
     expect(letter).toContain('Ongoing complaints: neck pain.')
@@ -180,9 +224,17 @@ describe('buildDemandLetterSections with the case tabs', () => {
     expect(letter).toContain('- Property damage: $6,200')
   })
 
-  it('derives general damages from the itemized specials', () => {
-    // 150000 - (7500 + 4800 + 45000 + 6200) = 86500
-    expect(letter).toContain('- Pain and suffering (general damages): $86,500')
+  it('totals the itemized economic damages without a general-damages residual', () => {
+    // 7500 + 45000 + 4800 + 6200 = 63500; the demand is 150000.
+    expect(letter).toContain('- Total economic damages: $63,500')
+    expect(letter).not.toContain('$86,500')
+    expect(letter).not.toMatch(/Total damages: \$150,000/)
+  })
+
+  it('does not repeat a future visit estimate beside the itemized future cost', () => {
+    const future = letter.slice(letter.indexOf('FUTURE MEDICAL CARE'), letter.indexOf('OTHER ECONOMIC DAMAGES'))
+    expect(future.match(/\$45,000/g)?.length).toBe(2) // the itemized line and the projected total
+    expect(future).toContain('- Spine Center: Surgery\n')
   })
 
   it('cites exhibits in their sections and lists them as enclosures', () => {
@@ -267,6 +319,13 @@ describe('acceptNarratedSection', () => {
     expect(acceptNarratedSection(original, 'Liability clear.', allowed)).toBe(original)
     expect(acceptNarratedSection(original, null, allowed)).toBe(original)
   })
+
+  it('never lets a de-identification placeholder reach the letter', async () => {
+    const { narrationRejection } = await import('./demand-letter')
+    const facts = 'On January 18, 2026, our client was driving northbound on Interstate 5 near Templin Highway when a truck struck him.'
+    const echoed = 'On January 18, 2026, our client was driving northbound on Interstate [REDACTED_ADDRESS] when a truck struck him.'
+    expect(narrationRejection('accidentSummary', facts, echoed, facts)).toMatch(/redaction placeholder/)
+  })
 })
 
 describe('evidence-grounded demand drafting', () => {
@@ -313,6 +372,67 @@ describe('evidence-grounded demand drafting', () => {
     expect(acceptEvidenceNarration(original, 'The collision is described in Ex. 3, p. 9.', evidence)).toBe(original)
     expect(acceptEvidenceNarration(original, 'The claimant incurred $3 in charges at the intersection.', evidence)).toBe(original)
     expect(acceptEvidenceNarration(original, 'The police report (Ex. 3, p. 2) identifies the intersection.', evidence)).toContain('Ex. 3, p. 2')
+  })
+})
+
+describe('external advocacy versus internal gaps', () => {
+  const disputed: DemandCaseRecord = {
+    liability: { faultTheory: null, faultPosture: 'disputed', comparativeNegPct: 20, defendantName: 'Dale Prentice', witnessCount: 2 },
+    damageItems: [
+      { category: 'medical', description: 'ER visit', amount: 2100 },
+      { category: 'lost_earning_capacity', description: 'Reduced overtime', amount: 6000 },
+      { category: 'property_damage', description: 'Bumper', amount: 4180 },
+    ],
+  }
+  const sections = buildDemandLetterSections({ ...baseInput, caseRecord: disputed })
+  const letter = renderDemandLetter(sections)
+
+  it('does not concede comparative fault or hedge liability in the letter', () => {
+    expect(letter).not.toMatch(/comparative|apportion|allocation of fault|subject to the evidence|request that the carrier evaluate/i)
+    expect(sections.liability).toContain('we look to your insured to compensate our client')
+  })
+
+  it('routes the liability decisions to the attorney instead', () => {
+    expect(sections.gaps).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: 'liability_theory_missing', tier: 'review' }),
+        expect.objectContaining({ key: 'comparative_fault_recorded', tier: 'review' }),
+      ]),
+    )
+  })
+
+  it('prints an attorney-written theory as written, including how it treats fault', () => {
+    const theory = 'Mr. Prentice was cited for following too closely; any claim that our client braked suddenly is contradicted by the report.'
+    const s = buildDemandLetterSections({ ...baseInput, caseRecord: { ...disputed, liability: { ...disputed.liability!, faultTheory: theory } } })
+    expect(s.liability).toBe(theory)
+    expect(s.gaps?.some((g) => g.key === 'liability_theory_missing')).toBe(false)
+  })
+
+  it('omits injury prose with no injuries on file and blocks release instead', () => {
+    const s = buildDemandLetterSections({ ...baseInput, facts: { incident: facts.incident, damages: {} } })
+    expect(s.painAndSuffering).toBe('')
+    expect(renderDemandLetter(s)).not.toMatch(/remain to be documented|nature and extent of the reported injuries/i)
+    expect(s.gaps).toContainEqual(expect.objectContaining({ key: 'injuries_undocumented', tier: 'critical' }))
+    expect(s.gaps).toContainEqual(expect.objectContaining({ key: 'medical_specials_missing', tier: 'critical' }))
+  })
+
+  it('marks missing impact evidence as optional, not blocking', () => {
+    expect(sections.gaps).toContainEqual(expect.objectContaining({ key: 'impact_evidence_missing', tier: 'optional' }))
+  })
+
+  it('keeps earning capacity apart from other economic damages and reconciles the total', () => {
+    const t = sections.totals!
+    expect(t.earningCapacity).toBe(6000)
+    expect(t.otherEconomic).toBe(4180)
+    expect(t.specials).toBe(t.medical + t.futureMedical + t.lostWages + t.earningCapacity + t.otherEconomic)
+    const lines = sections.damagesSummary
+    const amounts = lines.filter((l) => !/Total/.test(l)).flatMap((l) => (l.match(/\$[\d,]+/g) || []).map((m) => Number(m.slice(1).replace(/,/g, ''))))
+    expect(amounts.reduce((a, b) => a + b, 0)).toBe(t.specials)
+    expect(lines).toContain('- Total economic damages: $12,280')
+  })
+
+  it('never prints a lost-wages placeholder when none are claimed', () => {
+    expect(letter).not.toMatch(/Lost wages: To be documented|No past wage-loss/i)
   })
 })
 
@@ -381,8 +501,8 @@ describe('narrateDemandLetter', () => {
   it('uses the approved impact statement word for word, even through narration', async () => {
     const statement = 'Jane can no longer pick up her daughter or sleep through the night.'
     const sections = buildDemandLetterSections({ ...baseInput, caseRecord: { impactStatement: statement } })
-    expect(sections.painAndSuffering).toContain(statement)
-    expect(sections.painAndSuffering).not.toContain('substantial physical pain')
+    expect(sections.lockedImpactStatement).toBe(statement)
+    expect(renderDemandLetter(sections)).toContain(statement)
 
     createCompletion.mockResolvedValue({
       choices: [
@@ -396,8 +516,12 @@ describe('narrateDemandLetter', () => {
         },
       ],
     })
-    const result = await narrateDemandLetter(sections, { ...context, keepSections: ['painAndSuffering'] })
-    expect(result.sections.painAndSuffering).toBe(sections.painAndSuffering)
+    const result = await narrateDemandLetter(sections, context)
+    const prompt = createCompletion.mock.calls[0]?.[0]?.messages?.[1]?.content as string
+    expect(prompt).not.toContain(statement)
+    expect(result.sections.lockedImpactStatement).toBe(statement)
+    expect(renderDemandLetter(result.sections)).toContain(statement)
+    expect(renderDemandLetter(result.sections)).not.toContain('never approved')
   })
 
   it('uses the analysis model if the stronger demand model fails', async () => {
@@ -432,6 +556,101 @@ describe('narrateDemandLetter', () => {
     const result = await narrateDemandLetter(sections, context)
 
     expect(result.source).toBe('deterministic')
+  })
+
+  const impactRecord: DemandCaseRecord = {
+    medical: { entries: [], status: { symptoms: ['neck stiffness', 'headaches'] } },
+    damageItems: [{ category: 'medical', description: 'ER visit', amount: 2100 }],
+  }
+  const impactFacts = {
+    ...facts,
+    painJournal: [{ date: '2026-03-10', level: 7, note: 'Could not turn my head to check traffic.', days: 2 }],
+    damages: { ...facts.damages, household_impact: 'Could not lift her toddler' },
+  }
+
+  it('narrates pain and suffering from documented impact and reports usage and cost', async () => {
+    createCompletion.mockResolvedValue({
+      usage: { prompt_tokens: 2000, completion_tokens: 500 },
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              painAndSuffering:
+                'Since the collision our client has lived with neck stiffness and headaches. In her own words, she "could not turn my head to check traffic," and she could not lift her toddler.',
+            }),
+          },
+        },
+      ],
+    })
+    const sections = buildDemandLetterSections({ ...baseInput, facts: impactFacts, caseRecord: impactRecord })
+    expect(sections.impactEvidence?.length).toBeGreaterThan(0)
+    const result = await narrateDemandLetter(sections, context)
+
+    expect(result.source).toBe('ai')
+    expect(result.sections.painAndSuffering).toContain('could not lift her toddler')
+    const prompt = createCompletion.mock.calls[0]?.[0]?.messages?.[1]?.content as string
+    expect(prompt).toContain('[impact evidence')
+    expect(prompt).toContain('Could not turn my head to check traffic.')
+    expect(result.metrics).toMatchObject({
+      status: 'ok',
+      model: 'gpt-4o',
+      fallbackUsed: false,
+      promptTokens: 2000,
+      completionTokens: 500,
+      accepted: ['painAndSuffering'],
+    })
+    // gpt-4o list price: 2000 * $2.50/M + 500 * $10/M
+    expect(result.metrics.costUsd).toBeCloseTo(0.01, 6)
+    expect(createCompletion.mock.calls[0]?.[1]).toMatchObject({ maxRetries: 1, timeout: 60_000 })
+  })
+
+  it('discards a pain and suffering rewrite that adds harm the record does not document', async () => {
+    createCompletion.mockResolvedValue({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              painAndSuffering:
+                'Our client now suffers severe emotional distress and a permanent disability from neck stiffness and headaches.',
+            }),
+          },
+        },
+      ],
+    })
+    const sections = buildDemandLetterSections({ ...baseInput, facts: impactFacts, caseRecord: impactRecord })
+    const result = await narrateDemandLetter(sections, context)
+    expect(result.sections.painAndSuffering).toBe(sections.painAndSuffering)
+    const rejected = result.metrics.rejected.find((r) => r.section === 'painAndSuffering')
+    expect(rejected?.reason).toMatch(/emotional distress/)
+    expect(rejected?.reason).toMatch(/disability or permanence/)
+  })
+
+  it('does not send pain and suffering for narration when no impact is documented', async () => {
+    createCompletion.mockResolvedValue({
+      choices: [{ message: { content: JSON.stringify({ intro: 'We represent the claimant in this matter and write to demand settlement of the claim in full.' }) } }],
+    })
+    const sections = buildDemandLetterSections(baseInput)
+    await narrateDemandLetter(sections, context)
+    const prompt = createCompletion.mock.calls[0]?.[0]?.messages?.[1]?.content as string
+    expect(prompt).not.toContain('[painAndSuffering]')
+    expect(prompt).not.toContain('"painAndSuffering"')
+  })
+
+  it('does not count a section returned unchanged as rejected', async () => {
+    const sections = buildDemandLetterSections(baseInput)
+    createCompletion.mockResolvedValue({
+      choices: [{ message: { content: JSON.stringify({ intro: 'We represent the claimant in this matter and write to demand settlement of the claim in full.', accidentSummary: sections.accidentSummary }) } }],
+    })
+    const result = await narrateDemandLetter(sections, context)
+    expect(result.metrics.rejected.map((r) => r.section)).not.toContain('accidentSummary')
+    expect(result.metrics.accepted).toEqual(['intro'])
+  })
+
+  it('records the fallback and does not retry beyond one call per model', async () => {
+    createCompletion.mockRejectedValue(new Error('upstream down'))
+    const result = await narrateDemandLetter(buildDemandLetterSections(baseInput), context)
+    expect(createCompletion).toHaveBeenCalledTimes(2)
+    expect(result.metrics).toMatchObject({ status: 'error', fallbackUsed: true, error: 'upstream down' })
   })
 
   it('falls back when every rewritten section is rejected', async () => {

@@ -13,6 +13,77 @@ describe('Demand Quality Audit: clean regression case', () => {
   })
 })
 
+describe('Demand Quality Audit: what the draft left out of the letter', () => {
+  const withGaps = (gaps: any[]) => {
+    const ctx = baseContext()
+    ctx.sections.gaps = gaps
+    return baseInput({ ctx })
+  }
+
+  it('turns each tier of draft gap into a finding with the matching severity', () => {
+    const found = rulesOf(
+      withGaps([
+        { key: 'injuries_undocumented', tier: 'critical', title: 'No injuries', detail: 'd' },
+        { key: 'liability_theory_missing', tier: 'review', title: 'No theory', detail: 'd' },
+        { key: 'impact_evidence_missing', tier: 'optional', title: 'No impact', detail: 'd' },
+      ]),
+    )
+    expect(found.map((f) => [f.ruleId, severityOf(f.ruleId)])).toEqual([
+      ['DQA-211', 'critical'],
+      ['DQA-109', 'high'],
+      ['DQA-213', 'low'],
+    ])
+  })
+
+  it('a critical gap cannot be dismissed; a review gap needs an attorney', () => {
+    expect(resolutionRefusal('DQA-211', 'attorney_judgment', 'x'.repeat(30), { isAttorney: true })).toMatch(/cannot be dismissed/)
+    expect(resolutionRefusal('DQA-109', 'attorney_judgment', 'x'.repeat(30), { isAttorney: false })).toMatch(/Only an attorney/)
+    expect(resolutionRefusal('DQA-213', 'acknowledged', '', { isAttorney: false })).toBeNull()
+  })
+
+  it('leaves comparative fault to DQA-105, which reads the letter itself', () => {
+    expect(ids(withGaps([{ key: 'comparative_fault_recorded', tier: 'review', title: 't', detail: 'd' }]))).toEqual([])
+  })
+
+  const withCapacity = (lines: Array<{ amount: number; sourceFileId?: string }>) => {
+    const ctx = baseContext()
+    const total = lines.reduce((s, l) => s + l.amount, 0)
+    ctx.sections.totals = { ...ctx.sections.totals!, earningCapacity: total, specials: 4175 + total }
+    for (const l of lines) {
+      ctx.caseRecord.damageItems!.push({ category: 'lost_earning_capacity', description: 'Reduced overtime', ...l })
+    }
+    return rulesOf(baseInput({ ctx })).filter((f) => f.ruleId === 'DQA-311')
+  }
+
+  it('blocks release of an earning-capacity figure with no source', () => {
+    const [hit] = withCapacity([{ amount: 6000 }])
+    expect(hit.title).toContain('$6,000')
+    expect(severityOf('DQA-311')).toBe('critical')
+  })
+
+  it('clears once every earning-capacity line is linked to a record', () => {
+    expect(withCapacity([{ amount: 6000, sourceFileId: 'f-voc' }])).toEqual([])
+  })
+
+  it('still flags the unsourced part when only some lines are sourced', () => {
+    const [hit] = withCapacity([{ amount: 6000, sourceFileId: 'f-voc' }, { amount: 2500 }])
+    expect(hit.title).toContain('$2,500')
+  })
+
+  it('ties an approval to the amount, so a changed figure needs approving again', () => {
+    expect(withCapacity([{ amount: 6000 }])[0].key).not.toBe(withCapacity([{ amount: 7500 }])[0].key)
+  })
+
+  it('accepts only an attorney\u2019s documented judgment as approval', () => {
+    const reason = 'Vocational impact discussed with treating physician; approving figure.'
+    expect(resolutionRefusal('DQA-311', 'attorney_judgment', reason, { isAttorney: false })).toMatch(/Only an attorney/)
+    expect(resolutionRefusal('DQA-311', 'not_applicable', reason, { isAttorney: true })).toMatch(/attorney judgment/)
+    expect(resolutionRefusal('DQA-311', 'acknowledged', reason, { isAttorney: true })).toMatch(/attorney judgment/)
+    expect(resolutionRefusal('DQA-311', 'attorney_judgment', 'ok', { isAttorney: true })).toMatch(/at least 20/)
+    expect(resolutionRefusal('DQA-311', 'attorney_judgment', reason, { isAttorney: true })).toBeNull()
+  })
+})
+
 describe('Demand Quality Audit: seeded regression defects (CCIQ-BPX79C)', () => {
   it('AT-001: treatment on March 15, 1988 for an October 12, 2026 accident is a critical DQA-004', () => {
     const ctx = baseContext()

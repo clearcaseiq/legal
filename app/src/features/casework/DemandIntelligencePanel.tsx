@@ -302,7 +302,9 @@ export default function DemandIntelligencePanel({
           <dd className="text-right tabular-nums text-slate-800">{money(v.p75)}</dd>
           <dt className="mt-1.5 text-slate-500">Economic damages</dt>
           <dd className="mt-1.5 text-right tabular-nums text-slate-800">{money(v.specials)}</dd>
-          <dt className="text-slate-500">General damages</dt>
+          <dt className="text-slate-500" title="The demand less economic damages. Not a documented figure, and not printed in the letter.">
+            Demand above economic
+          </dt>
           <dd className="text-right tabular-nums text-slate-800">{money(v.general)}</dd>
           <dt className="text-slate-500">Demand</dt>
           <dd className="text-right font-semibold tabular-nums text-slate-900">{money(v.demand)}</dd>

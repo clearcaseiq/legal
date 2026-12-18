@@ -1289,6 +1289,8 @@ export type CaseCommandCenter = {
     ready: boolean
     detail: string
     blockers: Array<{ key: string; title: string; detail: string }>
+    /** Not blocking: `review` needs an attorney decision, `optional` is worth gathering. */
+    advisories?: Array<{ key: string; tier: 'review' | 'optional'; title: string; detail: string }>
   }
   medicalCostBenchmark: {
     status: 'available' | 'limited' | 'unavailable'

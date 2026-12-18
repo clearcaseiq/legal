@@ -70,7 +70,13 @@ function dispositionsFor(f: DemandAuditFinding): DemandAuditDisposition[] {
   if (f.resolve === 'acknowledge') return ['acknowledged']
   if (f.ruleId === 'DQA-405') return ['verified_authority']
   if (f.ruleId === 'DQA-900') return ['manual_verification']
+  if (f.ruleId === 'DQA-311') return ['attorney_judgment']
   return ['attorney_judgment', 'not_applicable']
+}
+
+function dispositionLabel(ruleId: string, d: DemandAuditDisposition): string {
+  if (ruleId === 'DQA-311' && d === 'attorney_judgment') return 'Approved by attorney: this earning-capacity figure is supported'
+  return DISPOSITION_LABEL[d]
 }
 
 function FindingDialog({
@@ -237,7 +243,7 @@ function FindingDialog({
                 ) : null}
                 {finding.resolution ? (
                   <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-2 text-xs text-emerald-900">
-                    <p className="font-semibold">{DISPOSITION_LABEL[finding.resolution.disposition]}</p>
+                    <p className="font-semibold">{dispositionLabel(finding.ruleId, finding.resolution.disposition)}</p>
                     <p className="mt-1">{finding.resolution.reason}</p>
                     <p className="mt-1 text-emerald-700">
                       {finding.resolution.actorName || 'A reviewer'}
@@ -263,12 +269,12 @@ function FindingDialog({
                       >
                         {options.map((o) => (
                           <option key={o} value={o}>
-                            {DISPOSITION_LABEL[o]}
+                            {dispositionLabel(finding.ruleId, o)}
                           </option>
                         ))}
                       </select>
                     ) : (
-                      <p className="text-xs font-medium text-slate-700">{DISPOSITION_LABEL[options[0]]}</p>
+                      <p className="text-xs font-medium text-slate-700">{dispositionLabel(finding.ruleId, options[0])}</p>
                     )}
                     {finding.resolve !== 'acknowledge' ? (
                       <textarea

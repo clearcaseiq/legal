@@ -17,6 +17,7 @@
 import {
   describeInjuries,
   moneyMentions,
+  nonEconomicText,
   sourceCiter,
   type DemandCaseRecord,
   type DemandExhibit,
@@ -173,19 +174,31 @@ function venueOf(ctx: SuperDemandContext): string | null {
   return [ctx.assessment.venueCounty, ctx.assessment.venueState].filter(Boolean).join(', ') || null
 }
 
-export function treatmentVisits(ctx: SuperDemandContext): Array<{ date: Date; provider: string }> {
+export function treatmentVisits(ctx: SuperDemandContext): Array<{ date: Date; end: Date; provider: string }> {
   const fromTab = (ctx.caseRecord.medical?.entries ?? [])
     .filter((e) => !e.isFuture && e.startDate)
-    .map((e) => ({ date: new Date(e.startDate as string), provider: e.provider }))
-  const fromLedger = ctx.ledger.entries.map((e) => ({ date: new Date(e.visitDate), provider: e.providerName }))
+    .map((e) => {
+      const date = new Date(e.startDate as string)
+      const end = e.endDate ? new Date(e.endDate) : date
+      return { date, end: isNaN(end.getTime()) ? date : end, provider: e.provider }
+    })
+  const fromLedger = ctx.ledger.entries.map((e) => ({ date: new Date(e.visitDate), end: new Date(e.visitDate), provider: e.providerName }))
   return (fromTab.length ? fromTab : fromLedger)
     .filter((v) => !isNaN(v.date.getTime()))
     .sort((a, b) => a.date.getTime() - b.date.getTime())
 }
 
+/** The latest date of care, which can be the end of a course that started early. */
+export function lastTreatmentDate(visits: Array<{ date: Date; end: Date }>): Date | null {
+  if (!visits.length) return null
+  return new Date(Math.max(...visits.map((v) => Math.max(v.date.getTime(), v.end.getTime()))))
+}
+
 export function diagnosesOf(ctx: SuperDemandContext): string[] {
   const seen = new Map<string, string>()
   for (const e of ctx.caseRecord.medical?.entries ?? []) {
+    // Recommended future care is not a diagnosis a provider has documented.
+    if (e.isFuture) continue
     if (e.diagnosis?.trim()) seen.set(e.diagnosis.trim().toLowerCase(), e.diagnosis.trim())
   }
   for (const e of ctx.ledger.entries) {
@@ -212,7 +225,7 @@ function citedDiagnoses(ctx: SuperDemandContext): string[] {
   })
   for (const e of entries) {
     const dx = e.diagnosis?.trim()
-    if (!dx) continue
+    if (!dx || e.isFuture) continue
     const key = dx.toLowerCase()
     const codes = (e.diagnosisCodes ?? []).filter(Boolean)
     const label = `${dx}${codes.length ? ` (${codes.join(', ')})` : ''}${cite(e)}`
@@ -277,16 +290,22 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
     ctx.assessment.referenceCode ? `ClearCaseIQ Case ID: ${ctx.assessment.referenceCode}` : null,
   ].filter(Boolean) as string[]
 
+  // The summary states fault only as strongly as the record does. Comparative
+  // fault and disputed liability are the attorney's call to raise, in the
+  // liability theory; they are flagged internally, not conceded here.
+  const insured = liability?.defendantName || 'your insured'
   const executive = [
     `- Date of loss: ${incidentDate}${venue ? `, ${venue}` : ''}.`,
     liability?.faultPosture === 'admitted'
-      ? '- Liability: fault has been admitted.'
-      : comparative > 0
-        ? `- Liability: your insured is primarily at fault; any comparative allocation is disputed and modest.`
-        : '- Liability: clear; your insured\u2019s negligence caused this loss.',
+      ? `- Liability: ${insured} has admitted fault.`
+      : liability?.citationIssuedTo === 'defendant' && comparative === 0
+        ? `- Liability: ${insured} was cited by the investigating officer.`
+        : liability?.faultTheory?.trim()
+          ? `- Liability: ${insured} is responsible for this collision, as set out below.`
+          : null,
     injuries.length || diagnoses.length ? `- Injuries: ${(diagnoses.length ? diagnoses : injuries).join('; ')}.` : null,
     visits.length
-      ? `- Treatment: ${visits.length} documented encounter${visits.length === 1 ? '' : 's'} from ${longDate(visits[0].date)} through ${longDate(visits[visits.length - 1].date)}.`
+      ? `- Treatment: ${visits.length} documented encounter${visits.length === 1 ? '' : 's'} from ${longDate(visits[0].date)} through ${longDate(lastTreatmentDate(visits)!)}.`
       : null,
     totals.specials > 0 ? `- Economic damages to date: ${money(totals.specials)}.` : null,
     `- Settlement demand: ${money(totals.demand)}.`,
@@ -315,10 +334,7 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
       s.liabilityEvidence || 'The liability evidence is summarized in the Statement of Facts above.',
       refs.liability,
     ),
-    injuries: withRef(
-      injuryLines.length ? injuryLines.join('\n') : 'Our client sustained injuries requiring medical care, as documented in the enclosed records.',
-      refs.injuries,
-    ),
+    injuries: withRef(injuryLines.join('\n'), refs.injuries),
     chronology: withRef(sectionBody(s.treatmentTimeline), refs.treatment),
     specials: withRef(sectionBody(s.medicalBills), refs.bills),
     future_medical:
@@ -329,12 +345,10 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
         ? withRef(sectionBody(s.lostWages), refs.wages)
         : 'No lost wages or loss of earning capacity are claimed in this demand at this time.',
     other_economic: withRef(sectionBody(s.otherDamages) || 'No other economic damages are claimed in this demand.', refs.damages),
-    non_economic: s.painAndSuffering,
-    damages_summary: [
-      ...s.damagesSummary.filter((l) => !(totals.lostWages === 0 && /^- Lost wages: To be documented$/.test(l))),
-      '',
-      `Total damages: ${money(Math.max(totals.demand, totals.specials))}`,
-    ].join('\n'),
+    non_economic: nonEconomicText(s),
+    // Economic categories and their total only. The settlement demand is its
+    // own section and is not restated here as "total damages".
+    damages_summary: s.damagesSummary.join('\n'),
     settlement_demand: s.demandParagraph,
     reservation: [
       s.goodFaithParagraph.replace('thirty (30) days', `${responseDays === 30 ? 'thirty (30)' : responseDays} days`),
@@ -971,8 +985,12 @@ function buildQualityCheck(ctx: SuperDemandContext, content: string): QualityChe
     const items = record.damageItems ?? []
     if (items.length) {
       const sum = items.reduce((s, i) => s + (Number(i.amount) || 0), 0)
-      const accounted = totals.medical + totals.futureMedical + totals.lostWages + totals.otherEconomic
+      const accounted = totals.medical + totals.futureMedical + totals.lostWages + totals.earningCapacity + totals.otherEconomic
       if (Math.round(sum) !== Math.round(accounted)) issues.push(`Itemized damages total ${money(sum)} but the letter accounts for ${money(accounted)}.`)
+    }
+    const categories = totals.medical + totals.futureMedical + totals.lostWages + totals.earningCapacity + totals.otherEconomic
+    if (Math.round(categories) !== Math.round(totals.specials)) {
+      issues.push(`The economic categories add up to ${money(categories)}, not the ${money(totals.specials)} total.`)
     }
     if (totals.specials > totals.demand) issues.push(`Economic damages (${money(totals.specials)}) exceed the demand (${money(totals.demand)}).`)
     if (totals.demand <= 0) issues.push('No demand amount is set.')
@@ -980,7 +998,9 @@ function buildQualityCheck(ctx: SuperDemandContext, content: string): QualityChe
       key: 'reconciliation',
       label: 'Damages reconciliation',
       status: issues.length ? 'fail' : 'pass',
-      detail: issues.length ? 'The damages figures do not reconcile.' : `Specials ${money(totals.specials)} + general ${money(totals.general)} = demand ${money(totals.demand)}.`,
+      detail: issues.length
+        ? 'The damages figures do not reconcile.'
+        : `Economic damages total ${money(totals.specials)} across their categories. The demand of ${money(totals.demand)} exceeds them by ${money(totals.general)}, the attorney's non-economic valuation; the letter does not present it as a documented figure.`,
       items: issues,
     })
   }
@@ -1051,7 +1071,7 @@ function buildQualityCheck(ctx: SuperDemandContext, content: string): QualityChe
     const allowed = new Set<string>(['$0'])
     for (const n of [
       totals.medical, totals.futureMedical, totals.lostWages, totals.earningCapacity, totals.otherEconomic,
-      totals.specials, totals.general, totals.demand, Math.max(totals.demand, totals.specials), ctx.ledger.totalBilled,
+      totals.specials, totals.general, totals.demand, ctx.ledger.totalBilled,
       ...(record.damageItems ?? []).map((i) => Number(i.amount) || 0),
       ...(record.damageItems ?? []).map((i) => Number(i.billed) || 0),
       (record.damageItems ?? []).filter((i) => i.category === 'medical').reduce((s, i) => s + (i.billed ?? (Number(i.amount) || 0)), 0),

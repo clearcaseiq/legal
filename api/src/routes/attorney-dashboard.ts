@@ -326,6 +326,7 @@ import {
   draftDemandForAssessment,
   saveDemandVersion,
 } from '../lib/demand-drafting'
+import { DemandGenerationBusyError, withDemandGenerationLock } from '../lib/demand-generation-lock'
 import { SUPER_DEMAND_TEMPLATE, summarizeApprovalGate, updateApprovalGate } from '../lib/super-demand'
 import { releaseDecision } from '../lib/demand-audit/service'
 import { defaultBatesPrefix, demandExhibitCandidates, formatBates } from '../lib/demand-pdf-package'
@@ -19218,43 +19219,47 @@ router.post('/leads/:leadId/command-center/copilot', authMiddleware, async (req:
         })
       }
 
-      const drafted = await draftDemandForAssessment({
-        assessmentId: auth.lead.assessmentId,
-        useAi: true,
-        guidance: result.action.guidance,
-      })
-      if (!drafted) {
-        return res.status(404).json({ error: 'Case not found' })
-      }
-
-      const actorName = requestActorName(req.user)
-      const byAi = drafted.source === 'ai'
-      const letter = await prisma.demandLetter.create({
-        data: {
+      const generated = await withDemandGenerationLock({ assessmentId: auth.lead.assessmentId }, async () => {
+        const drafted = await draftDemandForAssessment({
           assessmentId: auth.lead.assessmentId,
-          targetAmount: drafted.targetAmount,
-          recipient: JSON.stringify(drafted.recipient),
-          content: drafted.content,
-          status: 'DRAFT',
-          origin: byAi ? 'ai' : 'attorney',
-          contentSource: drafted.source,
-          template: drafted.template,
-          demandStyleId: drafted.demandStyleId,
-          createdById: req.user?.id || null,
-          createdByName: byAi ? AI_AUTHOR_NAME : actorName,
-          updatedByName: byAi ? AI_AUTHOR_NAME : actorName,
-          versions: {
-            create: {
-              version: 1,
-              content: drafted.content,
-              source: drafted.source,
-              authorName: byAi ? AI_AUTHOR_NAME : actorName,
-              authorId: byAi ? null : req.user?.id || null,
+          useAi: true,
+          guidance: result.action!.guidance,
+        })
+        if (!drafted) return null
+        const actorName = requestActorName(req.user)
+        const byAi = drafted.source === 'ai'
+        const letter = await prisma.demandLetter.create({
+          data: {
+            assessmentId: auth.lead.assessmentId,
+            targetAmount: drafted.targetAmount,
+            recipient: JSON.stringify(drafted.recipient),
+            content: drafted.content,
+            status: 'DRAFT',
+            origin: byAi ? 'ai' : 'attorney',
+            contentSource: drafted.source,
+            template: drafted.template,
+            demandStyleId: drafted.demandStyleId,
+            createdById: req.user?.id || null,
+            createdByName: byAi ? AI_AUTHOR_NAME : actorName,
+            updatedByName: byAi ? AI_AUTHOR_NAME : actorName,
+            versions: {
+              create: {
+                version: 1,
+                content: drafted.content,
+                source: drafted.source,
+                authorName: byAi ? AI_AUTHOR_NAME : actorName,
+                authorId: byAi ? null : req.user?.id || null,
+              },
             },
           },
-        },
-        select: demandLetterSelect,
+          select: demandLetterSelect,
+        })
+        return { drafted, letter }
       })
+      if (!generated) {
+        return res.status(404).json({ error: 'Case not found' })
+      }
+      const { drafted, letter } = generated
 
       await writeAutomationAudit({
         userId: req.user?.id,
@@ -19281,6 +19286,7 @@ router.post('/leads/:leadId/command-center/copilot', authMiddleware, async (req:
       source: result.source,
     })
   } catch (error: any) {
+    if (error instanceof DemandGenerationBusyError) return res.status(409).json({ error: error.message })
     logger.error('Failed to answer command center copilot', { error: error.message, leadId: req.params.leadId })
     res.status(500).json({ error: 'Failed to answer command center copilot' })
   }
@@ -19625,50 +19631,55 @@ router.post('/leads/:leadId/demand-letters', authMiddleware, firmGate('demand'),
           }
         : undefined
 
-    const drafted = await draftDemandForAssessment({
-      assessmentId: lead.assessmentId,
-      useAi,
-      targetAmount,
-      recipient,
-      guidance,
-      template: req.body?.template === 'standard' ? 'standard' : 'super',
-      demandStyleId: demandStyleChoice(req.body?.demandStyleId),
-    })
-    if (!drafted) {
-      return res.status(404).json({ error: 'Case not found' })
-    }
-
-    const actorName = requestActorName(req.user)
-    const byAi = drafted.source === 'ai'
-    const letter = await prisma.demandLetter.create({
-      data: {
+    const generated = await withDemandGenerationLock({ assessmentId: lead.assessmentId }, async () => {
+      const drafted = await draftDemandForAssessment({
         assessmentId: lead.assessmentId,
-        title: typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 200) || null : null,
-        targetAmount: drafted.targetAmount,
-        recipient: JSON.stringify(drafted.recipient),
-        content: drafted.content,
-        status: 'DRAFT',
-        origin: byAi ? 'ai' : 'attorney',
-        contentSource: drafted.source,
-        template: drafted.template,
-        demandStyleId: drafted.demandStyleId,
-        createdById: req.user?.id || null,
-        // Rose gets the credit when she wrote the prose, so the case workspace
-        // shows AI work as AI work rather than crediting whoever clicked.
-        createdByName: byAi ? AI_AUTHOR_NAME : actorName,
-        updatedByName: byAi ? AI_AUTHOR_NAME : actorName,
-        versions: {
-          create: {
-            version: 1,
-            content: drafted.content,
-            source: drafted.source,
-            authorName: byAi ? AI_AUTHOR_NAME : actorName,
-            authorId: byAi ? null : req.user?.id || null,
+        useAi,
+        targetAmount,
+        recipient,
+        guidance,
+        template: req.body?.template === 'standard' ? 'standard' : 'super',
+        demandStyleId: demandStyleChoice(req.body?.demandStyleId),
+      })
+      if (!drafted) return null
+
+      const actorName = requestActorName(req.user)
+      const byAi = drafted.source === 'ai'
+      const letter = await prisma.demandLetter.create({
+        data: {
+          assessmentId: lead.assessmentId,
+          title: typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 200) || null : null,
+          targetAmount: drafted.targetAmount,
+          recipient: JSON.stringify(drafted.recipient),
+          content: drafted.content,
+          status: 'DRAFT',
+          origin: byAi ? 'ai' : 'attorney',
+          contentSource: drafted.source,
+          template: drafted.template,
+          demandStyleId: drafted.demandStyleId,
+          createdById: req.user?.id || null,
+          // Rose gets the credit when she wrote the prose, so the case workspace
+          // shows AI work as AI work rather than crediting whoever clicked.
+          createdByName: byAi ? AI_AUTHOR_NAME : actorName,
+          updatedByName: byAi ? AI_AUTHOR_NAME : actorName,
+          versions: {
+            create: {
+              version: 1,
+              content: drafted.content,
+              source: drafted.source,
+              authorName: byAi ? AI_AUTHOR_NAME : actorName,
+              authorId: byAi ? null : req.user?.id || null,
+            },
           },
         },
-      },
-      select: demandLetterSelect,
+        select: demandLetterSelect,
+      })
+      return { drafted, letter }
     })
+    if (!generated) {
+      return res.status(404).json({ error: 'Case not found' })
+    }
+    const { drafted, letter } = generated
 
     await writeAutomationAudit({
       userId: req.user?.id,
@@ -19681,6 +19692,7 @@ router.post('/leads/:leadId/demand-letters', authMiddleware, firmGate('demand'),
 
     res.status(201).json(serializeDemandLetter(letter))
   } catch (error: any) {
+    if (error instanceof DemandGenerationBusyError) return res.status(409).json({ error: error.message })
     logger.error('Failed to draft demand letter', { error: error.message, leadId: req.params.leadId })
     res.status(500).json({ error: 'Failed to draft demand letter' })
   }
@@ -19924,30 +19936,40 @@ router.post('/leads/:leadId/demand-letters/:demandId/regenerate', authMiddleware
         : existing.template === SUPER_DEMAND_TEMPLATE
           ? 'super'
           : 'standard'
-    const drafted = await draftDemandForAssessment({
-      assessmentId: lead.assessmentId,
-      useAi: req.body?.useAi !== false,
-      targetAmount: existing.targetAmount,
-      recipient: parseDemandRecipient(existing.recipient),
-      guidance,
-      template,
-      demandStyleId: styleChoice,
+    const drafted = await withDemandGenerationLock({ assessmentId: lead.assessmentId }, async () => {
+      const result = await draftDemandForAssessment({
+        assessmentId: lead.assessmentId,
+        useAi: req.body?.useAi !== false,
+        targetAmount: existing.targetAmount,
+        recipient: parseDemandRecipient(existing.recipient),
+        guidance,
+        template,
+        demandStyleId: styleChoice,
+      })
+      if (!result) return null
+      // Finalized while we were drafting: a letter already approved is never rewritten.
+      const current = await prisma.demandLetter.findUnique({ where: { id: existing.id }, select: { status: true } })
+      if (current?.status !== 'DRAFT') return 'finalized' as const
+      await saveDemandVersion({ demandLetterId: existing.id, content: result.content, source: result.source })
+      if (result.template !== existing.template || result.demandStyleId !== (existing.demandStyleId ?? null)) {
+        await prisma.demandLetter.update({
+          where: { id: existing.id },
+          data: { template: result.template, demandStyleId: result.demandStyleId },
+        })
+      }
+      return result
     })
     if (!drafted) {
       return res.status(404).json({ error: 'Case not found' })
     }
-
-    await saveDemandVersion({ demandLetterId: existing.id, content: drafted.content, source: drafted.source })
-    if (drafted.template !== existing.template || drafted.demandStyleId !== (existing.demandStyleId ?? null)) {
-      await prisma.demandLetter.update({
-        where: { id: existing.id },
-        data: { template: drafted.template, demandStyleId: drafted.demandStyleId },
-      })
+    if (drafted === 'finalized') {
+      return res.status(409).json({ error: 'This letter was finalized while it was being regenerated' })
     }
 
     const letter = await prisma.demandLetter.findUnique({ where: { id: existing.id }, select: demandLetterSelect })
     res.json(serializeDemandLetter(letter))
   } catch (error: any) {
+    if (error instanceof DemandGenerationBusyError) return res.status(409).json({ error: error.message })
     logger.error('Failed to regenerate demand letter', { error: error.message, demandId: req.params.demandId })
     res.status(500).json({ error: 'Failed to regenerate demand letter' })
   }

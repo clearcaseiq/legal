@@ -546,7 +546,7 @@ function damagesRules(input: DeterministicInput, out: DraftFinding[]) {
 
   if (items.length) {
     const sum = items.reduce((s, i) => s + (Number(i.amount) || 0), 0)
-    const accounted = totals.medical + totals.futureMedical + totals.lostWages + totals.otherEconomic
+    const accounted = totals.medical + totals.futureMedical + totals.lostWages + totals.earningCapacity + totals.otherEconomic
     if (Math.abs(sum - accounted) > 1) {
       out.push({
         ruleId: 'DQA-301',
@@ -679,6 +679,24 @@ function damagesRules(input: DeterministicInput, out: DraftFinding[]) {
     }
   }
 
+  const capacityItems = items.filter((i) => i.category === 'lost_earning_capacity')
+  const unsourcedCapacity = capacityItems.length
+    ? capacityItems.filter((i) => !i.sourceFileId).reduce((s, i) => s + (Number(i.amount) || 0), 0)
+    : totals.earningCapacity
+  if (totals.earningCapacity > 0 && unsourcedCapacity > 0) {
+    out.push({
+      ruleId: 'DQA-311',
+      // The amount is part of the identity, so an approval covers this figure only.
+      key: `capacity-unsupported:${Math.round(unsourcedCapacity)}`,
+      source: 'deterministic',
+      title: `${money(unsourcedCapacity)} in lost earning capacity has no source`,
+      detail: 'No vocational, medical or employer record on the case supports this earning-capacity figure.',
+      support: 'unsupported',
+      recommendation:
+        'Link the record that supports the figure to the ledger line, remove it, or approve it as attorney judgment with your reasoning.',
+    })
+  }
+
   const seen = new Map<string, number>()
   for (const i of items) {
     const when = isoDay(i.incurredAt as any) || ''
@@ -704,6 +722,8 @@ function damagesRules(input: DeterministicInput, out: DraftFinding[]) {
   }
   for (const n of [
     totals.medical, totals.futureMedical, totals.lostWages, totals.earningCapacity, totals.otherEconomic,
+    // The generated letter never prints totals.general, but an attorney may state
+    // a general-damages figure equal to the demand less economic damages.
     totals.specials, totals.general, totals.demand, ctx.ledger.totalBilled, input.targetAmount, input.approvedDemandAmount,
   ]) add(n)
   for (const i of items) {
@@ -898,8 +918,29 @@ function textRules(input: DeterministicInput, out: DraftFinding[]) {
   }
 }
 
+/**
+ * What the draft left out of the letter because the record did not support it.
+ * Comparative fault is not here: DQA-105 checks the letter text for it.
+ */
+const GAP_RULES: Record<string, string> = {
+  liability_theory_missing: 'DQA-109',
+  injuries_undocumented: 'DQA-211',
+  treatment_chronology_missing: 'DQA-212',
+  impact_evidence_missing: 'DQA-213',
+  medical_specials_missing: 'DQA-310',
+}
+
+function gapRules(input: DeterministicInput, out: DraftFinding[]) {
+  for (const gap of input.ctx.sections.gaps ?? []) {
+    const ruleId = GAP_RULES[gap.key]
+    if (!ruleId) continue
+    out.push({ ruleId, key: `gap:${gap.key}`, source: 'deterministic', title: gap.title, detail: gap.detail })
+  }
+}
+
 export function runDeterministicRules(input: DeterministicInput): DraftFinding[] {
   const out: DraftFinding[] = []
+  gapRules(input, out)
   identityRules(input, out)
   chronologyRules(input, out)
   identifierRules(input, out)

@@ -128,6 +128,7 @@ import PartiesPanel from './PartiesPanel'
 import type { ClaimantContact } from '../../lib/api'
 import { useCaseChanged, useRealtimeEvent } from '../../lib/realtime'
 import { createEchoSafeRefetch } from '../../lib/echoSafeRefetch'
+import { createCoalescedRefresh, type CoalescedRefresh, type CoalescedRefreshOptions } from '../../lib/coalescedRefresh'
 import { markCaseLoad } from '../../lib/caseLoadTiming'
 import { useVisibilityPoll } from '../../hooks/useVisibilityPoll'
 import { joinClaimantName, resolveClaimantContact } from '../../lib/claimantContact'
@@ -549,40 +550,49 @@ export default function CaseWorkspacePage() {
     reloadContact,
   )
 
-  // The initial load, overview refresh, realtime and polling may all overlap.
-  // Share a single command-center request for the current case.
-  const requestCommandCenter = useMemo(() => {
-    let inFlight: Promise<CaseCommandCenter> | null = null
+  // The initial load, tab changes, polling, realtime pushes and saves all read
+  // the command center and often overlap. They share one request per case; a
+  // save asks for `fresh` data so it is never handed a read that started before
+  // its write. Created per case and disposed on switch/unmount, which aborts the
+  // old case's request and drops its late response.
+  const ccRefreshRef = useRef<CoalescedRefresh<CaseCommandCenter> | null>(null)
+  useEffect(() => {
+    if (!leadId) return
+    const refresh = createCoalescedRefresh<CaseCommandCenter>((signal) =>
+      getLeadCommandCenter(leadId, { retries: 0, signal }),
+    )
+    ccRefreshRef.current = refresh
     return () => {
-      if (!inFlight && leadId) {
-        inFlight = getLeadCommandCenter(leadId, { retries: 0 }).finally(() => { inFlight = null })
-      }
-      return inFlight
+      refresh.dispose()
+      if (ccRefreshRef.current === refresh) ccRefreshRef.current = null
     }
   }, [leadId])
-  const reloadCc = useCallback(async (signal?: AbortSignal) => {
-    if (!leadId) return
+
+  /** Defaults to `fresh`: callers after a save need data read after the write. */
+  const reloadCc = useCallback(async (opts: CoalescedRefreshOptions = { fresh: true }) => {
+    const refresh = ccRefreshRef.current
+    if (!leadId || !refresh) return
     try {
-      const center = await requestCommandCenter()
-      if (!center || signal?.aborted || activeCaseId.current !== leadId) return
+      const center = await refresh.request(opts)
+      if (!center || activeCaseId.current !== leadId) return
       setCc(center)
     } catch {
       /* command center optional */
     }
-  }, [leadId, requestCommandCenter])
+  }, [leadId])
 
   // The header metrics come from the command center; the plaintiff can change
   // the inputs (insurance, damages, uploads) while this page is open.
   useEffect(() => {
     if (!leadId || loading) return
-    void reloadCc()
+    void reloadCc({ fresh: false })
   }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // One refresh while the tab is visible. Focus and visibility used to each
   // fire their own request on top of this interval. Tasks ride the same tick
   // so a dropped live update shows up without a request per socket event.
   useVisibilityPoll((signal) => {
-    void reloadCc(signal)
+    void reloadCc({ signal, fresh: false })
     void reloadTasks()
   }, 30_000, { immediate: false })
 
@@ -615,8 +625,10 @@ export default function CaseWorkspacePage() {
       .catch((err: any) => {
         if (!cancelled) setTasksError(err?.response?.data?.error || err?.message || 'Could not load tasks')
       })
-    requestCommandCenter()?.then((center) => {
-        if (cancelled || activeCaseId.current !== leadId) return
+    ccRefreshRef.current
+      ?.request()
+      .then((center) => {
+        if (!center || cancelled || activeCaseId.current !== leadId) return
         setCc(center)
         mark('command-center')
       })
@@ -664,7 +676,7 @@ export default function CaseWorkspacePage() {
     return () => {
       cancelled = true
     }
-  }, [leadId, requestCommandCenter])
+  }, [leadId])
 
   useEffect(() => {
     if (leadId && !loading && lead) markCaseLoad(leadId, 'rendered', true)

@@ -11,6 +11,7 @@ import crypto from 'crypto'
 import { prisma } from '../prisma'
 import { logger } from '../logger'
 import { getLlmChatClient, LLM_CHAT_MODEL } from '../llm-client'
+import { estimateCostUsd } from '../llm-pricing'
 import { recordAiRun } from '../ai-run'
 import { ensureLocalCopy } from '../object-storage'
 import { resolveEvidencePath, readDocumentPages } from '../evidence-processing'
@@ -230,6 +231,12 @@ async function persistFindings(auditId: string, letterId: string, findings: Draf
   return rows
 }
 
+/** The parts of a stored summary that the findings rows cannot recompute. */
+function auditMetadata(stored: AuditSummary | null | undefined): Partial<AuditSummary> {
+  if (!stored) return {}
+  return { claims: stored.claims, bySupport: stored.bySupport, sourcePages: stored.sourcePages }
+}
+
 function summarize(rows: Array<{ severity: string; status: string; support?: string | null }>, extra: Partial<AuditSummary> = {}): AuditSummary {
   const s: AuditSummary = { critical: 0, high: 0, medium: 0, low: 0, open: 0, resolved: 0, claims: 0, bySupport: {}, sourcePages: 0, ...extra }
   for (const r of rows) {
@@ -253,6 +260,7 @@ async function executeAudit(auditId: string, prepared: Prepared) {
     const bySupport: Record<string, number> = {}
     let claimCount = 0
     if (client) {
+      const usage = { promptTokens: 0, completionTokens: 0 }
       const subject = await loadLlmSubject(prepared.letter.assessmentId)
       const run = await verifyDemandClaims({
         letter: prepared.input.content,
@@ -268,9 +276,12 @@ async function executeAudit(auditId: string, prepared: Prepared) {
               { role: 'user', content: user },
             ],
             temperature: 0,
-            max_tokens: 4000,
+            // A long demand yields 40+ claims; a cap that truncates the JSON fails the whole verification.
+            max_tokens: 12000,
             response_format: { type: 'json_object' },
           }, subject))
+          usage.promptTokens += completion.usage?.prompt_tokens || 0
+          usage.completionTokens += completion.usage?.completion_tokens || 0
           return completion.choices[0]?.message?.content ?? null
         },
       })
@@ -287,8 +298,14 @@ async function executeAudit(auditId: string, prepared: Prepared) {
         status: run.status === 'ok' ? 'ok' : 'error',
         error: run.error,
         inputSummary: { auditId, sourcePages: pages.length, letterChars: prepared.input.content.length },
-        outputSummary: { claims: run.claims.length, findings: run.findings.length, bySupport },
+        outputSummary: {
+          claims: run.claims.length,
+          findings: run.findings.length,
+          bySupport,
+          costUsd: estimateCostUsd(LLM_CHAT_MODEL, usage.promptTokens, usage.completionTokens),
+        },
         latencyMs: Date.now() - started,
+        tokenUsage: { ...usage, totalTokens: usage.promptTokens + usage.completionTokens },
       })
     } else {
       aiError = client ? 'Sending case documents to the model is turned off for this deployment.' : 'No model is configured.'
@@ -533,7 +550,7 @@ export async function auditView(audit: any, filters: { severity?: string; status
       requestedByName: audit.requestedByName,
       startedAt: audit.startedAt,
       completedAt: audit.completedAt,
-      summary: audit.status === 'complete' ? summarize(findings, parseSummary(audit.summary) ?? {}) : parseSummary(audit.summary),
+      summary: audit.status === 'complete' ? summarize(findings, auditMetadata(parseSummary(audit.summary))) : parseSummary(audit.summary),
     },
     findings: shown.map((f) => serializeFinding(f, f.resolutionId ? resById.get(f.resolutionId) : undefined, fileUrls)),
     release,

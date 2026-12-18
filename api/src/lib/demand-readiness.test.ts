@@ -163,6 +163,35 @@ describe('evaluateDemandGate', () => {
     expect(gate.blockers.map((b) => b.key)).toContain('treatment_incomplete')
   })
 
+  it('sorts liability and impact gaps into attorney review and optional, without blocking', () => {
+    const gate = evaluateDemandGate({
+      treatment: complete,
+      documentedMedicalBills: 21_000,
+      hasMedicalRecords: true,
+      liability: { posture: 'disputed', strength: 70, faultTheory: '', comparativeNegPct: 20 },
+      impactDocumented: false,
+    })
+
+    expect(gate.ready).toBe(true)
+    expect(gate.blockers).toHaveLength(0)
+    expect(gate.advisories.map((a) => [a.key, a.tier])).toEqual([
+      ['liability_theory_missing', 'review'],
+      ['comparative_fault_recorded', 'review'],
+      ['impact_evidence_missing', 'optional'],
+    ])
+  })
+
+  it('raises no advisories when the theory is written and impact is documented', () => {
+    const gate = evaluateDemandGate({
+      treatment: complete,
+      documentedMedicalBills: 21_000,
+      hasMedicalRecords: true,
+      liability: { posture: 'clear', strength: 90, faultTheory: 'The insured ran the red light.', comparativeNegPct: 0 },
+      impactDocumented: true,
+    })
+    expect(gate.advisories).toEqual([])
+  })
+
   it('blocks when there are no documented specials to anchor the number', () => {
     const gate = evaluateDemandGate({
       treatment: complete,

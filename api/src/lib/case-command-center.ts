@@ -759,6 +759,10 @@ export async function buildCaseCommandCenter(params: {
     posture: treatmentPosture.posture,
     postureDetail: treatmentPosture.detail,
   }
+  const impactStatementApproved = await prisma.impactStatement
+    .findUnique({ where: { assessmentId: assessment.id }, select: { status: true } })
+    .then((row) => row?.status === 'approved')
+    .catch(() => false)
   const demandGate = evaluateDemandGate({
     treatment: treatmentPosture,
     documentedMedicalBills: (facts?.damages?.med_charges as number | undefined) ?? null,
@@ -766,9 +770,22 @@ export async function buildCaseCommandCenter(params: {
       ['medical_records', 'medical', 'bills', 'medical_bills'].includes(String(file.category || '')),
     ),
     liability: facts?.liabilityRecord
-      ? { posture: facts.liabilityRecord.faultPosture, strength: facts.liabilityRecord.strength }
+      ? {
+          posture: facts.liabilityRecord.faultPosture,
+          strength: facts.liabilityRecord.strength,
+          faultTheory: facts.liabilityRecord.faultTheory,
+          comparativeNegPct: facts.liabilityRecord.comparativeNegPct,
+        }
       : null,
+    impactDocumented:
+      impactStatementApproved ||
+      (Array.isArray(facts?.painJournal) && facts.painJournal.length > 0) ||
+      Boolean(String(facts?.damages?.household_impact || '').trim()),
   })
+  const advisoryNote = (tier: 'review' | 'optional', label: string) => {
+    const titles = demandGate.advisories.filter((a) => a.tier === tier).map((a) => a.title)
+    return titles.length ? ` ${label}: ${titles.join('; ')}.` : ''
+  }
   const medicalCostBenchmark = buildMedicalCostBenchmarkSummary({
     chronology,
     medCharges: facts?.damages?.med_charges as number | undefined,
@@ -933,7 +950,7 @@ export async function buildCaseCommandCenter(params: {
     },
     {
       label: 'Demand gate',
-      detail: demandGate.detail,
+      detail: `${demandGate.detail}${advisoryNote('review', 'Attorney review')}${advisoryNote('optional', 'Optional')}`,
     },
     {
       label: 'Medical cost benchmark',

@@ -12,8 +12,10 @@ import { logger } from './logger'
 import { AI_AUTHOR_NAME } from './ai-author'
 import { listRecordConflicts } from './record-conflicts'
 import { resolveDemandStyle, toneInstruction, type ResolvedDemandStyle } from './demand-style'
+import { recordAiRun } from './ai-run'
 import {
   EMPTY_TREATMENT_LEDGER,
+  NARRATIVE_SECTIONS,
   buildDemandLetterSections,
   describeInjuries,
   narrateDemandLetter,
@@ -436,12 +438,13 @@ function sectionsFor(
   const targetAmount =
     options.targetAmount ?? analysis?.expectedSettlementRange?.mid ?? analysis?.estimatedValue?.medium ?? 0
   const recipient = demandRecipientFor(options.recipient, caseRecord.claim)
+  // No `message`: the analysis's liability outline is a model's reading of the
+  // case, not a fact the attorney recorded, so it does not go to the carrier.
   const sections = buildDemandLetterSections({
     assessment,
     facts,
     targetAmount,
     recipient,
-    message: analysis?.demandPackage?.liabilityOutline,
     mode: options.mode ?? 'represented',
     treatmentLedger,
     analysis,
@@ -533,7 +536,27 @@ export async function draftDemandForAssessment(options: {
     extraGuidance: options.guidance ?? null,
     tone: style ? toneInstruction(style.config.tone) : null,
     houseStyle: style?.config.houseStyle ?? null,
-    keepSections: inputs.caseRecord.impactStatement ? ['painAndSuffering'] : [],
+  })
+  const m = narrated.metrics
+  void recordAiRun({
+    kind: 'demand_draft',
+    assessmentId: options.assessmentId,
+    provider: 'openai',
+    model: m.model,
+    status: m.status,
+    latencyMs: m.latencyMs,
+    tokenUsage: { promptTokens: m.promptTokens, completionTokens: m.completionTokens, totalTokens: m.promptTokens + m.completionTokens },
+    inputSummary: { template: template ?? 'standard', mode, sections: NARRATIVE_SECTIONS.length, impactEvidence: sections.impactEvidence?.length ?? 0 },
+    outputSummary: {
+      source: narrated.source,
+      costUsd: m.costUsd,
+      fallbackUsed: m.fallbackUsed,
+      attempts: m.attempts,
+      accepted: m.accepted,
+      rejected: m.rejected,
+      gaps: (sections.gaps ?? []).map((g) => `${g.tier}:${g.key}`),
+    },
+    error: m.error ?? null,
   })
 
   return {

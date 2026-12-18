@@ -89,9 +89,20 @@ export interface DemandBlocker {
   detail: string
 }
 
+/**
+ * Something to settle before the demand goes out that does not block drafting:
+ * `review` needs an attorney's decision; `optional` is worth gathering.
+ */
+export interface DemandAdvisory extends DemandBlocker {
+  tier: 'review' | 'optional'
+}
+
 export interface DemandGate {
   ready: boolean
+  /** Critical: the demand should not go out until these clear. */
   blockers: DemandBlocker[]
+  /** Not blocking. Never written into the letter; the attorney decides. */
+  advisories: DemandAdvisory[]
   treatment: TreatmentPostureResult
   /** One line explaining the verdict, suitable for task notes or a tooltip. */
   detail: string
@@ -112,7 +123,12 @@ export interface DemandGateInput {
     posture?: string | null
     /** Derived liability strength, 0-100. */
     strength?: number | null
+    /** The attorney's written theory of fault. */
+    faultTheory?: string | null
+    comparativeNegPct?: number | null
   } | null
+  /** An approved impact statement, pain journal, recorded symptoms or daily-activity limits. Undefined = not checked. */
+  impactDocumented?: boolean
 }
 
 function toDate(value: unknown): Date | null {
@@ -351,10 +367,41 @@ export function evaluateDemandGate(input: DemandGateInput): DemandGate {
     }
   }
 
+  const advisories: DemandAdvisory[] = []
+  if (input.liability) {
+    const posture = String(input.liability.posture || '').toLowerCase()
+    const pct = Number(input.liability.comparativeNegPct) || 0
+    if (!String(input.liability.faultTheory || '').trim() && posture !== 'admitted') {
+      advisories.push({
+        key: 'liability_theory_missing',
+        tier: 'review',
+        title: 'No liability theory recorded',
+        detail: 'Without one, the demand states the claim but makes no fault argument. Write the theory on the Liability tab.',
+      })
+    }
+    if (pct > 0 || posture === 'disputed' || posture === 'comparative') {
+      advisories.push({
+        key: 'comparative_fault_recorded',
+        tier: 'review',
+        title: pct > 0 ? `${Math.round(pct)}% comparative fault on the record` : 'Fault is disputed',
+        detail: 'The demand does not raise it on its own. Decide whether the liability theory should address it before the demand goes out.',
+      })
+    }
+  }
+  if (input.impactDocumented === false) {
+    advisories.push({
+      key: 'impact_evidence_missing',
+      tier: 'optional',
+      title: 'No documented effect on daily life',
+      detail: 'An approved impact statement or pain journal lets the demand argue non-economic damages from the client\u2019s own account.',
+    })
+  }
+
   const ready = blockers.length === 0
   return {
     ready,
     blockers,
+    advisories,
     treatment,
     detail: ready
       ? 'Treatment is complete and the damages record is documented, so the file can move to demand drafting.'

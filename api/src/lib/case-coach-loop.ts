@@ -23,6 +23,13 @@ import { AI_AUTHOR_NAME } from './ai-author'
 import { findCoveringTask, resolveTaskWorkKey, type TaskIdentitySource } from './task-identity'
 import { closeTasksAnsweredByVerifiedEvidence, loadGapOverrides } from './gap-readiness'
 import { consolidateDuplicateTasks, enrichTaskWithFinding } from './task-dedupe'
+import {
+  DemandGenerationBusyError,
+  isAutoDraftCoolingDown,
+  startAutoDraftCooldown,
+  withDemandGenerationLock,
+  type DemandLockScope,
+} from './demand-generation-lock'
 
 const COACH_AUTO_TASK_LIMIT = 3
 const COACH_AUTO_TASK_PRIORITIES: CoachPriority[] = ['critical', 'high']
@@ -420,6 +427,20 @@ export function isDemandAutodraftEnabled(): boolean {
  * The draft is held as `reviewStatus: pending` under the same gate as AI tasks,
  * so nothing Rose wrote can be finalized until a person has read it.
  */
+/**
+ * Uploads, case opens and the sweep can all reach the auto-draft at once, and
+ * each would pay for a full narration before the unique key discards all but
+ * one. Concurrent calls in this process share one attempt; across instances the
+ * generation lease admits one, and a case whose draft came back unusable waits
+ * out a shared cooldown instead of being retried per event.
+ */
+const autoDraftInFlight = new Map<string, Promise<boolean>>()
+
+/** Test hook. */
+export function resetAutoDraftGuards() {
+  autoDraftInFlight.clear()
+}
+
 async function autoDraftDemandOnce(
   assessmentId: string,
   coach: CaseCoachResult,
@@ -428,13 +449,56 @@ async function autoDraftDemandOnce(
 ): Promise<boolean> {
   if (!isDemandAutodraftEnabled()) return false
   if (!coach.insights.some((i) => i.key === 'demand_ready')) return false
+  const running = autoDraftInFlight.get(assessmentId)
+  if (running) return running.then(() => false)
 
+  const attempt = autoDraftDemandGuarded(assessmentId, assignees, actor)
+  autoDraftInFlight.set(assessmentId, attempt)
+  try {
+    return await attempt
+  } finally {
+    autoDraftInFlight.delete(assessmentId)
+  }
+}
+
+async function autoDraftDemandGuarded(assessmentId: string, assignees: CaseAssignees, actor?: CoachActor | null): Promise<boolean> {
+  const existing = await prisma.demandLetter.count({ where: { assessmentId } }).catch(() => 1)
+  if (existing > 0) return false
+
+  const { firmIdForAssessment } = await import('./demand-style')
+  const scope = { assessmentId, tenantId: await firmIdForAssessment(assessmentId) }
+  if (await isAutoDraftCoolingDown(scope)) return false
+  try {
+    return await withDemandGenerationLock(scope, () => autoDraftDemandNow(assessmentId, assignees, actor, scope))
+  } catch (error) {
+    if (error instanceof DemandGenerationBusyError) return false
+    throw error
+  }
+}
+
+async function autoDraftDemandNow(
+  assessmentId: string,
+  assignees: CaseAssignees,
+  actor: CoachActor | null | undefined,
+  scope: DemandLockScope,
+): Promise<boolean> {
+  // Re-checked under the lease: another instance may have finished a draft
+  // between the first count and our claim.
   const existing = await prisma.demandLetter.count({ where: { assessmentId } }).catch(() => 1)
   if (existing > 0) return false
 
   const { draftDemandForAssessment } = await import('./demand-drafting')
-  const drafted = await draftDemandForAssessment({ assessmentId, useAi: true })
-  if (!drafted) return false
+  let drafted: Awaited<ReturnType<typeof draftDemandForAssessment>>
+  try {
+    drafted = await draftDemandForAssessment({ assessmentId, useAi: true })
+  } catch (error) {
+    await startAutoDraftCooldown(scope).catch(() => undefined)
+    throw error
+  }
+  if (!drafted) {
+    await startAutoDraftCooldown(scope).catch(() => undefined)
+    return false
+  }
 
   const gate = isReviewGateEnabled()
   try {
