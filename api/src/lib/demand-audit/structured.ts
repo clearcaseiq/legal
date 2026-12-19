@@ -298,15 +298,7 @@ function wageRule(input: DeterministicInput, out: DraftFinding[]) {
 /** A policy limit the letter states that no case document prints beside a limit or coverage label. */
 function policyLimitRule(input: DeterministicInput, out: DraftFinding[]) {
   const { content, files } = input
-  const documented = new Set<number>()
-  for (const f of files) {
-    const text = f.ocrText || ''
-    for (const d of dollarsIn(text)) {
-      if (/\b(limits?|coverage|bodily injury|per person|per accident|per occurrence)\b/i.test(text.slice(Math.max(0, d.index - 80), d.index + 80))) {
-        documented.add(Math.round(d.value))
-      }
-    }
-  }
+  const documented = documentedFigures(files)
   for (const s of sentencesOf(content)) {
     if (!/\bpolicy limits?\b|\blimits? of\b|\bcoverage limits?\b|\bbodily injury limits?\b/i.test(s.text)) continue
     for (const d of dollarsIn(s.text)) {
@@ -325,6 +317,28 @@ function policyLimitRule(input: DeterministicInput, out: DraftFinding[]) {
       })
     }
   }
+}
+
+/**
+ * Figures a case document states as what they are: the rate and lost-wage total
+ * in a wage record, and limits printed beside a coverage label. A letter figure
+ * equal to one of these traces to the case even though no ledger line holds it.
+ */
+export function documentedFigures(files: AuditFile[]): Set<number> {
+  const out = new Set<number>()
+  for (const f of files) {
+    const text = f.ocrText || ''
+    if (f.category === 'wage_verification' || /wage|payroll|employer|pay ?stub|earning/i.test(f.originalName)) {
+      const w = wageFactsIn(text)
+      for (const n of [w.hourlyRate, w.total]) if (n) out.add(Math.round(n))
+    }
+    for (const d of dollarsIn(text)) {
+      if (/\b(limits?|coverage|bodily injury|per person|per accident|per occurrence)\b/i.test(text.slice(Math.max(0, d.index - 80), d.index + 80))) {
+        out.add(Math.round(d.value))
+      }
+    }
+  }
+  return out
 }
 
 // ---- medical totals -------------------------------------------------------------------

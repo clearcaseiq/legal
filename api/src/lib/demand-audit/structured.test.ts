@@ -111,6 +111,15 @@ describe('policy limits', () => {
   })
 })
 
+describe('figures a document states trace to the case', () => {
+  it('does not call an hourly rate in the wage record, or a limit on the declarations page, untraced', () => {
+    const dec = { ...wageFile, id: 'f-dec', originalName: 'declarations.pdf', category: 'insurance', ocrText: 'Bodily injury limits: $100,000 per person / $300,000 per accident.' }
+    const letter = withLetter('She earned $34.00 per hour. Your insured carries policy limits of $100,000.', { files: [...baseFiles(), wageFile, dec] })
+    expect(findings(letter, 'DQA-309')).toEqual([])
+    expect(findings(withLetter('She earned $34.00 per hour.'), 'DQA-309').map((f) => f.key)).toEqual(['amount:34'])
+  })
+})
+
 describe('medical totals', () => {
   it('flags a labelled medical total that is not the ledger total', () => {
     expect(findings(baseInput(), 'DQA-301')).toEqual([])

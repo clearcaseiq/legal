@@ -19,7 +19,7 @@ import {
 import { normalizeCaCounty } from '../ca-counties'
 import { incidentPlace, venueConflicts } from '../venue-consistency'
 import type { AuditEvidence, DraftFinding } from './rules'
-import { accidentDatesIn, structuredFactRules } from './structured'
+import { accidentDatesIn, documentedFigures, structuredFactRules } from './structured'
 import {
   US_STATES,
   datesIn,
@@ -833,6 +833,7 @@ function damagesRules(input: DeterministicInput, out: DraftFinding[]) {
   for (const e of record.medical?.entries ?? []) add(e.billedAmount)
   for (const e of ctx.ledger.entries) add(Number(e.billedAmount))
   add(billedSum)
+  for (const n of documentedFigures(input.files)) add(n)
   for (const cat of new Set(items.map((i) => i.category))) add(items.filter((i) => i.category === cat).reduce((s, i) => s + (Number(i.amount) || 0), 0))
   const flagged = new Set<number>()
   for (const d of dollarsIn(content)) {
