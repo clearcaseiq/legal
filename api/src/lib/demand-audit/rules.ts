@@ -8,7 +8,7 @@
  *  - 'reviewer': any case-team member may close it with documented reasoning.
  *  - 'acknowledge': any case-team member may acknowledge it.
  */
-export const DQA_RULE_VERSION = 'dqa-1.2.0'
+export const DQA_RULE_VERSION = 'dqa-1.3.0'
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low'
 export type ResolvePolicy = 'fix' | 'attorney' | 'reviewer' | 'acknowledge'
@@ -50,6 +50,7 @@ export const DQA_RULES: Record<string, DqaRule> = Object.fromEntries(
     rule('DQA-008', 'Unverified jurisdiction', 'high', 'identity'),
     rule('DQA-009', 'Unverified limitations deadline', 'high', 'identity'),
     rule('DQA-010', 'Duplicate encounter or bill', 'critical', 'identity'),
+    rule('DQA-011', 'Correspondence date not in the records', 'high', 'identity'),
 
     rule('DQA-101', 'Unsupported police citation', 'critical', 'liability'),
     rule('DQA-102', 'Unsupported witness corroboration', 'critical', 'liability'),
@@ -77,6 +78,11 @@ export const DQA_RULES: Record<string, DqaRule> = Object.fromEntries(
     rule('DQA-213', 'Non-economic impact undocumented', 'low', 'medical'),
     // Which record governs MMI is a medical-legal judgment: an attorney must state it in writing.
     rule('DQA-214', 'MMI conflicts with the medical record', 'critical', 'medical', 'attorney'),
+    rule('DQA-215', 'Date of service not in the records', 'high', 'medical'),
+    // Whether care continued past a documented discharge is for an attorney to state in writing.
+    rule('DQA-216', 'Treatment status conflicts with the records', 'critical', 'medical', 'attorney'),
+    // A condition the records attribute elsewhere, or a disputed causation opinion: the letter leaves it out; an attorney decides how to address it.
+    rule('DQA-217', 'Causation the records qualify', 'high', 'medical'),
 
     rule('DQA-301', 'Incorrect line-item sums', 'critical', 'damages'),
     rule('DQA-302', 'Material medical charges omitted', 'high', 'damages'),
@@ -90,6 +96,8 @@ export const DQA_RULES: Record<string, DqaRule> = Object.fromEntries(
     rule('DQA-310', 'No documented medical expenses', 'critical', 'damages'),
     // Blocks release until the ledger line is sourced, or an attorney approves the exact figure in writing.
     rule('DQA-311', 'Unsupported lost earning capacity', 'critical', 'damages', 'attorney'),
+    rule('DQA-312', 'Lost-wage figures do not match the wage records', 'critical', 'damages'),
+    rule('DQA-313', 'Policy limit not in the records', 'high', 'damages'),
 
     rule('DQA-401', 'Irrelevant exhibit', 'high', 'exhibits'),
     rule('DQA-402', 'Missing cited exhibit', 'high', 'exhibits'),
@@ -139,6 +147,35 @@ export function auditCategoryOf(ruleId: string): AuditCategory {
     default:
       return 'evidence'
   }
+}
+
+/**
+ * What kind of problem a finding is, so a reviewer knows what would close it:
+ *  - contradicted: a document or the case's own figures say otherwise; correct the letter or the record.
+ *  - unsupported: no case document states it; cite the record that does, or remove it.
+ *  - missing_evidence: the letter or case relies on something not on file; obtain and upload it.
+ *  - attorney_judgment: the documents cannot settle it; an attorney must decide and say why.
+ */
+export type FindingKind = 'contradicted' | 'unsupported' | 'missing_evidence' | 'attorney_judgment'
+
+const MISSING_EVIDENCE_RULES = new Set(['DQA-202', 'DQA-211', 'DQA-212', 'DQA-213', 'DQA-302', 'DQA-304', 'DQA-307', 'DQA-310', 'DQA-402'])
+const JUDGMENT_RULES = new Set(['DQA-104', 'DQA-105', 'DQA-109', 'DQA-206', 'DQA-209', 'DQA-217', 'DQA-306', 'DQA-311', 'DQA-405', 'DQA-406', 'DQA-408', 'DQA-900'])
+const CONTRADICTION_RULES = new Set(['DQA-001', 'DQA-002', 'DQA-003', 'DQA-004', 'DQA-005', 'DQA-010', 'DQA-214', 'DQA-216', 'DQA-301', 'DQA-305', 'DQA-308', 'DQA-312', 'DQA-403'])
+
+export function findingKindOf(ruleId: string, support?: SupportStatus | null): FindingKind {
+  if (support === 'contradicted') return 'contradicted'
+  if (JUDGMENT_RULES.has(ruleId)) return 'attorney_judgment'
+  if (MISSING_EVIDENCE_RULES.has(ruleId)) return 'missing_evidence'
+  if (CONTRADICTION_RULES.has(ruleId) && support !== 'unsupported') return 'contradicted'
+  if (support === 'unverifiable') return 'missing_evidence'
+  return 'unsupported'
+}
+
+export const FINDING_KIND_LABELS: Record<FindingKind, string> = {
+  contradicted: 'Contradicted by the records',
+  unsupported: 'Not supported by a case document',
+  missing_evidence: 'Evidence missing from the case',
+  attorney_judgment: 'Requires attorney judgment',
 }
 
 export const DISPOSITIONS = ['attorney_judgment', 'verified_authority', 'manual_verification', 'not_applicable', 'acknowledged'] as const

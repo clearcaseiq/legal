@@ -327,6 +327,44 @@ function contradictsMmi(quote: string, text: string): boolean {
 }
 const GENERIC = new Set(['assessment', 'page', 'patient', 'record', 'records', 'date', 'visit', 'charges', 'charge'])
 
+const COUNT_WORDS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
+  thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
+}
+const COUNTED_UNIT = '(shifts?|days?|visits?|sessions?|appointments?|treatments?|weeks?)'
+const COUNT_RE = new RegExp(`\\b(\\d{1,3}|${Object.keys(COUNT_WORDS).join('|')})\\s+(?:[a-z0-9-]+\\s+){0,2}?${COUNTED_UNIT}\\b`, 'gi')
+/** Units a record often counts by listing one date per item. */
+const LISTED_UNITS = /^(shift|day|visit|session|appointment|treatment)/
+
+function countsIn(text: string): Array<{ n: number; unit: string }> {
+  const out: Array<{ n: number; unit: string }> = []
+  for (const m of text.matchAll(COUNT_RE)) {
+    const n = /^\d+$/.test(m[1]) ? Number(m[1]) : COUNT_WORDS[m[1].toLowerCase()]
+    if (Number.isFinite(n)) out.push({ n, unit: m[2].toLowerCase().replace(/s$/, '') })
+  }
+  return out
+}
+
+/**
+ * Whether a passage gives the same count the claim does: it states the same
+ * number of the same unit, or lists exactly that many dates for a unit records
+ * count by listing ("Scheduled shifts missed: 09/15, 09/16, ..." for "seven shifts").
+ */
+export function agreesOnCount(claim: string, quote: string): boolean {
+  const claimed = countsIn(claim)
+  if (!claimed.length) return false
+  const stated = countsIn(quote)
+  const listed = new Set(datesIn(quote).map((d) => d.iso)).size
+  return claimed.every(({ n, unit }) => {
+    const same = stated.filter((s) => s.unit === unit)
+    if (same.length) return same.every((s) => s.n === n)
+    return LISTED_UNITS.test(unit) && new RegExp(`\\b${unit}`, 'i').test(quote) && listed === n
+  })
+}
+
+/** "seven instead of the actual seven": an explanation that gives the same value on both sides objects to nothing. */
+const SELF_CONTRADICTION = /(?<![\w$])([$\w.,%-]*\w)\s+(?:instead of|rather than|not|versus|vs\.?)\s+(?:the\s+)?(?:actual|correct|documented|stated|listed|recorded)?\s*\1(?!\w)/i
+
 /** A passage that states the claim's own dates and amounts in mostly its own words says what the claim says. */
 export function restatesClaim(quote: string, claim: string): boolean {
   const claimDates = new Set(datesIn(claim).map((d) => d.iso))
@@ -364,6 +402,18 @@ export function checkContradiction(
     }
   }
   evidence = evidence.map((e) => (e.role === 'conflict' && restatesClaim(e.quote, text) ? { ...e, role: 'support' as const } : e))
+  // A passage that gives the claim's own count, and no figure the claim does not, agrees with it.
+  const claimDollars = new Set(dollarsIn(text).map((d) => Math.round(d.value)))
+  evidence = evidence.map((e) =>
+    e.role === 'conflict' && agreesOnCount(text, e.quote) && dollarsIn(e.quote).every((d) => claimDollars.has(Math.round(d.value)))
+      ? { ...e, role: 'support' as const }
+      : e,
+  )
+  const echo = SELF_CONTRADICTION.exec(explanation)
+  if (echo && !/^(?:a|an|the|of|to|and|or|is|it)$/i.test(echo[1]) && evidence.some((e) => e.role === 'conflict')) {
+    evidence = evidence.filter((e) => e.role !== 'conflict')
+    explanation = `Set aside: the model's explanation gives the same value (${echo[1]}) on both sides of the objection.`
+  }
   // A billed figure can only be contradicted by a passage stating an amount or a date.
   if (dollarsIn(text).length && evidence.some((e) => e.role === 'conflict')) {
     const kept = evidence.filter((e) => e.role !== 'conflict' || dollarsIn(e.quote).length > 0 || datesIn(e.quote).length > 0)

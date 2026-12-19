@@ -1,6 +1,7 @@
 /** The Demand Quality Audit as a PDF an attorney can file with the case. */
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib'
 import type { auditView } from './service'
+import { FINDING_KIND_LABELS } from './rules'
 
 type View = Awaited<ReturnType<typeof auditView>>
 
@@ -84,7 +85,7 @@ export async function buildAuditReportPdf(view: View, meta: { caseLabel: string;
   }
 
   for (const f of findings) {
-    write(`${f.ruleId}  ${f.severity.toUpperCase()}  ${f.status === 'open' ? 'OPEN' : 'RESOLVED'}`, { font: bold, size: 9, color: [0.3, 0.3, 0.35] })
+    write(`${f.ruleId}  ${f.severity.toUpperCase()}  ${f.status === 'open' ? 'OPEN' : 'RESOLVED'}  ${FINDING_KIND_LABELS[f.kind]}`, { font: bold, size: 9, color: [0.3, 0.3, 0.35] })
     write(f.title, { font: bold, size: 10 })
     write(f.detail)
     if (f.claim) write(`Letter: "${f.claim}"`, { indent: 10, color: [0.25, 0.25, 0.3] })

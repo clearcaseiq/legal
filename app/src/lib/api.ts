@@ -3200,6 +3200,8 @@ export interface DemandAuditFinding {
   detail: string
   claim: string | null
   support: DemandAuditSupport | null
+  /** What would close it. Older API responses predate kinds. */
+  kind?: 'contradicted' | 'unsupported' | 'missing_evidence' | 'attorney_judgment'
   evidence: DemandAuditEvidence[]
   recommendation: string | null
   status: 'open' | 'resolved'
