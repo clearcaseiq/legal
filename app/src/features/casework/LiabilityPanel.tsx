@@ -9,7 +9,7 @@
  * the rollup writes through to facts.liability so the valuation and demand
  * engines reflect it. Backed by /v1/attorney-dashboard/leads/:leadId/liability.
  */
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertTriangle, Gavel, FileText, ShieldCheck, Users } from 'lucide-react'
 import {
   getLeadLiability,
@@ -21,6 +21,7 @@ import {
 } from '../../lib/api'
 import { DefendantList, EvidenceList } from './LiabilityLists'
 import DocumentFindingsPanel from './DocumentFindingsPanel'
+import { useCaseChanged } from '../../lib/realtime'
 
 interface Liability {
   id: string | null
@@ -122,12 +123,26 @@ export default function LiabilityPanel({ leadId, onChanged }: { leadId: string; 
   const [policies, setPolicies] = useState<LiabilityResponse['policies']>([])
   const [documents, setDocuments] = useState<LiabilityResponse['documents']>([])
 
-  const load = useCallback(async () => {
+  const dataRef = useRef<Liability | null>(null)
+
+  const load = useCallback(async (keepEdits = false) => {
     try {
       setError(null)
       const res = await getLeadLiability(leadId)
+      const previous = dataRef.current
+      dataRef.current = res.liability
       setData(res.liability)
-      setDraft(res.liability)
+      // A save from another tab or teammate refreshes this panel while someone
+      // may be mid-edit here. Take the server's values for every field this
+      // user has not touched, and leave their unsaved edits where they are.
+      setDraft((current) => {
+        if (!keepEdits || !current || !previous || !res.liability) return res.liability
+        const merged = { ...res.liability }
+        for (const key of Object.keys(current) as (keyof Liability)[]) {
+          if ((current[key] ?? null) !== (previous[key] ?? null)) (merged as any)[key] = current[key]
+        }
+        return merged
+      })
       setDefendants(res.defendants || [])
       setEvidence(res.evidence || [])
       setPolicies(res.policies || [])
@@ -142,6 +157,10 @@ export default function LiabilityPanel({ leadId, onChanged }: { leadId: string; 
   useEffect(() => {
     void load()
   }, [load])
+
+  useCaseChanged(leadId, () => void load(true), {
+    kinds: ['LiabilityRecord', 'LiabilityDefendant', 'LiabilityEvidenceItem', 'InsuranceDetail'],
+  })
 
   const set = (patch: Partial<Liability>) => {
     setDraft((d) => (d ? { ...d, ...patch } : d))
