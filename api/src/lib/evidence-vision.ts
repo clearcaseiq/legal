@@ -6,7 +6,7 @@ import sharp from 'sharp'
 import { DetectLabelsCommand, RekognitionClient } from '@aws-sdk/client-rekognition'
 import { DetectDocumentTextCommand, TextractClient } from '@aws-sdk/client-textract'
 import { logger } from './logger'
-import { pdfPageImages, pdfText } from './pdf-worker'
+import { pdfDocumentRelevance, pdfPageImages, type RelevanceBase } from './pdf-worker'
 
 /**
  * AWS Rekognition based relevance validation for uploaded evidence images.
@@ -850,19 +850,27 @@ export async function analyzeVideoRelevance(args: { category: string; filePath: 
 
 const PDF_MIN_TEXT_CHARS = 40
 
-/** Extract text from a PDF buffer: embedded text first, then render page 1 + Textract OCR. */
-async function extractPdfText(buffer: Buffer): Promise<string> {
+/**
+ * Read a PDF for the relevance check: embedded text first, then render page 1 + Textract OCR.
+ * A digital PDF comes back already judged (see `pdfDocumentRelevance`); a scanned one comes
+ * back as text for the caller to judge.
+ */
+async function readPdfForRelevance(
+  buffer: Buffer,
+  category: string,
+  base: RelevanceBase,
+): Promise<{ verdict: VisionRelevanceResult | null } | { text: string }> {
   const strength = (t: string) => (t || '').replace(/\s/g, '').length
 
   // 1) Embedded (digital) text.
   let embedded = ''
   try {
-    const result = await pdfText(buffer)
-    embedded = result.text.replace(/\u0000/g, ' ').replace(/\s+/g, ' ').trim()
+    const result = await pdfDocumentRelevance(buffer, { category, base, minChars: PDF_MIN_TEXT_CHARS })
+    if (result.judged) return { verdict: result.verdict }
+    embedded = result.embedded
   } catch (error: any) {
     logger.warn('Vision: PDF embedded text extraction failed', { error: error?.message || String(error) })
   }
-  if (strength(embedded) >= PDF_MIN_TEXT_CHARS) return embedded
 
   // 2) Scanned PDF: render the first page to an image and OCR it with Textract.
   try {
@@ -870,13 +878,13 @@ async function extractPdfText(buffer: Buffer): Promise<string> {
     if (page) {
       const jpeg = await toRekognitionJpeg(page)
       const ocr = jpeg ? await detectDocumentText(jpeg) : ''
-      if (strength(ocr) > strength(embedded)) return ocr
+      if (strength(ocr) > strength(embedded)) return { text: ocr }
     }
   } catch (error: any) {
     logger.warn('Vision: PDF render + OCR failed', { error: error?.message || String(error) })
   }
 
-  return embedded
+  return { text: embedded }
 }
 
 async function renderPdfFirstPage(buffer: Buffer): Promise<Buffer | null> {
@@ -929,15 +937,15 @@ export async function analyzePdfRelevance(args: { category: string; buffer: Buff
     }
   }
 
-  let text = ''
+  let read: Awaited<ReturnType<typeof readPdfForRelevance>>
   try {
-    text = await extractPdfText(buffer)
+    read = await readPdfForRelevance(buffer, category, base)
   } catch (error: any) {
     logger.warn('Vision: PDF text extraction error', { error: error?.message || String(error), category })
     return skipped('pdf_read_failed')
   }
 
-  const verdict = assessDocumentText(category, text, base)
+  const verdict = 'verdict' in read ? read.verdict : assessDocumentText(category, read.text, base)
   if (verdict) {
     logger.info('Vision PDF relevance assessed', { category, status: verdict.status })
     return verdict

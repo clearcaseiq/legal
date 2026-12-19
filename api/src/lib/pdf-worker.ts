@@ -1,12 +1,14 @@
 /**
- * PDF text extraction and page rendering in a separate process.
+ * PDF text extraction, page rendering and document-text analysis in a separate
+ * process.
  *
  * pdf.js runs on the calling thread under Node, and parsing is CPU-bound: a
  * 25 MB digital PDF (about 1,300 pages) held the API's event loop for 18 s, so
- * every other request on the container waited while one file uploaded. All PDF
- * work goes through one shared child process instead. Documents are still read
- * in full; only where it happens changes. One process keeps PDF work to one core
- * and leaves the other for requests.
+ * every other request on the container waited while one file uploaded. The
+ * regex extraction run on the resulting text held it for another 10 s. All of
+ * that goes through one shared child process instead. Documents are still read
+ * in full; only where it happens changes. One process keeps this work to one
+ * core and leaves the other for requests.
  *
  * A child process rather than a worker thread: pdf-parse loads a native canvas
  * module, and terminating a worker thread that has loaded it crashes the whole
@@ -16,15 +18,31 @@
 import path from 'path'
 import { fork, type ChildProcess } from 'child_process'
 import type { ParseParameters } from 'pdf-parse'
+import type { VisionRelevanceResult } from './evidence-vision'
 import { logger } from './logger'
 
 export type PdfTextParams = Pick<ParseParameters, 'first' | 'last' | 'partial'>
 export type PdfScreenshotParams = Pick<ParseParameters, 'first' | 'last' | 'partial'> & { scale?: number }
 
+export type RelevanceBase = Pick<VisionRelevanceResult, 'category' | 'topLabels' | 'expected' | 'provider' | 'checkedAt'>
+
 export type PdfTask =
   | { op: 'text'; data: Uint8Array; params?: PdfTextParams }
+  | { op: 'plainText'; data: Uint8Array }
+  | { op: 'relevance'; data: Uint8Array; category: string; base: RelevanceBase; minChars: number }
   | { op: 'info'; data: Uint8Array }
   | { op: 'screenshot'; data: Uint8Array; params: PdfScreenshotParams }
+  | { op: 'analyzeText'; text: string; category: string; originalName: string; full: boolean }
+
+export type DocumentTextAnalysis = {
+  extractedData: any
+  /** Only when `full`. */
+  classification?: string
+  summary?: string
+  highlights?: string[]
+}
+
+export type PdfRelevance = { judged: true; verdict: VisionRelevanceResult | null } | { judged: false; embedded: string }
 
 export type PdfTaskReply = { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string }
 
@@ -119,6 +137,39 @@ function runTask<T>(task: PdfTask): Promise<T> {
 export function pdfText(data: Uint8Array, params?: PdfTextParams): Promise<PdfText> {
   return runTask<PdfText>({ op: 'text', data, params })
 }
+
+/** All embedded text with whitespace collapsed to single spaces. */
+export function pdfPlainText(data: Uint8Array): Promise<string> {
+  return runTask<string>({ op: 'plainText', data })
+}
+
+/**
+ * The upload relevance check for a PDF, judged next to the parse. A digital PDF
+ * (at least `minChars` of embedded text) comes back with its verdict; the
+ * keyword check reads the whole document, which took 2 s of main-thread time
+ * for a 25 MB file. Otherwise the little text there is comes back for the
+ * caller's OCR fallback.
+ */
+export function pdfDocumentRelevance(
+  data: Uint8Array,
+  args: { category: string; base: RelevanceBase; minChars: number },
+): Promise<PdfRelevance> {
+  return runTask<PdfRelevance>({ op: 'relevance', data, ...args })
+}
+
+/**
+ * The deterministic extraction run on a document's text (dates, amounts, codes,
+ * medications, timeline; with `full`, also classification, summary and
+ * highlights), in the same process. It reads the whole text with regular
+ * expressions: 7.6 s of main-thread time for a 25 MB digital PDF.
+ */
+export function analyzeDocumentText(args: AnalyzeTextArgs & { full: true }): Promise<Required<DocumentTextAnalysis>>
+export function analyzeDocumentText(args: AnalyzeTextArgs & { full: false }): Promise<DocumentTextAnalysis>
+export function analyzeDocumentText(args: AnalyzeTextArgs & { full: boolean }): Promise<DocumentTextAnalysis> {
+  return runTask<DocumentTextAnalysis>({ op: 'analyzeText', ...args })
+}
+
+type AnalyzeTextArgs = { text: string; category: string; originalName: string }
 
 export async function pdfPageCount(data: Uint8Array): Promise<number> {
   return (await runTask<{ total: number }>({ op: 'info', data })).total

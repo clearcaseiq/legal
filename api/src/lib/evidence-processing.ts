@@ -3,7 +3,7 @@ import os from 'os'
 import path from 'path'
 import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'fs'
 import mammoth from 'mammoth'
-import { pdfPageImages, pdfText } from './pdf-worker'
+import { analyzeDocumentText, pdfPageImages, pdfPlainText, pdfText } from './pdf-worker'
 import { DetectDocumentTextCommand, TextractClient } from '@aws-sdk/client-textract'
 import { prisma } from './prisma'
 import { logger } from './logger'
@@ -220,8 +220,7 @@ const PDF_EMBEDDED_TEXT_MIN_CHARS = 80
 
 async function extractPdfEmbeddedText(filePath: string): Promise<string> {
   try {
-    const result = await pdfText(readFileSync(filePath))
-    return result.text.replace(/\u0000/g, ' ').replace(/\s+/g, ' ').trim()
+    return await pdfPlainText(readFileSync(filePath))
   } catch (error: any) {
     logger.warn('PDF embedded text extraction failed', {
       error: error?.message || String(error),
@@ -339,7 +338,7 @@ function inferVisitType(ocrText: string, category: string) {
   return category === 'medical_records' ? 'Medical treatment' : 'Medical document'
 }
 
-function summarizeText(ocrText: string) {
+export function summarizeText(ocrText: string) {
   return summarizeClinicalText(ocrText)
 }
 
@@ -378,7 +377,7 @@ export function extractMedications(ocrText: string): string[] {
   return [...found].slice(0, 25)
 }
 
-function classifyEvidence(filename: string, category: string, ocrText: string) {
+export function classifyEvidence(filename: string, category: string, ocrText: string) {
   const haystack = `${filename} ${category} ${ocrText}`.toLowerCase()
   if (haystack.includes('police') || haystack.includes('incident report')) return 'police_report'
   if (haystack.includes('invoice') || haystack.includes('bill') || haystack.includes('statement')) return 'bills'
@@ -714,7 +713,7 @@ function matchGroup(text: string, re: RegExp): string[] {
   return out
 }
 
-async function processExtractedData(ocrText: string, category: string, originalName: string): Promise<any> {
+export async function processExtractedData(ocrText: string, category: string, originalName: string): Promise<any> {
   try {
     // Invoices printed for international billing systems write "USD 50,000.00" with no "$".
     const moneyRegex = /(?:US\$|\$|USD\s?)[\d,]+\.?\d*/gi
@@ -769,7 +768,7 @@ async function processExtractedData(ocrText: string, category: string, originalN
   }
 }
 
-function buildHighlights(extractedData: any, ocrText: string) {
+export function buildHighlights(extractedData: any, ocrText: string) {
   const highlights: string[] = []
   if (extractedData?.timeline?.length) {
     highlights.push(`Medical events: ${extractedData.timeline.length}`)
@@ -868,7 +867,7 @@ export async function extractDataFromBuffer(
   originalName: string,
 ): Promise<{ dollarAmounts: string[]; totalAmount?: number; wage?: WageFigures; patientName?: string }> {
   const ocrText = await extractTextFromBuffer(buffer, mimetype, originalName)
-  const extracted = await processExtractedData(ocrText, category || 'bills', originalName || 'document')
+  const { extractedData: extracted } = await analyzeDocumentText({ text: ocrText, category: category || 'bills', originalName: originalName || 'document', full: false })
   return {
     dollarAmounts: (extracted?.dollarAmounts as string[]) || [],
     totalAmount: extracted?.totalAmount,
@@ -952,10 +951,11 @@ export async function processEvidenceFileForExtraction(fileId: string) {
       }
     }
 
-    const extractedData = await processExtractedData(ocrText, evidenceFile.category, evidenceFile.originalName)
-    const aiClassification = classifyEvidence(evidenceFile.originalName, evidenceFile.category, ocrText)
-    const aiSummary = summarizeText(ocrText)
-    const aiHighlights = buildHighlights(extractedData, ocrText)
+    const analysis = await analyzeDocumentText({ text: ocrText, category: evidenceFile.category, originalName: evidenceFile.originalName, full: true })
+    const extractedData = analysis.extractedData
+    const aiClassification = analysis.classification
+    const aiSummary = analysis.summary
+    const aiHighlights = analysis.highlights
 
     // Image relevance validation via AWS Rekognition DetectLabels. Reuse a verdict
     // computed at upload time if present; otherwise compute it here.
