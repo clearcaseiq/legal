@@ -22,8 +22,20 @@ const SAFE_CONTEXT_KEY = /(^|[a-z])(id|Id|ID|ids|Ids)$|^(trigger|reason|status|c
 
 const KEPT_HEADERS = new Set(['user-agent', 'content-type', 'x-request-id'])
 
+/**
+ * Drops the query string and masks long opaque path segments. Several routes
+ * carry their credential in the path (`/sign/sessions/:token`,
+ * `/reset-password/:token`, `/packages/shared/:token`), so stripping the query
+ * alone still shipped live tokens. Record ids are masked by the same rule,
+ * which costs nothing: they are opaque to anyone reading the event anyway.
+ */
 function stripQuery(url: unknown): unknown {
-  return typeof url === 'string' ? url.split('?')[0] : url
+  if (typeof url !== 'string') return url
+  return url
+    .split('?')[0]
+    .split('/')
+    .map((segment) => (/^[A-Za-z0-9_-]{20,}$/.test(segment) ? ':redacted' : segment))
+    .join('/')
 }
 
 export function scrubEvent(event: SentryEvent): SentryEvent {

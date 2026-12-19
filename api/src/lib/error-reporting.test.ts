@@ -38,6 +38,14 @@ describe('error event scrubbing', () => {
     })
   })
 
+  it('masks credentials carried in the path, not only the query string', () => {
+    const event = scrubEvent({
+      type: undefined,
+      request: { url: 'https://api-qa.clearcaseiq.com/v1/sign/sessions/Xk29fLq0pZ7wR4mN8vT2yB6c/document?x=1' },
+    } as any)
+    expect(event.request?.url).toBe('https://api-qa.clearcaseiq.com/v1/sign/sessions/:redacted/document')
+  })
+
   it('drops console breadcrumbs and strips query strings from outgoing calls', () => {
     expect(scrubBreadcrumb({ category: 'console', message: 'claimant data' })).toBeNull()
     expect(scrubBreadcrumb({ category: 'http', data: { url: 'https://x.test/a?key=k', method: 'GET' } })).toEqual({

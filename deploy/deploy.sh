@@ -162,6 +162,38 @@ wait_for_health() {
   return 1
 }
 
+# Healthy containers are not the same as a working site. nginx resolves `api`
+# and `web` once, when it loads its config, so after either is recreated it can
+# keep sending traffic to the old container's address: the containers report
+# healthy, the ALB check (formerly a static 200) stays green, and every request
+# is a 502. QA did exactly that after the 81928a8 rollout. Reloading makes nginx
+# resolve the names again; the requests below then prove the path end to end.
+verify_routing() {
+  local attempt api_code web_code
+  compose exec -T nginx nginx -s reload >/dev/null 2>&1 || { log "nginx reload failed"; return 1; }
+
+  for attempt in 1 2 3 4 5 6; do
+    sleep 2
+    case "$ENVIRONMENT" in
+      prod)
+        api_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1/healthz)"
+        web_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'Host: www.clearcaseiq.com' http://127.0.0.1/)"
+        ;;
+      *)
+        api_code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 --resolve qa.clearcaseiq.com:443:127.0.0.1 https://qa.clearcaseiq.com/health)"
+        web_code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 --resolve qa.clearcaseiq.com:443:127.0.0.1 https://qa.clearcaseiq.com/)"
+        ;;
+    esac
+    if [ "$api_code" = 200 ] && [ "$web_code" = 200 ]; then
+      log "routing through nginx verified (api=$api_code web=$web_code)"
+      return 0
+    fi
+  done
+
+  log "routing through nginx failed after reload (api=$api_code web=$web_code)"
+  return 1
+}
+
 PREVIOUS_TAG="$(current_tag)"
 
 log "environment: $ENVIRONMENT"
@@ -258,7 +290,7 @@ if ! compose exec -T nginx cat /etc/nginx/conf.d/default.conf /etc/nginx/snippet
 fi
 
 log "waiting for both services to report healthy"
-if wait_for_health; then
+if wait_for_health && verify_routing; then
   log "deploy succeeded: $TAG"
   # Again on the way out, now that the tag just replaced is untagged and can
   # actually be collected. The pre-pull prune above is what stops a run of
@@ -283,7 +315,7 @@ set_tag "$PREVIOUS_TAG"
 # escape hatch to the rollback command; normal releases remain strict.
 ALLOW_SCHEMA_DRIFT=true compose up -d
 
-if wait_for_health; then
+if wait_for_health && verify_routing; then
   die "rollout of $TAG failed; rolled back to $PREVIOUS_TAG, which is healthy."
 fi
 
