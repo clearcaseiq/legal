@@ -643,26 +643,34 @@ export function extractChargeLines(pages: PageText[]): unknown[] {
 }
 
 const WAGE_TOTAL_LINE = /\b(?:total (?:gross )?(?:lost wages|wages lost|wage loss|lost earnings|lost pay)|(?:lost wages|wage loss) total|total amount of lost wages)\b/i
+/** A line stating a loss of work: "Lost wages, Jan 18 - Dec 1: $78,500", "Six weeks off work (line cook): $5,280", "Missed shifts, June 12-16: $690". */
+const WAGE_LOSS_LINE = /\b(?:lost wages|wages lost|wage loss|lost earnings|lost pay|lost income|off work|missed (?:work|shifts?|days?)|time off|absent|unpaid (?:leave|time|hours))\b/i
+const RATE_AFTER = /^\s*(?:per hour|\/\s?(?:hr|hour)\b|an hour|hourly|per week|\/\s?week|weekly|per year|annually)/i
 
 /**
- * The lost-wage total an employer letter prints, one finding per printed total.
- * A letter that prints only a rate and hours proposes nothing: the total is the
- * attorney's to compute and enter, not the reader's.
+ * The lost-wage figures an employer letter prints. When it prints a total, only
+ * the total is proposed, so a letter's lines and their total are never both
+ * on the ledger. A letter that prints only a rate and hours proposes nothing:
+ * the figure is the attorney's to compute and enter, not the reader's.
  */
 export function extractWageTotals(pages: PageText[]): unknown[] {
-  const out: unknown[] = []
+  const totals: unknown[] = []
+  const losses: unknown[] = []
   for (const p of pages) {
     for (const rawLine of p.text.split(/\r?\n/)) {
       const line = rawLine.replace(/\s+/g, ' ').trim()
-      if (!WAGE_TOTAL_LINE.test(line)) continue
-      // "Total wages lost: 68 hours x $42.00 = $2,856.00": the total is the last figure.
-      const amounts = [...line.matchAll(/\$\s?(\d[\d,]*(?:\.\d{2})?)/g)].map((m) => Number(m[1].replace(/,/g, '')))
+      const isTotal = WAGE_TOTAL_LINE.test(line)
+      if (!isTotal && !WAGE_LOSS_LINE.test(line)) continue
+      // "Total wages lost: 68 hours x $42.00 = $2,856.00": the figure is the last one that is not a rate.
+      const amounts = [...line.matchAll(/\$\s?(\d[\d,]*(?:\.\d{2})?)/g)]
+        .filter((m) => !RATE_AFTER.test(line.slice((m.index ?? 0) + m[0].length)))
+        .map((m) => Number(m[1].replace(/,/g, '')))
       const amount = amounts[amounts.length - 1]
       if (!amount || amount <= 0) continue
-      out.push({ kind: 'wage_loss', page: p.page, quote: line.slice(0, MAX_QUOTE_CHARS), amount, description: 'Lost wages as stated by the employer', confidence: 0.6 })
+      ;(isTotal ? totals : losses).push({ kind: 'wage_loss', page: p.page, quote: line.slice(0, MAX_QUOTE_CHARS), amount, description: 'Lost wages as stated by the employer', confidence: 0.6 })
     }
   }
-  return out
+  return totals.length ? totals : losses
 }
 
 /** Rule candidates the model did not return, so a model that skips a bill row or wage total cannot leave the ledger empty. */

@@ -254,6 +254,15 @@ describe('bills printed date first, and employer wage letters', () => {
     const noTotal: PageText[] = [{ page: 1, text: 'Rate of pay: $42.00 per hour\nHours missed: 56' }]
     expect(extractRuleFindings(noTotal, 'wage_verification')).toEqual([])
   })
+
+  it('reads the loss figure however the employer words it, never a rate', () => {
+    const read = (text: string) => (extractRuleFindings([{ page: 1, text }], 'wage_verification') as any[]).map((f) => f.amount)
+    expect(read('EMPLOYER WAGE VERIFICATION\nOlive Street Bistro\nSix weeks off work (line cook): $5,280')).toEqual([5280])
+    expect(read('EMPLOYER WAGE VERIFICATION\nMissed shifts, June 12\u201316: $690')).toEqual([690])
+    expect(read('Lost wages, January 18 \u2013 December 1, 2026 (journeyman electrician): $78,500')).toEqual([78500])
+    expect(read('Missed work while earning $25.00 per hour')).toEqual([])
+    expect(read('Missed shifts, week 1: $400\nMissed shifts, week 2: $400\nTotal lost wages: $800')).toEqual([800])
+  })
 })
 
 describe('chunkPages', () => {
