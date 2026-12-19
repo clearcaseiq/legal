@@ -169,6 +169,65 @@ describe('renderSuperDemand', () => {
   })
 })
 
+describe('renderSuperDemand keeps conditions the records attribute elsewhere out of the claim', () => {
+  const source = { sourceFileId: 'f-er', sourceDocument: 'er.pdf', page: 1 }
+  const attributed = {
+    ...facts,
+    injuries: [],
+    clinical: {
+      unrelatedIcdCodes: ['M50.20'],
+      attribution: {
+        excludedConditions: [
+          { condition: 'C5-C6 disc bulge', reason: 'physician_unrelated', quote: 'The C5-C6 disc bulge is age-indeterminate; I do not attribute it to the collision.', ...source },
+        ],
+        relatedOpinions: [
+          { stance: 'related', condition: 'cervical strain', quote: 'Causation: Within reasonable medical probability, the cervical strain was caused by the collision.', ...source },
+          { stance: 'related', condition: 'thoracic strain', quote: 'The thoracic strain was caused by the collision.', sourceFileId: 'f-not-enclosed', sourceDocument: 'other.pdf', page: 2 },
+        ],
+        disputedOpinions: [],
+        ageIndeterminate: [],
+        discharge: [{ quote: 'Discharged from care with home exercise program; no further treatment anticipated.', ...source }],
+        futureCare: [],
+      },
+    },
+  }
+  const record: DemandCaseRecord = {
+    ...caseRecord,
+    medical: {
+      entries: [
+        { ...caseRecord.medical!.entries[0], diagnosis: 'Cervical strain; mild C5-C6 disc bulge, age-indeterminate', diagnosisCodes: ['S13.4XXA', 'M50.20'] },
+      ],
+      status: { treatmentStatus: 'treating' },
+    },
+  }
+  const build = () => {
+    const sections = buildDemandLetterSections({ assessment, facts: attributed, targetAmount: 50000, recipient: { name: 'Sam Adjuster', address: 'Acme Mutual' }, caseRecord: record })
+    return { sections, letter: renderSuperDemand(context({ sections, caseRecord: record, facts: attributed })) }
+  }
+
+  it('claims the related diagnosis only, everywhere the letter lists diagnoses', () => {
+    const { letter } = build()
+    expect(letter).toContain('- Injuries: Cervical strain.')
+    expect(letter).toMatch(/- Cervical strain \(S13\.4XXA\) \(Ex\. 2, p\. 1\)/)
+    expect(letter).not.toMatch(/disc bulge|M50\.20/)
+  })
+
+  it('quotes the treating physician on causation, only from an enclosed record', () => {
+    const { letter } = build()
+    expect(letter).toContain('\u201CWithin reasonable medical probability, the cervical strain was caused by the collision.\u201D (Ex. 2, p. 1)')
+    expect(letter).not.toContain('thoracic strain was caused')
+  })
+
+  it('does not say the client is still treating when the records document a discharge, and asks the attorney', () => {
+    const { letter, sections } = build()
+    expect(letter).not.toContain('continues to treat')
+    expect(sections.gaps.map((g) => g.key)).toEqual(
+      expect.arrayContaining(['conditions_not_attributed', 'treatment_status_conflicts_with_records']),
+    )
+    expect(sections.gaps.find((g) => g.key === 'conditions_not_attributed')?.detail).toContain('(er.pdf, p. 1)')
+  })
+})
+
 describe('renderSuperDemand with a firm demand template', () => {
   const styled = (config: Record<string, unknown>, letterhead: ResolvedDemandStyle['letterhead'] = null): ResolvedDemandStyle => ({
     id: 'ds1',

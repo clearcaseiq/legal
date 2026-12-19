@@ -189,6 +189,82 @@ describe('extractRuleFindings', () => {
   })
 })
 
+describe('bills printed date first, and employer wage letters', () => {
+  const datedBill: PageText[] = [
+    {
+      page: 1,
+      text: [
+        'Itemized Medical Billing Summary',
+        'Patient: Avery Synthetic-Demo, DOB 03/02/1990. Date of injury: 09/14/2026. Charges as billed by each',
+        'provider; account statements on file.',
+        '09/14/2026 Westside Community Hospital Emergency Department (fictional) Emergency department visit,',
+        'level 4 (CPT 99284) $3,240.00',
+        '09/14/2026 Westside Community Hospital Emergency Department (fictional) X-ray, cervical spine, 2-3',
+        'views (CPT 72040) $780.00',
+        '09/18/2026 Harbor Family Medicine (fictional) New patient office visit (CPT 99203) $285.00',
+        '09/22/2026 Sunset Physical Therapy (fictional) PT evaluation, low complexity, with therapeutic exercise',
+        '(CPT 97161, 97110) $485.00',
+        'Total billed: $4,790.00',
+        'SYNTHETIC TEST DATA - fictional person, events and records. Not a real record.',
+      ].join('\n'),
+    },
+  ]
+  const wageLetter: PageText[] = [
+    {
+      page: 1,
+      text: [
+        'Employer Wage-Loss Verification',
+        'Brightside Dental Group (fictional), Human Resources. Date: 12/01/2026.',
+        'Rate of pay: $42.00 per hour',
+        'Scheduled shifts missed in full (8 hours each): 09/15/2026, 09/16/2026, 09/17/2026, 09/21/2026,',
+        '09/22/2026, 09/23/2026, 09/24/2026. Hours: 56.',
+        'Total hours lost: 68',
+        'Total wages lost: 68 hours x $42.00 = $2,856.00',
+        'SYNTHETIC TEST DATA - fictional person, events and records. Not a real record.',
+      ].join('\n'),
+    },
+  ]
+
+  it('reads every wrapped, date-first row as a verifiable charge, and never the total', () => {
+    const charges = (extractRuleFindings(datedBill, 'bills') as any[])
+      .map((r) => verifyCandidate(r, datedBill))
+      .filter((c: any) => c?.kind === 'medical_charge') as any[]
+    expect(charges.map((c) => [c.data.date, c.data.amount])).toEqual([
+      ['2026-09-14', 3240],
+      ['2026-09-14', 780],
+      ['2026-09-18', 285],
+      ['2026-09-22', 485],
+    ])
+    expect(charges[0].data.provider).toBe('Westside Community Hospital Emergency Department')
+    expect(charges[0].data.cptCodes).toEqual(['99284'])
+  })
+
+  it('keeps a priced row whose provider carries a "(fictional)" label, and still drops a banner', () => {
+    const row = { kind: 'medical_charge', page: 1, quote: '09/18/2026 Harbor Family Medicine (fictional) New patient office visit (CPT 99203) $285.00', date: '2026-09-18', amount: 285 }
+    expect(verifyCandidate(row, datedBill)).not.toBeNull()
+    const banner = { kind: 'treatment_visit', page: 1, quote: 'SYNTHETIC TEST DATA - fictional person, events and records.', date: null }
+    expect(verifyCandidate(banner, datedBill)).toBeNull()
+  })
+
+  it('proposes the wage total the employer prints, never a figure it computes', () => {
+    const found = (extractRuleFindings(wageLetter, 'wage_verification') as any[]).map((r) => verifyCandidate(r, wageLetter)).filter(Boolean) as any[]
+    expect(found).toHaveLength(1)
+    expect(found[0]).toMatchObject({ kind: 'wage_loss', page: 1, data: { amount: 2856 } })
+    expect(found[0].quote).toBe('Total wages lost: 68 hours x $42.00 = $2,856.00')
+    const noTotal: PageText[] = [{ page: 1, text: 'Rate of pay: $42.00 per hour\nHours missed: 56' }]
+    expect(extractRuleFindings(noTotal, 'wage_verification')).toEqual([])
+  })
+
+  it('reads the loss figure however the employer words it, never a rate', () => {
+    const read = (text: string) => (extractRuleFindings([{ page: 1, text }], 'wage_verification') as any[]).map((f) => f.amount)
+    expect(read('EMPLOYER WAGE VERIFICATION\nOlive Street Bistro\nSix weeks off work (line cook): $5,280')).toEqual([5280])
+    expect(read('EMPLOYER WAGE VERIFICATION\nMissed shifts, June 12\u201316: $690')).toEqual([690])
+    expect(read('Lost wages, January 18 \u2013 December 1, 2026 (journeyman electrician): $78,500')).toEqual([78500])
+    expect(read('Missed work while earning $25.00 per hour')).toEqual([])
+    expect(read('Missed shifts, week 1: $400\nMissed shifts, week 2: $400\nTotal lost wages: $800')).toEqual([800])
+  })
+})
+
 describe('chunkPages', () => {
   it('never splits a page across chunks', () => {
     const chunks = chunkPages(

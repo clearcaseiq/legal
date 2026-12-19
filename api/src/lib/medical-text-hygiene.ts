@@ -152,26 +152,222 @@ function isoFromMatch(m: RegExpMatchArray): string | null {
   return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`
 }
 
-/** Labels whose date is about the case or the document, not a date of care. */
-const NON_CARE_DATE_LABEL =
-  /(incident|accident|injury|date of loss|loss date|\bdol|\bdob|birth|born|printed|generated|run date|report date|statement date|case|claim)\s*(?:date)?\s*[:#-]?\s*$/i
+/**
+ * What a date printed in a medical record is. Only `service`, `examination`,
+ * `admission`, `imaging` and `discharge` are dates of care; `unlabeled` is a
+ * date with nothing around it to say what it is.
+ */
+export type ClinicalDateKind =
+  | 'birth'
+  | 'injury'
+  | 'admission'
+  | 'service'
+  | 'examination'
+  | 'discharge'
+  | 'imaging'
+  | 'report'
+  | 'signature'
+  | 'future'
+  | 'work_status'
+  | 'unlabeled'
+
+export type ClassifiedDate = {
+  iso: string
+  kind: ClinicalDateKind
+  /** 1-based page, from the "-- N of M --" markers the PDF reader writes; null when the text has none. */
+  page: number | null
+  /** The record's own words around the date: the visit entry for a dated entry, else the line. */
+  quote: string
+  /** Offset of the date in the text it was read from. */
+  index: number
+}
+
+export const CARE_DATE_KINDS: ReadonlySet<ClinicalDateKind> = new Set(['service', 'examination', 'admission', 'imaging', 'discharge'])
+
+// Each pattern is tested against the text between the start of the date's line
+// and the date, so a label only counts when it sits right in front of the date.
+const LABEL_RULES: Array<[ClinicalDateKind, RegExp]> = [
+  ['birth', /\b(?:dob|d\.o\.b\.?|date of birth|birth ?date|born(?: on)?)\b[\s:#-]*$/i],
+  ['signature', /\b(?:e-?signed|electronically signed|signed|signature(?: date)?|attested|authenticated)\b[^.\n]{0,40}$/i],
+  ['report', /\b(?:report date|date of report|reported on|dictated|transcribed|printed|generated|prepared|run date|statement date|finali[sz]ed|referral|referred|ordered|order date)\b[^.\n]{0,40}$/i],
+  ['work_status', /\b(?:off work|out of work|no work|return(?:ing)? to (?:work|full duty|duty)|work note|work status|excused|light duty|modified duty)\b[^\n]{0,40}$/i],
+  ['future', /\b(?:follow[- ]?up (?:on|scheduled(?: for| on)?|appointment(?: on| for)?)|next (?:visit|appointment)|scheduled (?:for|on)|appointment (?:on|for)|return (?:visit|to clinic)(?: on)?|recheck (?:on|in)|re-?evaluat(?:e|ion) on)\b[\s:#-]*$/i],
+  ['injury', /\b(?:date of (?:injury|loss|accident|incident)|doi|dol|injury date|loss date|accident date|incident date|(?:collision|accident|crash|incident|injury|mvc|mva|fall)(?: (?:on|of|dated))?)\b[\s:#-]*$/i],
+  ['discharge', /\bdischarg(?:e|ed)(?: date| on| summary)?\b[\s:#-]*$/i],
+  ['admission', /\b(?:admi(?:t|tted|ssion)(?: date| on)?|arrival|arrived(?: on)?|triage)\b[\s:#-]*$/i],
+  ['imaging', /\b(?:study date|date of study|scan date|date of scan|performed(?: on)?|acquired(?: on)?)\b[\s:#-]*$/i],
+  ['examination', /\b(?:exam(?:ination)? date|date of exam(?:ination)?|examined(?: on)?|initial evaluation|evaluat(?:ed|ion)(?: on| date)?|seen on)\b[\s:#-]*$/i],
+  ['service', /\b(?:date of service|dos|service date|visit date|date of visit|encounter date|visit(?: on)?)\b[\s:#-]*$/i],
+]
+
+/** A date that opens a line and is followed by what happened at the visit. */
+const ENTRY_AFTER_RE = /^\s*[-–—:]?\s*(?:new patient|established patient|office|follow[- ]?up|visit|evaluation|re-?eval|consult|encounter|treatment|session|procedure|exam)/i
+const LINE_OPENS_ENTRY_RE = new RegExp(`^[\\s•*\\-–]*(?:\\d{1,2}\\/\\d{1,2}\\/\\d{2,4}|\\d{4}-\\d{2}-\\d{2})${ENTRY_AFTER_RE.source.replace(/^\^/, '')}`, 'i')
+const INJURY_AFTER_RE = /^\s*(?:motor vehicle |rear-end |auto |car )?(?:collision|accident|crash|mvc|mva)\b/i
+const GENERIC_DATE_LABEL_RE = /\bdate\s*[:#-]?\s*$/i
+const IMAGING_DOCUMENT_RE = /\b(?:imaging|radiology|mri|ct scan|x-?ray|ultrasound|radiograph)\b/i
+const PAGE_MARKER_RE = /--\s*(\d+)\s+of\s+\d+\s*--/g
+
+function lineBounds(text: string, index: number): [number, number] {
+  const start = text.lastIndexOf('\n', index - 1) + 1
+  const nl = text.indexOf('\n', index)
+  return [start, nl === -1 ? text.length : nl]
+}
+
+/**
+ * Every date in a record, each labelled with what it is. Labels are read from
+ * the record itself: the words right before the date on its line, a dated entry
+ * opening a line ("09/18/2026 - New patient visit"), and for a bare "Date:" the
+ * kind of document. A date nothing identifies stays `unlabeled`; callers decide
+ * what to do with it rather than this guessing.
+ */
+export function classifyDates(text: string | null | undefined): ClassifiedDate[] {
+  const raw = String(text || '').replace(/\r/g, '')
+  if (!raw) return []
+  const pageEnds = [...raw.matchAll(PAGE_MARKER_RE)].map((m) => ({ at: m.index ?? 0, page: Number(m[1]) }))
+  const pageAt = (i: number) => (pageEnds.length ? pageEnds.find((p) => p.at >= i)?.page ?? pageEnds[pageEnds.length - 1].page : null)
+  const header = raw.slice(0, 300)
+  const imagingDocument = IMAGING_DOCUMENT_RE.test(header)
+
+  const found: ClassifiedDate[] = []
+  for (const m of raw.matchAll(DATE_RE)) {
+    const iso = isoFromMatch(m)
+    if (!iso) continue
+    const index = m.index ?? 0
+    const [lineStart, lineEnd] = lineBounds(raw, index)
+    const after = raw.slice(index + m[0].length, Math.min(lineEnd, index + m[0].length + 60))
+    const opensLine = /^[\s•*\-–]*$/.test(raw.slice(lineStart, index))
+    const opensEntry = opensLine && ENTRY_AFTER_RE.test(after)
+    // A label the PDF reader wrapped onto the previous line ("off work through\n09/25/2026,
+    // return 09/28/2026") still applies, unless that line finished a sentence or this line
+    // opens a dated entry of its own.
+    const lineOpensEntry = LINE_OPENS_ENTRY_RE.test(raw.slice(lineStart, lineEnd))
+    let labelStart = lineStart
+    if (!lineOpensEntry && lineStart > 0) {
+      const [prevStart] = lineBounds(raw, lineStart - 1)
+      if (!/[.:;!?]\s*$|^\s*$/.test(raw.slice(prevStart, lineStart - 1))) labelStart = prevStart
+    }
+    const before = raw.slice(Math.max(labelStart, index - 80), index).replace(/\n/g, ' ')
+
+    let kind: ClinicalDateKind = 'unlabeled'
+    if (opensEntry) kind = 'service'
+    else {
+      for (const [k, re] of LABEL_RULES) {
+        if (re.test(before)) {
+          kind = k
+          break
+        }
+      }
+    }
+    if (kind === 'unlabeled') {
+      if (INJURY_AFTER_RE.test(after)) kind = 'injury'
+      else if (GENERIC_DATE_LABEL_RE.test(before) && imagingDocument) kind = 'imaging'
+    }
+
+    let quote = raw.slice(lineStart, lineEnd)
+    if (kind === 'service' && opensLine) {
+      // A dated entry runs until the next dated entry, page break or blank line.
+      const rest = raw.slice(lineEnd + 1)
+      const stop = rest.search(/\n(?=[\s•*\-–]*(?:\d{1,2}\/\d{1,2}\/\d{2,4}|\d{4}-\d{2}-\d{2})\b)|\n\s*\n|--\s*\d+\s+of\s+\d+\s*--/)
+      quote = `${quote}\n${stop === -1 ? rest : rest.slice(0, stop)}`
+    }
+    found.push({ iso, kind, page: pageAt(index), quote: quote.replace(/\s+/g, ' ').trim().slice(0, 400), index })
+  }
+  return found
+}
 
 /**
  * Dates of care in the text, as YYYY-MM-DD, in order of first appearance.
- * A date printed only after "Incident:", "DOB:", "Printed:" and the like is
- * left out; one that also appears unlabelled (e.g. in a bill line) is kept.
+ *
+ * Dates the record labels as something else (birth, injury, signature, report,
+ * work status, a future appointment) are left out. In a record that labels its
+ * visits, an unlabelled date is narrative ("tingling resolved by 11/10"), not a
+ * visit; in one that labels nothing, such as a bill's rows, it is kept.
  */
 export function careDates(text: string | null | undefined): string[] {
-  const clean = stripBoilerplate(text)
+  const dates = classifyDates(stripBannerLines(text))
+  const labelsCare = dates.some((d) => CARE_DATE_KINDS.has(d.kind))
   const kept: string[] = []
-  for (const m of clean.matchAll(DATE_RE)) {
-    const iso = isoFromMatch(m)
-    if (!iso || kept.includes(iso)) continue
-    const before = clean.slice(Math.max(0, (m.index ?? 0) - 30), m.index ?? 0)
-    if (NON_CARE_DATE_LABEL.test(before)) continue
-    kept.push(iso)
+  for (const d of dates) {
+    if (kept.includes(d.iso)) continue
+    if (CARE_DATE_KINDS.has(d.kind) || (d.kind === 'unlabeled' && !labelsCare)) kept.push(d.iso)
   }
   return kept
+}
+
+/** Drop banner/watermark runs but keep line breaks and page markers, which date labels depend on. */
+function stripBannerLines(text: string | null | undefined): string {
+  return String(text || '').replace(CAPS_RUN_RE, (run) => (BOILERPLATE_RE.test(run) ? ' ' : run))
+}
+
+const CARE_KIND_PREFERENCE: ClinicalDateKind[] = ['service', 'examination', 'imaging', 'admission', 'discharge']
+
+/** Each date of care in a record with the occurrence that says the most about it (a visit entry first). */
+export function careDateIndex(text: string | null | undefined): Map<string, ClassifiedDate> {
+  const byIso = new Map<string, ClassifiedDate>()
+  for (const d of classifyDates(stripBannerLines(text))) {
+    if (!CARE_DATE_KINDS.has(d.kind)) continue
+    const held = byIso.get(d.iso)
+    if (!held || CARE_KIND_PREFERENCE.indexOf(d.kind) < CARE_KIND_PREFERENCE.indexOf(held.kind)) byIso.set(d.iso, d)
+  }
+  return byIso
+}
+
+/**
+ * The kind of visit one dated entry describes, read from that entry alone, or
+ * null when the entry does not say. A multi-visit record needs this: labelling
+ * every visit from the whole document makes a PCP visit "Imaging" because a
+ * later entry orders an MRI.
+ */
+export function careEventLabel(d: Pick<ClassifiedDate, 'kind' | 'quote'>): string | null {
+  if (d.kind === 'imaging') return 'Imaging'
+  if (d.kind === 'discharge') return 'Discharge'
+  if (d.kind === 'examination') return 'Evaluation'
+  if (d.kind !== 'service') return null
+  const q = d.quote.toLowerCase()
+  if (/\b(?:new patient|initial (?:visit|evaluation)|consult(?:ation)?)\b/.test(q)) return 'Initial evaluation'
+  if (/\b(?:physical therapy|therapeutic|manual therapy|visit \d+ of \d+)\b/.test(q)) return 'Physical therapy'
+  if (/\b(?:follow[- ]?up|office visit|established patient)\b/.test(q)) return 'Office visit'
+  return null
+}
+
+export type ServiceDateDecision = {
+  /** The date of service, or null when the record does not say which date it is. */
+  iso: string | null
+  kind: ClinicalDateKind | null
+  page: number | null
+  quote: string | null
+  /** True when an attorney should confirm or choose the date. */
+  needsReview: boolean
+  reason: string
+  /** Every date of care the record labels, earliest first (a multi-visit record has several). */
+  visitDates: string[]
+  /** Every date in the record with its classification, for the reviewer. */
+  candidates: ClassifiedDate[]
+}
+
+/**
+ * The date a record's care happened, read from what the record labels: the
+ * earliest dated visit, arrival or examination (a discharge only when nothing
+ * else is dated). It never falls back to the first date printed, which on a
+ * medical record is usually the date of birth. When no date is labelled as care,
+ * the result has no date and asks for review.
+ */
+export function serviceDateFor(text: string | null | undefined): ServiceDateDecision {
+  const candidates = classifyDates(stripBannerLines(text))
+  const firstOf = (kinds: ClinicalDateKind[]) =>
+    candidates.filter((d) => kinds.includes(d.kind)).sort((a, b) => a.iso.localeCompare(b.iso) || a.index - b.index)
+  const care = firstOf(['service', 'examination', 'admission', 'imaging'])
+  const chosen = care[0] ?? firstOf(['discharge'])[0]
+  const visitDates = [...new Set(firstOf([...CARE_DATE_KINDS]).map((d) => d.iso))]
+  if (chosen) {
+    return { iso: chosen.iso, kind: chosen.kind, page: chosen.page, quote: chosen.quote, needsReview: false, reason: `Labelled ${chosen.kind} date`, visitDates, candidates }
+  }
+  const unlabeled = [...new Set(candidates.filter((d) => d.kind === 'unlabeled').map((d) => d.iso))]
+  const reason = unlabeled.length
+    ? `No date is labelled as a date of service; ${unlabeled.length} unlabelled date${unlabeled.length === 1 ? '' : 's'} need${unlabeled.length === 1 ? 's' : ''} review`
+    : 'No date of service found in the record'
+  return { iso: null, kind: null, page: null, quote: null, needsReview: true, reason, visitDates, candidates }
 }
 
 // ---- Bill and record line items -------------------------------------------------
@@ -191,15 +387,20 @@ const LINE_ITEM_RE = new RegExp(
   'g',
 )
 const NOT_A_SERVICE = /\b(total|balance|payment|paid|adjust|write[- ]?off|credit|deductible|copay|insurance|refund)\b/i
+/** "<date> <provider> <description> (CPT <code>) $<amount>": the row printed date first, often wrapped over two lines. */
+const DATE_FIRST_ROW_RE = new RegExp(`(?<![\\d/])(${LINE_DATE})\\s+([A-Z][^$]{2,220}?)\\$\\s?(\\d[\\d,]*(?:\\.\\d{2})?)`, 'g')
+const ANY_LINE_DATE = new RegExp(LINE_DATE)
 
 /**
- * Rows of the shape "<provider> <date> [<CPT>] [description] $<amount>", which
- * is how itemized bills and ledgers print, whether or not the text kept its
- * line breaks. Totals, payments and adjustments are skipped.
+ * Rows of the shape "<provider> <date> [<CPT>] [description] $<amount>" or
+ * "<date> <provider> <description> [(CPT <code>)] $<amount>", which is how
+ * itemized bills and ledgers print, whether or not the text kept its line
+ * breaks. Totals, payments and adjustments are skipped.
  */
 export function extractLineItems(text: string | null | undefined): MedicalLineItem[] {
   const clean = stripBoilerplate(text).replace(/\s+/g, ' ')
   const out: MedicalLineItem[] = []
+  const taken: Array<[number, number]> = []
   for (const m of clean.matchAll(LINE_ITEM_RE)) {
     const quote = m[0].trim()
     if (NOT_A_SERVICE.test(quote)) continue
@@ -208,6 +409,24 @@ export function extractLineItems(text: string | null | undefined): MedicalLineIt
     const amount = Number(m[4].replace(/,/g, ''))
     if (!date || !Number.isFinite(amount) || amount <= 0) continue
     out.push({ date, provider: cleanProviderName(m[1]), code: m[3] || null, amount, quote })
+    taken.push([m.index ?? 0, (m.index ?? 0) + m[0].length])
+  }
+  for (const m of clean.matchAll(DATE_FIRST_ROW_RE)) {
+    const start = m.index ?? 0
+    const end = start + m[0].length
+    const body = m[2]
+    // A body that prints another date runs into the next row.
+    if (ANY_LINE_DATE.test(body) || taken.some(([a, b]) => start < b && end > a)) continue
+    const quote = m[0].trim()
+    if (NOT_A_SERVICE.test(quote)) continue
+    const dateMatch = [...m[1].matchAll(DATE_RE)][0]
+    const date = dateMatch ? isoFromMatch(dateMatch) : null
+    const amount = Number(m[3].replace(/,/g, ''))
+    if (!date || !Number.isFinite(amount) || amount <= 0) continue
+    const name = /^((?:[A-Z][A-Za-z&'.\-]*\s*){1,8})/.exec(body.split(/\s\(|,/)[0])?.[1] ?? null
+    const code = /\b(?:CPT|HCPCS)\s*:?\s*([A-Z]\d{4}|\d{5})\b/.exec(body)?.[1] ?? null
+    out.push({ date, provider: name ? cleanProviderName(name.trim()) : null, code, amount, quote })
+    taken.push([start, end])
   }
   return out
 }

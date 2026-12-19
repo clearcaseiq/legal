@@ -69,6 +69,13 @@ describe('custom request items', () => {
     expect(requestedDocLabel('some_unknown_key')).toBe('some unknown key')
   })
 
+  it('prints an identifier-shaped custom item as words, and typed text as typed', () => {
+    expect(requestedDocLabel('custom:client_pain_journal')).toBe('Client pain journal')
+    expect(requestedDocLabel('custom:x-ray-disc')).toBe('X ray disc')
+    expect(requestedDocLabel('custom:ER_discharge note')).toBe('ER_discharge note')
+    expect(requestedDocLabel('custom:W-2 for 2025')).toBe('W-2 for 2025')
+  })
+
   it('files and fulfils a custom item under the other category', () => {
     expect(evidenceCategoryForRequestKey('custom:Gym log')).toBe('other')
     expect(acceptedCategoriesForRequestKey('custom:Gym log')).toEqual(['other'])

@@ -19,6 +19,7 @@ import {
 import { normalizeCaCounty } from '../ca-counties'
 import { incidentPlace, venueConflicts } from '../venue-consistency'
 import type { AuditEvidence, DraftFinding } from './rules'
+import { accidentDatesIn, documentedFigures, structuredFactRules } from './structured'
 import {
   US_STATES,
   datesIn,
@@ -172,7 +173,9 @@ function chronologyRules(input: DeterministicInput, out: DraftFinding[]) {
     const seen = new Set<string>()
     for (const s of sentencesOf(content)) {
       if (!INCIDENT_WORDS.test(s.text) || TREATMENT_WORDS.test(s.text)) continue
-      for (const d of datesIn(s.text)) {
+      // Only a date whose own clause is about the accident; a sentence can also
+      // date the carrier's acceptance of liability or a letter.
+      for (const d of accidentDatesIn(s.text)) {
         if (d.iso === incidentIso || seen.has(d.iso)) continue
         if (Math.abs(new Date(d.iso).getTime() - new Date(incidentIso).getTime()) > 366 * DAY) continue
         seen.add(d.iso)
@@ -830,6 +833,7 @@ function damagesRules(input: DeterministicInput, out: DraftFinding[]) {
   for (const e of record.medical?.entries ?? []) add(e.billedAmount)
   for (const e of ctx.ledger.entries) add(Number(e.billedAmount))
   add(billedSum)
+  for (const n of documentedFigures(input.files)) add(n)
   for (const cat of new Set(items.map((i) => i.category))) add(items.filter((i) => i.category === cat).reduce((s, i) => s + (Number(i.amount) || 0), 0))
   const flagged = new Set<number>()
   for (const d of dollarsIn(content)) {
@@ -1044,6 +1048,9 @@ const GAP_RULES: Record<string, string> = {
   treatment_chronology_missing: 'DQA-212',
   impact_evidence_missing: 'DQA-213',
   medical_specials_missing: 'DQA-310',
+  conditions_not_attributed: 'DQA-217',
+  causation_disputed_in_records: 'DQA-217',
+  treatment_status_conflicts_with_records: 'DQA-216',
 }
 
 function gapRules(input: DeterministicInput, out: DraftFinding[]) {
@@ -1064,6 +1071,7 @@ export function runDeterministicRules(input: DeterministicInput): DraftFinding[]
   medicalRules(input, out)
   damagesRules(input, out)
   exhibitRules(input, out)
+  structuredFactRules(input, out)
   textRules(input, out)
   return out
 }

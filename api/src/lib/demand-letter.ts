@@ -26,6 +26,7 @@ import { resolveLlmDemandCandidates, llmChatCompleteWithFallback } from './llm-c
 import { estimateCostUsd } from './llm-pricing'
 import { withLlmSubject } from './llm-deidentify'
 import { loadLlmSubject } from './llm-subject'
+import { caseAttribution, withoutExcludedConditions } from './clinical-attribution'
 
 export type DemandMode = 'represented' | 'pro_se'
 
@@ -446,9 +447,11 @@ function buildTimelineFromMedicalTab(
   medical: NonNullable<DemandCaseRecord['medical']>,
   clientSubject: string,
   cite: SourceCiter = () => '',
+  clinical: { excluded?: Array<{ condition: string }>; recordsDocumentDischarge?: boolean } = {},
 ): string | null {
   const past = medical.entries
     .filter((e) => !e.isFuture)
+    .map((e) => ({ ...e, diagnosis: e.diagnosis ? withoutExcludedConditions(e.diagnosis, clinical.excluded ?? []) : e.diagnosis }))
     .sort((a, b) => {
       const ta = a.startDate ? new Date(a.startDate).getTime() : Number.MAX_SAFE_INTEGER
       const tb = b.startDate ? new Date(b.startDate).getTime() : Number.MAX_SAFE_INTEGER
@@ -502,7 +505,8 @@ function buildTimelineFromMedicalTab(
     statusLines.push(`${subject} has reached maximum medical improvement.`)
   } else if (status?.treatmentStatus === 'completed' || status?.treatmentStatus === 'discharged') {
     statusLines.push(`${subject} has completed the prescribed course of treatment.`)
-  } else if (status?.treatmentStatus === 'treating') {
+  } else if (status?.treatmentStatus === 'treating' && !clinical.recordsDocumentDischarge) {
+    // When the records document a discharge, the letter says neither; the conflict is the attorney's to resolve.
     statusLines.push(`${subject} continues to treat for these injuries.`)
   }
   const symptoms = (status?.symptoms || []).filter(Boolean)
@@ -711,13 +715,42 @@ export function buildDemandLetterSections({
   }
 
   const injuries = describeInjuries(facts)
+  const attribution = caseAttribution(facts)
+  const excludedConditions = attribution.excludedConditions
   const diagnoses = [
     ...new Set(
       [...(record.medical?.entries ?? []).filter((e) => !e.isFuture).map((e) => e.diagnosis), ...ledger.entries.map((e) => e.diagnosis)]
-        .map((dx) => (dx || '').trim())
+        .map((dx) => withoutExcludedConditions((dx || '').trim(), excludedConditions) || '')
         .filter(Boolean),
     ),
   ]
+  const whereSaid = (s: { quote: string; sourceDocument: string | null; page: number | null }) =>
+    `\u201C${s.quote}\u201D (${s.sourceDocument || 'medical record'}${s.page ? `, p. ${s.page}` : ''})`
+  if (excludedConditions.length) {
+    gaps.push({
+      key: 'conditions_not_attributed',
+      tier: 'review',
+      title: `${excludedConditions.length} condition${excludedConditions.length === 1 ? '' : 's'} the records do not attribute to this accident`,
+      detail: `Left out of the injuries the letter claims: ${excludedConditions.map((e) => `${e.condition}: ${whereSaid(e)}`).join('; ')}. Decide whether the letter should address ${excludedConditions.length === 1 ? 'it' : 'them'}.`,
+    })
+  }
+  if (attribution.disputedOpinions.length) {
+    gaps.push({
+      key: 'causation_disputed_in_records',
+      tier: 'review',
+      title: 'A treating record questions causation',
+      detail: `${attribution.disputedOpinions.map(whereSaid).join('; ')}. The letter does not raise it; decide how to address it.`,
+    })
+  }
+  const recordsDocumentDischarge = attribution.discharge.length > 0
+  if (recordsDocumentDischarge && record.medical?.status?.treatmentStatus === 'treating' && !record.medical.status.mmi) {
+    gaps.push({
+      key: 'treatment_status_conflicts_with_records',
+      tier: 'review',
+      title: 'Treatment status says treating, but the records document a discharge',
+      detail: `${attribution.discharge.map(whereSaid).join('; ')}. The letter states neither until the treatment status on the Medical tab is confirmed.`,
+    })
+  }
   const clientRef = isPro ? 'I' : 'our client'
   const clientRefCap = isPro ? 'I' : 'Our client'
   const injuryClause = injuries.length
@@ -807,7 +840,9 @@ export function buildDemandLetterSections({
   }
 
   const clientSubjectCap = voice.clientSubject.charAt(0).toUpperCase() + voice.clientSubject.slice(1)
-  const medicalTabTimeline = record.medical ? buildTimelineFromMedicalTab(record.medical, voice.clientSubject, cite) : null
+  const medicalTabTimeline = record.medical
+    ? buildTimelineFromMedicalTab(record.medical, voice.clientSubject, cite, { excluded: excludedConditions, recordsDocumentDischarge })
+    : null
   const defendantSubject = defendantName === 'your insured' ? 'Your insured' : defendantName
   const liabilityEvidence = record.liability
     ? buildLiabilityEvidence(record.liability, defendantSubject)

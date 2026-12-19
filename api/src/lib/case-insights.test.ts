@@ -117,6 +117,54 @@ describe('case-insights', () => {
     })
   })
 
+  it('buildMedicalChronology keeps only the visits of a multi-visit record, each labelled and sourced from its own entry', async () => {
+    const ocrText = [
+      'Primary Care Records',
+      'Patient: Avery Example, DOB 03/02/1990',
+      '09/18/2026 - New patient visit (CPT 99203)',
+      'Seen after a rear-end collision on 09/14/2026. Assessment: cervical strain S13.4XXD. Plan: physical therapy; off work through',
+      '09/25/2026, return 09/28/2026 with PT appointments as needed.',
+      '10/23/2026 - Follow-up (CPT 99213)',
+      'New tingling in the right forearm. Plan: MRI cervical spine.',
+      '',
+      '-- 1 of 2 --',
+      '',
+      '11/20/2026 - Follow-up and discharge (CPT 99213)',
+      'Tingling resolved by 11/10/2026. Discharged from care.',
+      '',
+      '-- 2 of 2 --',
+    ].join('\n')
+    // As the old pipeline stored it: every date printed, each labelled from the whole document.
+    const stored = ['1990-03-02', '2026-09-18', '2026-09-14', '2026-09-25', '2026-09-28', '2026-10-23', '2026-11-20', '2026-11-10'].map(
+      (date) => ({ date, provider: 'Harbor Family Medicine', visitType: 'Imaging', details: 'Primary care records', confidence: 'documented' }),
+    )
+    vi.mocked(prisma.assessment.findUnique).mockResolvedValue({
+      id: 'asm-multi-visit',
+      facts: JSON.stringify({ incident: { date: '2026-09-14' } }),
+      evidenceFiles: [
+        {
+          id: 'file-pcp',
+          category: 'medical_records',
+          originalName: '05-physician-examination-records.pdf',
+          createdAt: new Date('2026-12-01T00:00:00Z'),
+          aiSummary: 'Primary care records.',
+          ocrText,
+          extractedData: [{ dates: JSON.stringify(stored.map((s) => s.date)), timeline: JSON.stringify(stored), totalAmount: 0, confidence: 0.9 }],
+        },
+      ],
+    } as any)
+
+    const chronology = await buildMedicalChronology('asm-multi-visit')
+
+    expect(chronology.map((e) => [e.date, e.label, e.dateKind, e.sourcePage])).toEqual([
+      ['2026-09-18', 'Initial evaluation', 'service', 1],
+      ['2026-10-23', 'Office visit', 'service', 1],
+      ['2026-11-20', 'Office visit', 'service', 2],
+    ])
+    expect(chronology[0].sourceQuote).toMatch(/^09\/18\/2026 - New patient visit .*Assessment: cervical strain S13\.4XXD/)
+    expect(chronology[0].details).toBe(chronology[0].sourceQuote)
+  })
+
   it('computeCasePreparation flags missing documents and treatment gaps', async () => {
     vi.mocked(prisma.assessment.findUnique).mockResolvedValue({
       id: 'asm-case-insights-2',

@@ -49,6 +49,78 @@ describe('facts derived from uploads are reversible', () => {
     expect(afterDeletion.treatment).toEqual([{ provider: 'Dr. Alvarez', treatment: 'Physical therapy' }])
   })
 
+  it('dates a derived entry by its date of service, not the date of birth printed first', () => {
+    const record = {
+      id: 'file-ed',
+      originalName: '04-emergency-department-record.pdf',
+      category: 'medical_records',
+      ocrText:
+        'Emergency Department Record\nPatient: Avery Example, DOB 03/02/1990\nArrival: 09/14/2026 8:05 PM\nDiagnoses\nS13.4XXA cervical strain\n\n-- 1 of 2 --\n\nPage 1 of 1\n\n-- 2 of 2 --\n',
+      extractedData: [{ icdCodes: '["S13.4XXA"]', dates: '["03/02/1990","09/14/2026"]', totalAmount: 0 }],
+    }
+    const merged = mergeEvidenceIntoFacts({}, [record]) as any
+
+    expect(merged.treatment[0]).toMatchObject({
+      date: '2026-09-14',
+      dateKind: 'admission',
+      dateNeedsReview: false,
+      sourceFileId: 'file-ed',
+      sourceDocument: '04-emergency-department-record.pdf',
+      sourcePage: 1,
+      sourceQuote: 'Arrival: 09/14/2026 8:05 PM',
+    })
+  })
+
+  it('leaves the entry undated and flagged when the record labels no date of service', () => {
+    const record = {
+      id: 'file-note',
+      originalName: 'note.pdf',
+      category: 'medical_records',
+      ocrText: 'Clinic note. Patient DOB 03/02/1990. Seen 04/02/2026 and 03/15/2026? S13.4XXA',
+      extractedData: [{ icdCodes: '["S13.4XXA"]', dates: '["03/02/1990"]', totalAmount: 0 }],
+    }
+    const entry = (mergeEvidenceIntoFacts({}, [record]) as any).treatment[0]
+
+    expect(entry.date).toBeNull()
+    expect(entry.dateNeedsReview).toBe(true)
+    expect(entry.dateCandidates.map((c: any) => c.kind)).toContain('birth')
+    expect(entry.dateCandidates.map((c: any) => c.iso)).not.toContain(undefined)
+  })
+
+  it('keeps a code the record calls pre-existing out of the accident codes the valuation reads, without dropping it', () => {
+    const record = {
+      id: 'file-ortho',
+      originalName: 'ortho.pdf',
+      category: 'medical_records',
+      ocrText:
+        'Office visit 10/02/2026. Assessment: cervical strain S13.4XXA. The cervical strain was caused by the collision. Pre-existing lumbar degenerative disc disease M51.36, unrelated to the collision.',
+      extractedData: [{ icdCodes: '["M51.36","S13.4XXA"]', totalAmount: 0 }],
+    }
+    const merged = mergeEvidenceIntoFacts({}, [record]) as any
+
+    expect(merged.clinical.icdCodes).toEqual(['S13.4XXA'])
+    expect(merged.clinical.unrelatedIcdCodes).toEqual(['M51.36'])
+    expect(merged.treatment[0].diagnosis).toBe('S13.4XXA')
+    expect(merged.clinical.attribution.excludedConditions[0]).toMatchObject({
+      condition: 'lumbar degenerative disc disease',
+      reason: 'physician_unrelated',
+      sourceFileId: 'file-ortho',
+      sourceDocument: 'ortho.pdf',
+    })
+    expect(merged.clinical.attribution.relatedOpinions[0]).toMatchObject({ condition: 'cervical strain', sourceFileId: 'file-ortho' })
+  })
+
+  it('flags a record with no dates at all', () => {
+    const entry = (mergeEvidenceIntoFacts({}, [medicalRecord]) as any).treatment[0]
+    expect(entry).toMatchObject({ date: null, dateNeedsReview: true, dateReviewReason: 'No date of service found in the record' })
+  })
+
+  it('never dates an entry from stored dates when the record text is missing', () => {
+    const entry = (mergeEvidenceIntoFacts({}, [{ ...medicalRecord, ocrText: null }]) as any).treatment[0]
+    expect(entry).toMatchObject({ date: null, dateNeedsReview: true })
+    expect(entry.dateCandidates).toEqual([{ iso: '2026-01-04', kind: 'unlabeled', page: null, quote: '' }])
+  })
+
   it('returns a case to its starting point once every document is deleted', () => {
     // The row 6 scenario: upload, then delete everything, and land back where you began.
     const intake = { damages: { wage_loss: 1500, med_charges: 4000 }, treatment: [] }

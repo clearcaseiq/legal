@@ -55,6 +55,13 @@ const SUPPORT_LABEL: Record<string, string> = {
   not_applicable: 'Not applicable',
 }
 
+const KIND_LABEL: Record<string, { label: string; chip: string }> = {
+  contradicted: { label: 'Contradicted by the records', chip: 'bg-red-50 text-red-700' },
+  unsupported: { label: 'Not supported by a document', chip: 'bg-amber-50 text-amber-800' },
+  missing_evidence: { label: 'Evidence missing', chip: 'bg-sky-50 text-sky-800' },
+  attorney_judgment: { label: 'Attorney judgment', chip: 'bg-indigo-50 text-indigo-700' },
+}
+
 const PROVENANCE_LABEL: Record<string, string> = {
   attorney_record: 'Attorney-entered',
   plaintiff_reported: 'Client-reported',
@@ -233,6 +240,9 @@ function FindingDialog({
                     {finding.ref ? `${finding.ref} · ` : ''}
                     {finding.ruleId} · {finding.ruleTitle}
                   </span>
+                  {finding.kind && KIND_LABEL[finding.kind] ? (
+                    <span className={`rounded px-1.5 py-0.5 ${KIND_LABEL[finding.kind].chip}`}>{KIND_LABEL[finding.kind].label}</span>
+                  ) : null}
                   {finding.support ? <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">{SUPPORT_LABEL[finding.support]}</span> : null}
                   {finding.source === 'ai' ? (
                     <span className="inline-flex items-center gap-0.5 rounded bg-violet-50 px-1.5 py-0.5 text-violet-700">

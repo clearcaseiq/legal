@@ -35,6 +35,7 @@ import {
   type ResolvedDemandStyle,
 } from './demand-style'
 import { venueLabel } from './venue-consistency'
+import { caseAttribution, withoutExcludedConditions } from './clinical-attribution'
 
 export const SUPER_DEMAND_TEMPLATE = 'super'
 
@@ -238,18 +239,23 @@ export function lastTreatmentDate(visits: Array<{ date: Date; end: Date }>): Dat
   return new Date(Math.max(...visits.map((v) => Math.max(v.date.getTime(), v.end.getTime()))))
 }
 
+/** A diagnosis as the letter may claim it: without the conditions the records attribute to something else. */
+function claimed(ctx: SuperDemandContext, dx: string | null | undefined): string | null {
+  const text = dx?.trim()
+  return text ? withoutExcludedConditions(text, caseAttribution(ctx.facts).excludedConditions) : null
+}
+
 export function diagnosesOf(ctx: SuperDemandContext): string[] {
   const seen = new Map<string, string>()
   for (const e of ctx.caseRecord.medical?.entries ?? []) {
     // Recommended future care is not a diagnosis a provider has documented.
     if (e.isFuture) continue
-    if (e.diagnosis?.trim()) seen.set(e.diagnosis.trim().toLowerCase(), e.diagnosis.trim())
+    const dx = claimed(ctx, e.diagnosis)
+    if (dx) seen.set(dx.toLowerCase(), dx)
   }
   for (const e of ctx.ledger.entries) {
-    if (e.diagnosis?.trim()) {
-      const label = `${e.diagnosis.trim()}${e.diagnosisCode ? ` (${e.diagnosisCode})` : ''}`
-      seen.set(e.diagnosis.trim().toLowerCase(), label)
-    }
+    const dx = claimed(ctx, e.diagnosis)
+    if (dx) seen.set(dx.toLowerCase(), `${dx}${e.diagnosisCode ? ` (${e.diagnosisCode})` : ''}`)
   }
   return [...seen.values()]
 }
@@ -267,17 +273,18 @@ function citedDiagnoses(ctx: SuperDemandContext): string[] {
     const tb = b.startDate ? new Date(b.startDate).getTime() : Number.MAX_SAFE_INTEGER
     return ta - tb
   })
+  const unrelatedCodes = new Set(((ctx.facts?.clinical?.unrelatedIcdCodes as string[] | undefined) ?? []).map((c) => c.toUpperCase()))
   for (const e of entries) {
-    const dx = e.diagnosis?.trim()
+    const dx = claimed(ctx, e.diagnosis)
     if (!dx || e.isFuture) continue
     const key = dx.toLowerCase()
-    const codes = (e.diagnosisCodes ?? []).filter(Boolean)
+    const codes = (e.diagnosisCodes ?? []).filter((c) => c && !unrelatedCodes.has(c.toUpperCase()))
     const label = `${dx}${codes.length ? ` (${codes.join(', ')})` : ''}${cite(e)}`
     const prior = seen.get(key)
     if (!prior || (!/\(Ex\. \d+/.test(prior) && cite(e))) seen.set(key, label)
   }
   for (const e of ctx.ledger.entries) {
-    const dx = e.diagnosis?.trim()
+    const dx = claimed(ctx, e.diagnosis)
     if (!dx || seen.has(dx.toLowerCase())) continue
     seen.set(dx.toLowerCase(), `${dx}${e.diagnosisCode ? ` (${e.diagnosisCode})` : ''}`)
   }
@@ -365,9 +372,20 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
     `- Settlement demand: ${money(totals.demand)}.`,
   ].filter(Boolean) as string[]
 
+  // A treating provider's own causation opinion, quoted, only from an enclosed record.
+  const citeRecord = sourceCiter(record.exhibits)
+  const causation = [
+    ...new Map(
+      caseAttribution(ctx.facts)
+        .relatedOpinions.map((o) => ({ quote: o.quote, cite: citeRecord({ sourceFileId: o.sourceFileId, sourcePage: o.page }) }))
+        .filter((o) => o.cite)
+        .map((o) => [o.quote, `- \u201C${o.quote.replace(/^causation:\s*/i, '')}\u201D${o.cite}`]),
+    ).values(),
+  ]
   const injuryLines = [
     ...(injuries.length ? ['Injuries sustained:', ...injuries.map((i) => `- ${i}`)] : []),
     ...(diagnoses.length ? ['', 'Diagnoses documented by treating providers:', ...citedDiagnoses(ctx).map((d) => `- ${d}`)] : []),
+    ...(causation.length ? ['', 'Causation, in the treating providers\u2019 words:', ...causation] : []),
     ...((record.medical?.status?.symptoms ?? []).filter(Boolean).length
       ? ['', `Ongoing complaints: ${(record.medical?.status?.symptoms ?? []).filter(Boolean).join(', ')}.`]
       : []),
