@@ -3,7 +3,7 @@
  * each message and sends the plain result back.
  */
 import { loadPDFParse, type PDFParseInstance } from './pdf-parse-client'
-import type { PdfTask, PdfTaskReply } from './pdf-worker'
+import type { DocumentTextAnalysis, PdfTask, PdfTaskReply } from './pdf-worker'
 
 if (!process.send) throw new Error('pdf-worker-process must be started with an IPC channel')
 const send = process.send.bind(process)
@@ -11,7 +11,20 @@ const send = process.send.bind(process)
 // The API owns this process; without it there is no one to answer.
 process.on('disconnect', () => process.exit(0))
 
+async function analyzeText(task: Extract<PdfTask, { op: 'analyzeText' }>): Promise<DocumentTextAnalysis> {
+  const m = require('./evidence-processing') as typeof import('./evidence-processing')
+  const extractedData = await m.processExtractedData(task.text, task.category, task.originalName)
+  if (!task.full) return { extractedData }
+  return {
+    extractedData,
+    classification: m.classifyEvidence(task.originalName, task.category, task.text),
+    summary: m.summarizeText(task.text),
+    highlights: m.buildHighlights(extractedData, task.text),
+  }
+}
+
 async function run(task: PdfTask): Promise<unknown> {
+  if (task.op === 'analyzeText') return analyzeText(task)
   let parser: PDFParseInstance | null = null
   try {
     const PDFParse = await loadPDFParse()
@@ -20,6 +33,14 @@ async function run(task: PdfTask): Promise<unknown> {
       const r = await parser.getText(task.params)
       const pages = (r.pages || []).map((p) => ({ num: p.num, text: String(p.text ?? '') }))
       return { text: typeof r.text === 'string' ? r.text : '', pages, total: Number(r.total) || 0 }
+    }
+    if (task.op === 'plainText' || task.op === 'relevance') {
+      const r = await parser.getText()
+      const text = (typeof r.text === 'string' ? r.text : '').replace(/\u0000/g, ' ').replace(/\s+/g, ' ').trim()
+      if (task.op === 'plainText') return text
+      if (text.replace(/\s/g, '').length < task.minChars) return { judged: false, embedded: text }
+      const { assessDocumentText } = require('./evidence-vision') as typeof import('./evidence-vision')
+      return { judged: true, verdict: assessDocumentText(task.category, text, task.base) }
     }
     if (task.op === 'info') {
       const r = await parser.getInfo()

@@ -14,7 +14,7 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./prisma', () => import('../test/universalPrismaMock'))
 vi.mock('./case-recalculation', () => ({ runCaseRecalculation: vi.fn().mockResolvedValue(undefined) }))
@@ -27,6 +27,12 @@ vi.mock('./evidence-vision', () => ({
 import { prisma } from './prisma'
 import { resetUniversalPrismaMock } from '../test/universalPrismaMock'
 import { processEvidenceFileForExtraction } from './evidence-processing'
+import { analyzeDocumentText, closePdfWorker } from './pdf-worker'
+
+// Text analysis runs in the document worker process; starting it compiles the
+// extraction code under tsx, which takes several seconds.
+beforeAll(() => analyzeDocumentText({ text: '', category: 'medical_records', originalName: 'warm-up.txt', full: false }), 60_000)
+afterAll(() => closePdfWorker())
 
 let tempDir: string
 let filePath: string
