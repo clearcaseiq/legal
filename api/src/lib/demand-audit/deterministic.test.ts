@@ -13,6 +13,44 @@ describe('Demand Quality Audit: clean regression case', () => {
   })
 })
 
+describe('Demand Quality Audit: MMI against the medical record', () => {
+  const withMmi = (mmiDate: string, last: { diagnosis: string; endDate?: string | null }, status: Record<string, unknown> = {}) => {
+    const ctx = baseContext()
+    const medical = ctx.caseRecord.medical!
+    medical.status = { symptoms: [], mmi: true, mmiDate, ...status }
+    Object.assign(medical.entries[1], { diagnosis: last.diagnosis, sourceQuote: last.diagnosis, endDate: last.endDate ?? null })
+    return baseInput({ ctx, content: CLEAN_LETTER.replace('Please respond', 'Our client reached maximum medical improvement on October 16, 2026. Please respond') })
+  }
+  const mmiFinding = (input: ReturnType<typeof baseInput>) => rulesOf(input).find((f) => f.ruleId === 'DQA-214')
+
+  it('raises a condition still resolving on the MMI date, citing the record', () => {
+    const f = mmiFinding(withMmi('2026-10-16', { diagnosis: 'Resolving thoracic strain' }))
+    expect(f).toMatchObject({ support: 'contradicted', key: 'mmi:2026-10-16' })
+    expect(f?.detail).toContain('Resolving thoracic strain')
+    expect(f?.evidence?.[0]).toMatchObject({ role: 'conflict', fileId: 'f-med', page: 2 })
+    expect(severityOf('DQA-214')).toBe('critical')
+  })
+
+  it('raises care recorded after the MMI date, and a Medical tab that still says treating', () => {
+    expect(mmiFinding(withMmi('2026-10-14', { diagnosis: 'Thoracic strain' }))?.detail).toContain('after the MMI date')
+    expect(mmiFinding(withMmi('2026-10-16', { diagnosis: 'Thoracic strain' }, { treatmentStatus: 'treating' }))?.detail).toContain('still treating')
+  })
+
+  it('is silent when the record agrees, or the letter does not claim MMI', () => {
+    expect(mmiFinding(withMmi('2026-10-16', { diagnosis: 'Thoracic strain, resolved' }))).toBeUndefined()
+    const silent = withMmi('2026-10-16', { diagnosis: 'Resolving thoracic strain' })
+    expect(mmiFinding({ ...silent, content: CLEAN_LETTER })).toBeUndefined()
+  })
+
+  it('only an attorney closes it, and only as documented judgment', () => {
+    const reason = 'Dr. Ruiz confirmed MMI by phone on 8/20; see the addendum requested.'
+    expect(resolutionRefusal('DQA-214', 'attorney_judgment', reason, { isAttorney: false })).toMatch(/Only an attorney/)
+    expect(resolutionRefusal('DQA-214', 'not_applicable', reason, { isAttorney: true })).toMatch(/attorney judgment/)
+    expect(resolutionRefusal('DQA-214', 'attorney_judgment', 'ok', { isAttorney: true })).toMatch(/at least/)
+    expect(resolutionRefusal('DQA-214', 'attorney_judgment', reason, { isAttorney: true })).toBeNull()
+  })
+})
+
 describe('Demand Quality Audit: what the draft left out of the letter', () => {
   const withGaps = (gaps: any[]) => {
     const ctx = baseContext()

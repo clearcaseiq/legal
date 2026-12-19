@@ -83,7 +83,7 @@ router.post('/leads/:leadId/demand-letters/:demandId/audits', authMiddleware, fi
     const running = await runningAudit(letter.id)
     if (running) return res.status(409).json({ error: 'An audit of this letter is already running.', auditId: running.id })
 
-    const audit = await startDemandAudit(letter.id, { id: req.user?.id, name: requestActorName(req.user) })
+    const audit = await startDemandAudit(letter.id, { id: req.user?.id, name: requestActorName(req.user) }, { fresh: req.body?.fresh === true })
     if (!audit) return res.status(404).json({ error: 'Case not found' })
     void writeAutomationAudit({
       userId: req.user?.id,

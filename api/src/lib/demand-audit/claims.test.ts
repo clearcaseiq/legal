@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checkContradiction, quoteOnPage, restatesClaim, retrievePages, settleStatus, verifyDemandClaims, type Complete, type SourcePage } from './claims'
+import { checkContradiction, findingsForClaims, quoteOnPage, restatesClaim, retrievePages, settleStatus, verifyDemandClaims, type Complete, type SourcePage } from './claims'
 import { CLEAN_LETTER } from './fixtures'
 
 const PAGES: SourcePage[] = [
@@ -52,7 +52,7 @@ describe('claim verification', () => {
     expect(idx).toContain(1)
   })
 
-  it('AT-003/AT-004: contradicted citation and witness claims become critical findings with the conflicting passage', async () => {
+  it('AT-003/AT-004: contradicted citation and witness claims in one sentence become one critical finding with both conflicting passages', async () => {
     const run = await verifyDemandClaims({
       letter: CLEAN_LETTER,
       pages: PAGES,
@@ -78,9 +78,26 @@ describe('claim verification', () => {
       }),
     })
     expect(run.status).toBe('ok')
-    const rules = run.findings.map((f) => f.ruleId).sort()
-    expect(rules).toEqual(['DQA-101', 'DQA-102'])
-    expect(run.findings.find((f) => f.ruleId === 'DQA-101')?.evidence?.[0]).toMatchObject({ role: 'conflict', exhibit: 1, page: 1, quote: 'Citations: None.' })
+    expect(run.findings.map((f) => f.ruleId)).toEqual(['DQA-101'])
+    const [finding] = run.findings
+    expect(finding.evidence?.[0]).toMatchObject({ role: 'conflict', exhibit: 1, page: 1, quote: 'Citations: None.' })
+    expect(finding.evidence?.map((e) => e.quote)).toContain('No witnesses were identified.')
+    expect(finding.detail).toContain('A witness confirmed the account')
+  })
+
+  it('keeps one finding per sentence whichever rule the model files it under', () => {
+    const base = { sentence: 'Mr. Doe was cited and two witnesses saw it.', material: true, cites: [], id: 'C1', evidence: [], explanation: '', correction: null }
+    const asWitness = findingsForClaims([{ ...base, claim: 'Two witnesses saw it', type: 'witness', status: 'unsupported' } as any])
+    const asCitation = findingsForClaims([{ ...base, claim: 'Mr. Doe was cited', type: 'police_citation', status: 'unsupported' } as any])
+    expect(asWitness[0].key).toBe(asCitation[0].key)
+  })
+
+  it('raises no untraceable-amount finding on a damages line that states no figure', () => {
+    const base = { material: true, cites: [], id: 'C1', evidence: [], explanation: '', correction: null, type: 'damages_amount', status: 'unsupported' }
+    const general = 'Non-economic damages (pain, suffering and loss of enjoyment of life): as described above; not separately itemized.'
+    expect(findingsForClaims([{ ...base, sentence: general, claim: 'The claimant seeks non-economic damages' } as any])).toEqual([])
+    const billed = 'Harbor Chiropractic (12 visits): $2,160'
+    expect(findingsForClaims([{ ...base, sentence: billed, claim: 'Chiropractic charges were $2,160' } as any])[0].ruleId).toBe('DQA-309')
   })
 
   it('drops an invented quote and a sentence the letter does not contain', async () => {
@@ -256,6 +273,23 @@ describe('contradiction guards', () => {
     expect(out.status).toBe('unverifiable')
     expect(out.evidence).toEqual([])
     expect(out.explanation).toContain('treated a date on or before 2026-12-18 as a future date')
+  })
+
+  it('sets aside a conflict on a billed figure when the passage states no amount or date', () => {
+    const claim = c('Dr. Elena Ruiz, MD — Primary care follow-up (Aug 5, 2026): $240 (Ex. 5, p. 1)')
+    const out = checkContradiction(
+      claim,
+      { status: 'contradicted', evidence: [doc('Assessment: Resolving cervical strain')], explanation: 'The claim implies a different date.' },
+      TODAY,
+    )
+    expect(out.status).toBe('unverifiable')
+    expect(out.explanation).toContain('states no amount or date')
+  })
+
+  it('keeps a conflict on a billed figure when the passage states a different amount', () => {
+    const claim = c('Dr. Elena Ruiz, MD — Primary care follow-up (Aug 5, 2026): $240 (Ex. 5, p. 1)')
+    const out = checkContradiction(claim, { status: 'contradicted', evidence: [doc('Primary care follow-up 08/05/2026 charges $180.00')], explanation: 'The bill shows $180.' }, TODAY)
+    expect(out.status).toBe('contradicted')
   })
 
   it('does not mistake "future care" in an explanation for date reasoning', () => {

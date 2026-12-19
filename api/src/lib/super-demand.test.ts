@@ -107,6 +107,24 @@ describe('renderSuperDemand', () => {
     expect(renderSuperDemand(context({ caseRecord: cited }))).toContain('- Liability: John Driver was cited by the investigating officer.')
   })
 
+  it('points a contested liability summary at the evidence on file instead of asserting fault', () => {
+    const contested = {
+      ...caseRecord,
+      liability: { ...caseRecord.liability!, faultPosture: 'disputed', comparativeNegPct: 30, hasPhotos: true, witnessStatements: [{ name: 'Henry Park', excerpt: 'The truck turned in front of it.' }] },
+    }
+    const letter = renderSuperDemand(context({ caseRecord: contested }))
+    expect(letter).toContain('- Liability: The police report, witness statement and photographs establishing John Driver\u2019s fault are set out below.')
+    expect(letter).not.toContain('is responsible for this collision')
+    expect(renderSuperDemand(context())).toContain('- Liability: John Driver is responsible for this collision, as set out below.')
+  })
+
+  it('names the claim type and file number in professional terms', () => {
+    const letter = renderSuperDemand(context({ assessment: { ...assessment, referenceCode: 'CCIQ-AB12CD' } as any }))
+    expect(letter).toContain('Nature of Claim: Motor vehicle collision')
+    expect(letter).toContain('Our File No.: CCIQ-AB12CD')
+    expect(letter).not.toMatch(/Claim Type:|ClearCaseIQ Case ID/)
+  })
+
   it('gives the incident location and the venue separately, never one as the other', () => {
     const located = { ...facts, incident: { ...(facts as any).incident, location: 'Telegraph Ave at 40th St, Oakland, CA' } }
     const letter = renderSuperDemand(context({ facts: located, assessment: { ...assessment, venueState: 'CA', venueCounty: 'San Francisco' } }))

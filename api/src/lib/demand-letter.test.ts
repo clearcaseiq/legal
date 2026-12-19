@@ -18,6 +18,7 @@ import {
   acceptNarratedSection,
   acceptEvidenceNarration,
   buildDemandLetterSections,
+  courseOf,
   generateDemandLetter,
   moneyMentions,
   narrateDemandLetter,
@@ -145,6 +146,16 @@ describe('buildDemandLetterSections with the case tabs', () => {
     ],
   }
   const letter = generateDemandLetter({ ...baseInput, targetAmount: 150000, caseRecord })
+
+  it('dates a charge for a course of treatment with the whole course, and a single visit with its day', () => {
+    expect(letter).toContain('- Bay Ortho \u2014 Orthopedic care (Mar 20, 2026 \u2013 May 1, 2026): $5,400')
+    expect(letter).toContain('- City ER \u2014 ER visit (Mar 3, 2026): $2,100')
+    const pt = { provider: 'Encino PT', visitType: 'therapy', startDate: '2026-04-20', endDate: '2026-07-10', billedAmount: 3840 }
+    const bill = { category: 'medical', description: 'Physical therapy (16 visits)', amount: 3840, provider: 'Encino PT', incurredAt: '2026-07-10' }
+    expect(courseOf(bill, [pt])).toEqual({ start: '2026-04-20', end: '2026-07-10' })
+    expect(courseOf({ ...bill, provider: 'Other Clinic' }, [pt])).toBeNull()
+    expect(courseOf({ ...bill, amount: 100, incurredAt: '2026-08-01' }, [pt])).toBeNull()
+  })
 
   it('puts the client, insured, and claim details in the Re line', () => {
     expect(letter).toContain('Our Client: Jane Test')

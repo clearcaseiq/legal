@@ -523,6 +523,8 @@ function medicalRules(input: DeterministicInput, out: DraftFinding[]) {
     })
   }
 
+  mmiConflictRule(input, out)
+
   for (const dx of diagnosesOf(ctx)) {
     const words = norm(dx.replace(/\([^)]*\)/g, ''))
       .split(' ')
@@ -549,6 +551,51 @@ function medicalRules(input: DeterministicInput, out: DraftFinding[]) {
       recommendation: 'Describe the symptom and how it limits the client.',
     })
   }
+}
+
+export const MMI_CLAIM = /\bmaximum medical improvement\b|\bMMI\b/i
+/** What a record says when the condition is still changing on or after the MMI date. */
+const STILL_CHANGING = /\b(resolving|improving|worsening|progressing|ongoing|continu\w*|not (?:yet )?at (?:mmi|maximum medical improvement))\b/i
+
+/**
+ * The letter states MMI, but the record shows care after the MMI date, a
+ * condition still changing on it, or the Medical tab still says "treating".
+ * Which governs is an attorney's call; it must be made in writing.
+ */
+function mmiConflictRule(input: DeterministicInput, out: DraftFinding[]) {
+  const { content, ctx, files } = input
+  const status = ctx.caseRecord.medical?.status
+  if (!status?.mmi || !MMI_CLAIM.test(content)) return
+  const entries = (ctx.caseRecord.medical?.entries ?? []).filter((e) => !e.isFuture && isoDay(e.startDate))
+  const lastDay = entries.map((e) => isoDay(e.endDate) ?? isoDay(e.startDate)!).sort().pop() ?? null
+  const mmiDay = isoDay(status.mmiDate) ?? lastDay
+  if (!mmiDay) return
+  const conflicts: string[] = []
+  const evidence: AuditEvidence[] = []
+  for (const e of entries) {
+    const end = isoDay(e.endDate) ?? isoDay(e.startDate)!
+    const text = `${e.diagnosis ?? ''} ${e.sourceQuote ?? ''}`
+    if (end > mmiDay) conflicts.push(`${e.provider} records care through ${longDay(end)}, after the MMI date`)
+    else if (end === mmiDay && STILL_CHANGING.test(text)) conflicts.push(`the ${longDay(end)} record from ${e.provider} reads \u201c${(e.diagnosis || e.sourceQuote || '').trim()}\u201d`)
+    else continue
+    if (e.sourceFileId) evidence.push(evidenceFrom(ctx, files, 'conflict', e.sourceFileId, e.sourcePage, (e.sourceQuote || e.diagnosis || '').slice(0, 400)))
+  }
+  if (status.treatmentStatus === 'treating' || (status as { stillTreating?: boolean }).stillTreating) {
+    conflicts.push('the Medical tab says the client is still treating')
+  }
+  if (!conflicts.length) return
+  out.push({
+    ruleId: 'DQA-214',
+    key: `mmi:${mmiDay}`,
+    source: 'deterministic',
+    title: `MMI on ${longDay(mmiDay)} conflicts with the medical record`,
+    detail: `The letter states maximum medical improvement, but ${conflicts.join('; ')}.`,
+    claim: sentencesOf(content).find((s) => MMI_CLAIM.test(s.text))?.text ?? null,
+    support: 'contradicted',
+    evidence,
+    recommendation:
+      'Confirm MMI with the treating provider\u2019s record and resolve this finding with that basis, or correct the MMI status on the Medical tab and regenerate.',
+  })
 }
 
 /**

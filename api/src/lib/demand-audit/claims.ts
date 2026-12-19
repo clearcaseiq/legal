@@ -8,7 +8,7 @@
  * supported without a passage that is really on the page is unverifiable, not
  * supported: nothing passes on the model's word alone.
  */
-import type { AuditEvidence, DraftFinding, SupportStatus } from './rules'
+import { SEVERITY_ORDER, severityOf, type AuditEvidence, type DraftFinding, type SupportStatus } from './rules'
 import { datesIn, dollarsIn, norm } from './text'
 
 export const CLAIMS_PROMPT_VERSION = 'dqa-claims-3'
@@ -364,6 +364,14 @@ export function checkContradiction(
     }
   }
   evidence = evidence.map((e) => (e.role === 'conflict' && restatesClaim(e.quote, text) ? { ...e, role: 'support' as const } : e))
+  // A billed figure can only be contradicted by a passage stating an amount or a date.
+  if (dollarsIn(text).length && evidence.some((e) => e.role === 'conflict')) {
+    const kept = evidence.filter((e) => e.role !== 'conflict' || dollarsIn(e.quote).length > 0 || datesIn(e.quote).length > 0)
+    if (!kept.some((e) => e.role === 'conflict')) {
+      evidence = kept
+      explanation = 'Set aside: the passage cited as a conflict states no amount or date, so it cannot contradict the figure.'
+    }
+  }
   if (MMI_CLAIM.test(text) && evidence.some((e) => e.role === 'conflict')) {
     const kept = evidence.filter((e) => e.role !== 'conflict' || contradictsMmi(e.quote, text))
     if (!kept.some((e) => e.role === 'conflict')) {
@@ -393,56 +401,79 @@ const STATUS_WORDS: Record<SupportStatus, string> = {
   not_applicable: 'not a factual claim',
 }
 
+const STATUS_RANK: Record<SupportStatus, number> = {
+  contradicted: 4,
+  unsupported: 3,
+  unverifiable: 2,
+  partially_supported: 1,
+  supported: 0,
+  not_applicable: 0,
+}
+
+/** Whether `a` is the more serious finding about a sentence than `b`. */
+function outranks(a: DraftFinding, b: DraftFinding): boolean {
+  const bySeverity = SEVERITY_ORDER.indexOf(severityOf(a.ruleId)) - SEVERITY_ORDER.indexOf(severityOf(b.ruleId))
+  if (bySeverity !== 0) return bySeverity < 0
+  return STATUS_RANK[a.support ?? 'unverifiable'] > STATUS_RANK[b.support ?? 'unverifiable']
+}
+
+function claimFinding(c: VerifiedClaim, key: string): DraftFinding {
+  if (c.provenance && c.status !== 'contradicted') {
+    const attorney = c.provenance === 'attorney_record'
+    const entry = c.evidence.find((e) => e.provenance === c.provenance)
+    return {
+      ruleId: 'DQA-107',
+      key,
+      source: 'ai',
+      title: `"${c.claim}" rests on ${attorney ? 'the attorney-entered record' : 'the client\u2019s own account'}, not a case document`,
+      detail: `${entry ? `Recorded under ${entry.fileName}.` : ''} No enclosed document states it${c.status === 'partially_supported' ? ' in full' : ''}.`.trim(),
+      claim: c.sentence,
+      support: c.status,
+      evidence: c.evidence,
+      recommendation: attorney
+        ? 'Enclose the document the entry came from, or confirm the fact and resolve this finding with how it was verified.'
+        : 'Attribute it to the client in the letter ("she reports\u2026"), enclose support, or resolve this finding with your judgment.',
+    }
+  }
+  const ruleId =
+    c.status === 'contradicted' ? CONTRADICTED_RULE[c.type] : c.status === 'partially_supported' ? 'DQA-107' : UNSUPPORTED_RULE[c.type]
+  return {
+    ruleId,
+    key,
+    source: 'ai',
+    title: `"${c.claim}" is ${STATUS_WORDS[c.status]}`,
+    detail: c.explanation || `The claim is ${STATUS_WORDS[c.status]}.`,
+    claim: c.sentence,
+    support: c.status,
+    evidence: c.evidence,
+    recommendation: c.correction || (c.status === 'contradicted' ? 'Correct the sentence to match the record.' : 'Cite the record that proves it, or remove it.'),
+  }
+}
+
+/**
+ * One finding per letter sentence, carrying its most serious verdict. The key
+ * is the sentence alone, so a finding keeps its identity when a rerun files the
+ * same problem under a neighbouring rule.
+ */
 export function findingsForClaims(claims: VerifiedClaim[]): DraftFinding[] {
   const byKey = new Map<string, DraftFinding>()
   for (const c of claims) {
     if (NOT_VERIFIED_HERE.has(c.type)) continue
     if (c.status === 'supported' || c.status === 'not_applicable') continue
     if (!c.material && c.status !== 'contradicted') continue
-    if (c.provenance && c.status !== 'contradicted') {
-      const attorney = c.provenance === 'attorney_record'
-      const entry = c.evidence.find((e) => e.provenance === c.provenance)
-      const key = `ai:record:${norm(c.sentence).slice(0, 200)}`
-      if (byKey.has(key)) continue
-      byKey.set(key, {
-        ruleId: 'DQA-107',
-        key,
-        source: 'ai',
-        title: `"${c.claim}" rests on ${attorney ? 'the attorney-entered record' : 'the client\u2019s own account'}, not a case document`,
-        detail: `${entry ? `Recorded under ${entry.fileName}.` : ''} No enclosed document states it${c.status === 'partially_supported' ? ' in full' : ''}.`.trim(),
-        claim: c.sentence,
-        support: c.status,
-        evidence: c.evidence,
-        recommendation: attorney
-          ? 'Enclose the document the entry came from, or confirm the fact and resolve this finding with how it was verified.'
-          : 'Attribute it to the client in the letter ("she reports\u2026"), enclose support, or resolve this finding with your judgment.',
-      })
-      continue
-    }
-    const ruleId =
-      c.status === 'contradicted'
-        ? CONTRADICTED_RULE[c.type]
-        : c.status === 'partially_supported'
-          ? 'DQA-107'
-          : UNSUPPORTED_RULE[c.type]
-    const key = `ai:${ruleId}:${norm(c.sentence).slice(0, 200)}`
+    // A damages line that states no figure ("not separately itemized") has no amount to trace.
+    if (c.type === 'damages_amount' && c.status !== 'contradicted' && !dollarsIn(c.sentence).length) continue
+    const key = `ai:claim:${norm(c.sentence).slice(0, 200)}`
+    const next = claimFinding(c, key)
     const existing = byKey.get(key)
-    if (existing) {
-      existing.detail += ` Also: "${c.claim}" is ${STATUS_WORDS[c.status]}.`
-      existing.evidence = [...(existing.evidence ?? []), ...c.evidence]
+    if (!existing) {
+      byKey.set(key, next)
       continue
     }
-    byKey.set(key, {
-      ruleId,
-      key,
-      source: 'ai',
-      title: `"${c.claim}" is ${STATUS_WORDS[c.status]}`,
-      detail: c.explanation || `The claim is ${STATUS_WORDS[c.status]}.`,
-      claim: c.sentence,
-      support: c.status,
-      evidence: c.evidence,
-      recommendation: c.correction || (c.status === 'contradicted' ? 'Correct the sentence to match the record.' : 'Cite the record that proves it, or remove it.'),
-    })
+    const [kept, merged] = outranks(next, existing) ? [next, existing] : [existing, next]
+    kept.detail += ` Also: ${merged.title}.`
+    kept.evidence = [...(kept.evidence ?? []), ...(merged.evidence ?? [])]
+    byKey.set(key, kept)
   }
   return [...byKey.values()]
 }

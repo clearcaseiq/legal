@@ -8,6 +8,8 @@
  * resolved. Anything less blocks: the audit fails closed.
  */
 import crypto from 'crypto'
+import fs from 'fs'
+import path from 'path'
 import { prisma } from '../prisma'
 import { logger } from '../logger'
 import { getLlmChatClient, LLM_CHAT_MODEL } from '../llm-client'
@@ -18,10 +20,23 @@ import { resolveEvidencePath, readDocumentPages } from '../evidence-processing'
 import { loadDemandAuditContext, parseAssessmentFacts } from '../demand-drafting'
 import { enclosuresIn, planDemandExhibits } from '../demand-docx'
 import { deriveSOLStatusFromFacts } from '../solRules'
-import { runDeterministicRules, type AuditFile, type DeterministicInput } from './deterministic'
+import { MMI_CLAIM, runDeterministicRules, type AuditFile, type DeterministicInput } from './deterministic'
 import { CLAIMS_PROMPT_VERSION, verifyDemandClaims, type ExhibitDigest, type SourcePage } from './claims'
 import { attributeClaim, recordFactsOf } from './provenance'
-import { DQA_RULES, DQA_RULE_VERSION, SEVERITY_ORDER, resolutionRefusal, severityOf, type DraftFinding, type Severity } from './rules'
+import {
+  DQA_RULES,
+  DQA_RULE_VERSION,
+  SEVERITY_ORDER,
+  auditCategoryOf,
+  resolutionRefusal,
+  severityOf,
+  type AuditEvidence,
+  type DqaRule,
+  type DraftFinding,
+  type Severity,
+  type SupportStatus,
+} from './rules'
+import { dollarsIn, norm } from './text'
 import { SUPER_DEMAND_TEMPLATE, summarizeApprovalGate } from '../super-demand'
 import { findTestDocuments } from '../medical-overview'
 import { withLlmSubject } from '../llm-deidentify'
@@ -74,6 +89,21 @@ export type DataDomain = 'facts' | 'medical' | 'damages' | 'exhibits' | 'demand'
 
 const sha = (value: unknown) => crypto.createHash('sha256').update(JSON.stringify(value ?? null)).digest('hex')
 
+/**
+ * Fingerprint of the code that prompts for, judges and attributes AI findings.
+ * A reused verification must come from identical code, not merely the same
+ * hand-maintained version constant. Null (source unreadable) disables reuse.
+ */
+const AI_PIPELINE_VERSION: string | null = (() => {
+  try {
+    const ext = path.extname(__filename)
+    const source = ['claims', 'provenance', 'rules', 'text'].map((m) => fs.readFileSync(path.join(__dirname, `${m}${ext}`), 'utf8'))
+    return `${CLAIMS_PROMPT_VERSION}+${sha(source).slice(0, 12)}`
+  } catch {
+    return null
+  }
+})()
+
 async function loadLetter(letterId: string): Promise<LetterRow | null> {
   return (await prisma.demandLetter.findUnique({ where: { id: letterId }, select: LETTER_SELECT })) as LetterRow | null
 }
@@ -121,7 +151,7 @@ async function prepare(letter: LetterRow, now = new Date()): Promise<Prepared | 
         ledger: ctx.ledger.entries,
         incident: (facts as any)?.incident?.date ?? null,
         venue: [assessment.venueState, assessment.venueCounty, assessment.claimType],
-        files: files.map((f) => [f.id, f.contentHash, f.category, f.identityCheck, (f.ocrText || '').length]).sort(),
+        files: files.map((f) => [f.id, f.contentHash, f.category, f.identityCheck, f.ocrText ? sha(f.ocrText) : null]).sort(),
         approvedDemandAmount: letter.approvedDemandAmount,
         targetAmount: letter.targetAmount,
       }),
@@ -228,8 +258,61 @@ function exhibitDigests(prepared: Prepared, pages: SourcePage[]): ExhibitDigest[
   })
 }
 
-function fingerprintOf(f: DraftFinding): string {
-  return crypto.createHash('sha1').update(`${f.ruleId}|${f.key}`).digest('hex')
+/**
+ * A finding's identity across runs. Claim-verification findings are keyed by
+ * the letter sentence alone: the model may file the same problem under a
+ * neighbouring rule on a rerun, and that must not make it a new finding.
+ */
+export function fingerprintOf(f: DraftFinding): string {
+  if (f.fingerprint) return f.fingerprint
+  return crypto.createHash('sha1').update(f.source === 'ai' ? `ai|${f.key}` : `${f.ruleId}|${f.key}`).digest('hex')
+}
+
+/** Short reference for a finding that stays the same across reruns, e.g. "F-3F9A1C". */
+export function findingRef(fingerprint: string): string {
+  return `F-${fingerprint.slice(0, 6).toUpperCase()}`
+}
+
+const BASIS_DOMAINS: Record<DqaRule['group'], DataDomain[]> = {
+  identity: ['facts'],
+  liability: ['facts'],
+  medical: ['medical'],
+  damages: ['damages'],
+  exhibits: ['exhibits'],
+  process: ['facts', 'medical', 'damages', 'exhibits'],
+}
+
+/**
+ * The case data a finding is judged against: its rule group's domains, plus
+ * the documents for a claim-verification finding. A resolution recorded
+ * against one basis does not carry to an audit of different facts.
+ */
+export function resolutionBasis(ruleId: string, source: string, domains: Record<DataDomain, string> | null | undefined): string | null {
+  if (!domains) return null
+  const wanted = new Set(BASIS_DOMAINS[DQA_RULES[ruleId]?.group ?? 'process'])
+  if (source === 'ai') wanted.add('exhibits')
+  return sha([...wanted].sort().map((d) => [d, domains[d]]))
+}
+
+/**
+ * Drop claim-verification findings a deterministic rule already raises: the
+ * MMI conflict, an unsourced earning-capacity figure, or the same rule on the
+ * same sentence. One problem, one finding, one resolution.
+ */
+export function consolidateFindings(findings: DraftFinding[]): DraftFinding[] {
+  const fixed = findings.filter((f) => f.source !== 'ai')
+  const mmi = fixed.some((f) => f.ruleId === 'DQA-214')
+  const capacity = new Set(
+    fixed.filter((f) => f.ruleId === 'DQA-311').flatMap((f) => dollarsIn(`${f.title} ${f.claim ?? ''}`).map((a) => Math.round(a.value))),
+  )
+  const covered = new Set(fixed.filter((f) => f.claim).map((f) => `${f.ruleId}|${norm(f.claim as string)}`))
+  return findings.filter((f) => {
+    if (f.source !== 'ai') return true
+    const text = `${f.claim ?? ''} ${f.title}`
+    if (mmi && MMI_CLAIM.test(text)) return false
+    if (capacity.size && /earning capacity/i.test(text) && dollarsIn(text).some((a) => capacity.has(Math.round(a.value)))) return false
+    return !(f.claim && covered.has(`${f.ruleId}|${norm(f.claim)}`))
+  })
 }
 
 export interface AuditSummary {
@@ -242,9 +325,13 @@ export interface AuditSummary {
   claims: number
   bySupport: Record<string, number>
   sourcePages: number
+  /** Fingerprints of the case data the audit read, per domain. */
+  domains?: Record<DataDomain, string>
+  /** Claim verification taken from this earlier audit of the identical letter and sources. */
+  aiReusedFrom?: string | null
 }
 
-async function persistFindings(auditId: string, letterId: string, findings: DraftFinding[]) {
+async function persistFindings(auditId: string, letterId: string, findings: DraftFinding[], domains: Record<DataDomain, string>) {
   const unique = new Map<string, DraftFinding>()
   for (const f of findings) unique.set(fingerprintOf(f), f)
   const prints = [...unique.keys()]
@@ -259,8 +346,13 @@ async function persistFindings(auditId: string, letterId: string, findings: Draf
 
   const rows = [...unique].map(([fingerprint, f]) => {
     const r = latest.get(fingerprint)
-    // A resolution only carries if the rule still allows it for whoever made it.
-    const carries = r && !resolutionRefusal(f.ruleId, r.disposition, r.reason, { isAttorney: r.actorIsAttorney })
+    // A resolution carries only while the facts it was judged against are
+    // unchanged, and the rule still allows it for whoever made it.
+    const carries =
+      r &&
+      r.basis != null &&
+      r.basis === resolutionBasis(f.ruleId, f.source, domains) &&
+      !resolutionRefusal(f.ruleId, r.disposition, r.reason, { isAttorney: r.actorIsAttorney })
     return {
       auditId,
       ruleId: f.ruleId,
@@ -284,7 +376,13 @@ async function persistFindings(auditId: string, letterId: string, findings: Draf
 /** The parts of a stored summary that the findings rows cannot recompute. */
 function auditMetadata(stored: AuditSummary | null | undefined): Partial<AuditSummary> {
   if (!stored) return {}
-  return { claims: stored.claims, bySupport: stored.bySupport, sourcePages: stored.sourcePages }
+  return {
+    claims: stored.claims,
+    bySupport: stored.bySupport,
+    sourcePages: stored.sourcePages,
+    ...(stored.domains ? { domains: stored.domains } : {}),
+    ...(stored.aiReusedFrom ? { aiReusedFrom: stored.aiReusedFrom } : {}),
+  }
 }
 
 function summarize(rows: Array<{ severity: string; status: string; support?: string | null }>, extra: Partial<AuditSummary> = {}): AuditSummary {
@@ -298,7 +396,46 @@ function summarize(rows: Array<{ severity: string; status: string; support?: str
   return s
 }
 
-async function executeAudit(auditId: string, prepared: Prepared) {
+/**
+ * Claim verification of this exact letter against these exact sources, from an
+ * earlier complete audit under the same rules, prompt and model. Rerunning the
+ * model on unchanged input only adds sampling noise to a settled answer.
+ */
+export async function reusableVerification(auditId: string, prepared: Pick<Prepared, 'letter' | 'draftHash' | 'sourceHash'>) {
+  if (!AI_PIPELINE_VERSION) return null
+  const prior = await prisma.demandAudit.findFirst({
+    where: {
+      demandLetterId: prepared.letter.id,
+      assessmentId: prepared.letter.assessmentId,
+      id: { not: auditId },
+      status: 'complete',
+      aiStatus: 'ok',
+      draftHash: prepared.draftHash,
+      sourceHash: prepared.sourceHash,
+      ruleVersion: DQA_RULE_VERSION,
+      promptVersion: AI_PIPELINE_VERSION,
+      modelVersion: LLM_CHAT_MODEL,
+    },
+    orderBy: { startedAt: 'desc' },
+  })
+  if (!prior) return null
+  const rows = await prisma.demandAuditFinding.findMany({ where: { auditId: prior.id, source: 'ai' } })
+  const findings: DraftFinding[] = rows.map((r) => ({
+    ruleId: r.ruleId,
+    key: r.fingerprint,
+    fingerprint: r.fingerprint,
+    source: 'ai',
+    title: r.title,
+    detail: r.detail,
+    claim: r.claim,
+    support: (r.support as SupportStatus | null) ?? null,
+    evidence: evidenceOf(r) as AuditEvidence[],
+    recommendation: r.recommendation,
+  }))
+  return { auditId: prior.id, findings, summary: parseSummary(prior.summary) }
+}
+
+async function executeAudit(auditId: string, prepared: Prepared, options: { fresh?: boolean } = {}) {
   const started = Date.now()
   try {
     const { pages, pageCounts } = await loadSourcePages(prepared)
@@ -307,9 +444,16 @@ async function executeAudit(auditId: string, prepared: Prepared) {
     const client = getLlmChatClient()
     let aiStatus: 'ok' | 'skipped' | 'timeout' | 'error' = 'skipped'
     let aiError: string | null = null
-    const bySupport: Record<string, number> = {}
+    let bySupport: Record<string, number> = {}
     let claimCount = 0
-    if (client) {
+    const reused = client && !options.fresh ? await reusableVerification(auditId, prepared) : null
+    if (reused) {
+      aiStatus = 'ok'
+      findings.push(...reused.findings)
+      claimCount = reused.summary?.claims ?? 0
+      bySupport = reused.summary?.bySupport ?? {}
+      logger.info('Demand audit reused claim verification', { auditId, from: reused.auditId })
+    } else if (client) {
       const usage = { promptTokens: 0, completionTokens: 0 }
       const subject = await loadLlmSubject(prepared.letter.assessmentId)
       const recordFacts = recordFactsOf(prepared.input.ctx)
@@ -380,8 +524,14 @@ async function executeAudit(auditId: string, prepared: Prepared) {
       })
     }
 
-    const rows = await persistFindings(auditId, prepared.letter.id, findings)
-    const summary = summarize(rows, { claims: claimCount, bySupport, sourcePages: pages.length })
+    const rows = await persistFindings(auditId, prepared.letter.id, consolidateFindings(findings), prepared.domains)
+    const summary = summarize(rows, {
+      claims: claimCount,
+      bySupport,
+      sourcePages: pages.length,
+      domains: prepared.domains,
+      aiReusedFrom: reused?.auditId ?? null,
+    })
     await prisma.demandAudit.update({
       where: { id: auditId },
       data: {
@@ -410,7 +560,11 @@ export class DemandAuditBusyError extends Error {
   }
 }
 
-export async function startDemandAudit(letterId: string, actor: { id?: string | null; name?: string | null }, options: { wait?: boolean } = {}) {
+export async function startDemandAudit(
+  letterId: string,
+  actor: { id?: string | null; name?: string | null },
+  options: { wait?: boolean; fresh?: boolean } = {},
+) {
   const letter = await loadLetter(letterId)
   if (!letter) return null
   const prepared = await prepare(letter)
@@ -433,13 +587,13 @@ export async function startDemandAudit(letterId: string, actor: { id?: string | 
         sourceHash: prepared.sourceHash,
         evidenceCutoff: prepared.evidenceCutoff,
         ruleVersion: DQA_RULE_VERSION,
-        promptVersion: CLAIMS_PROMPT_VERSION,
+        promptVersion: AI_PIPELINE_VERSION ?? CLAIMS_PROMPT_VERSION,
         requestedById: actor.id ?? null,
         requestedByName: actor.name ?? null,
       },
     })
   })
-  const run = executeAudit(audit.id, prepared)
+  const run = executeAudit(audit.id, prepared, { fresh: options.fresh })
   if (options.wait) await run
   else void run
   return audit
@@ -747,6 +901,8 @@ export function serializeFinding(f: any, resolution?: any, fileUrls?: Map<string
   const rule = DQA_RULES[f.ruleId]
   return {
     id: f.id,
+    ref: f.fingerprint ? findingRef(f.fingerprint) : f.ruleId,
+    category: auditCategoryOf(f.ruleId),
     ruleId: f.ruleId,
     ruleTitle: rule?.title ?? f.ruleId,
     group: rule?.group ?? 'process',
@@ -818,7 +974,7 @@ export async function resolveFinding(args: {
 }): Promise<{ error: string; status: number } | { ok: true; resolutionId: string }> {
   const finding = await prisma.demandAuditFinding.findFirst({
     where: { id: args.findingId, auditId: args.auditId },
-    include: { audit: { select: { id: true, demandLetterId: true, letterVersion: true } } },
+    include: { audit: { select: { id: true, demandLetterId: true, letterVersion: true, summary: true } } },
   })
   if (!finding) return { error: 'Finding not found', status: 404 }
   const latest = await latestAudit(finding.audit.demandLetterId)
@@ -839,6 +995,7 @@ export async function resolveFinding(args: {
       actorIsAttorney: args.actor.isAttorney,
       letterVersion: finding.audit.letterVersion,
       auditId: finding.auditId,
+      basis: resolutionBasis(finding.ruleId, finding.source, parseSummary(finding.audit.summary)?.domains),
     },
   })
   await prisma.demandAuditFinding.update({ where: { id: finding.id }, data: { status: 'resolved', resolutionId: resolution.id } })

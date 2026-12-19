@@ -15,7 +15,7 @@ import fs from 'fs'
 import path from 'path'
 import sharp from 'sharp'
 import mammoth from 'mammoth'
-import { AlignmentType, Document, ImageRun, Packer, Paragraph, TextRun } from 'docx'
+import { AlignmentType, Document, Footer, Header, ImageRun, Packer, PageNumber, Paragraph, TextRun } from 'docx'
 import { prisma } from './prisma'
 import { logger } from './logger'
 import { ensureLocalCopy } from './object-storage'
@@ -24,6 +24,8 @@ import { buildDemandExhibits } from './demand-drafting'
 import { isHardIdentityMismatch, parseIdentityCheck } from './claimant-identity-check'
 import type { ExhibitSection } from './demand-letter'
 import { SUPER_DEMAND_CONFIDENTIAL, SUPER_DEMAND_SUBTITLE, SUPER_DEMAND_TEMPLATE } from './super-demand'
+
+export const DRAFT_STAMP = 'DRAFT \u2014 NOT YET ATTORNEY APPROVED \u2014 DO NOT SEND'
 
 /** Letter page, 1" margins, at the 96 dpi docx uses for image transforms. */
 const CONTENT_WIDTH_PX = 624
@@ -315,26 +317,36 @@ export async function buildDemandLetterDocx(demand: {
 }): Promise<Buffer> {
   const content = demand.content || ''
   const isSuper = demand.template === SUPER_DEMAND_TEMPLATE
-  const draftBanner =
+  // Every page of a working draft carries the stamp, as the PDF package does.
+  const headers =
     demand.status === 'DRAFT' && demand.origin !== 'pro_se'
-      ? [
-          new Paragraph({
-            alignment: AlignmentType.CENTER,
-            spacing: { after: 240 },
-            children: [new TextRun({ text: 'DRAFT \u2014 NOT YET ATTORNEY APPROVED \u2014 DO NOT SEND', bold: true, color: 'C00000' })],
+      ? {
+          default: new Header({
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.CENTER,
+                children: [new TextRun({ text: DRAFT_STAMP, bold: true, size: 18, color: 'C00000' })],
+              }),
+            ],
           }),
-        ]
-      : []
+        }
+      : undefined
+  const footers = {
+    default: new Footer({
+      children: [
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          children: [new TextRun({ children: ['Page ', PageNumber.CURRENT, ' of ', PageNumber.TOTAL_PAGES], size: 18, color: '808080' })],
+        }),
+      ],
+    }),
+  }
+  const page = { properties: LETTER_PAGE, ...(headers ? { headers } : {}), footers }
   const lines = content.split(/\r?\n/)
   const titleEnd = lines.findIndex((l) => !l.trim())
   const letter = {
-    properties: LETTER_PAGE,
-    children: [
-      ...draftBanner,
-      ...lines.map((line, i) =>
-        isSuper ? superDemandParagraph(line, i, titleEnd > 0 && i < titleEnd) : new Paragraph(line),
-      ),
-    ],
+    ...page,
+    children: lines.map((line, i) => (isSuper ? superDemandParagraph(line, i, titleEnd > 0 && i < titleEnd) : new Paragraph(line))),
   }
 
   const planned = await planDemandExhibits(demand.assessmentId, content).catch((error: any) => {
@@ -359,9 +371,13 @@ export async function buildDemandLetterDocx(demand: {
     const body = exhibit.file
       ? await exhibitBody(exhibit.file, `Exhibit ${exhibit.number}`, budget)
       : [note(exhibit.missing ?? EXHIBIT_NOT_ON_CASE)]
-    exhibitSections.push({ properties: LETTER_PAGE, children: [...heading, ...body] })
+    exhibitSections.push({ ...page, children: [...heading, ...body] })
   }
 
-  const doc = new Document({ sections: [letter, ...exhibitSections] })
+  // Times 11 pt body, as the PDF package sets it, so the two exports read alike.
+  const doc = new Document({
+    styles: { default: { document: { run: { font: 'Times New Roman', size: 22 } } } },
+    sections: [letter, ...exhibitSections],
+  })
   return Packer.toBuffer(doc)
 }

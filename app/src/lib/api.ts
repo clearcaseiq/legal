@@ -3181,8 +3181,14 @@ export interface DemandAuditEvidence {
   fileUrl: string | null
 }
 
+export type DemandAuditCategory = 'evidence' | 'medical' | 'financial' | 'liability' | 'release'
+
 export interface DemandAuditFinding {
   id: string
+  /** Stays the same across reruns while the finding is the same finding, e.g. "F-3F9A1C". */
+  ref?: string
+  /** Older API responses predate categories. */
+  category?: DemandAuditCategory
   ruleId: string
   ruleTitle: string
   group: 'identity' | 'liability' | 'medical' | 'damages' | 'exhibits' | 'process'

@@ -25,7 +25,7 @@ import {
   type PDFRef,
 } from 'pdf-lib'
 import { logger } from './logger'
-import { EXHIBIT_NOT_ON_CASE, localPathFor, planDemandExhibitCandidates, type PlannedExhibit } from './demand-docx'
+import { DRAFT_STAMP, EXHIBIT_NOT_ON_CASE, localPathFor, planDemandExhibitCandidates, type PlannedExhibit } from './demand-docx'
 import {
   ENCLOSURE_GROUP_ORDER,
   GROUP_FOR_SECTION,
@@ -47,7 +47,7 @@ export const MAX_PACKAGE_PAGES = 1500
 const SUPER_HEADING = /^[IVXL]+\. [^a-z]+$/
 const ENCLOSURE_GROUPS = new Set<string>(ENCLOSURE_GROUP_ORDER)
 
-export const DRAFT_STAMP = 'DRAFT \u2014 NOT YET ATTORNEY APPROVED \u2014 DO NOT SEND'
+export { DRAFT_STAMP }
 
 export type ExhibitSource =
   | { kind: 'pdf'; bytes: Uint8Array; fallbackText?: string | null }

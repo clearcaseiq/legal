@@ -135,6 +135,9 @@ const EXHIBIT_CATEGORY_LABELS: Record<string, string> = {
   wage_verification: 'Wage-loss documentation',
 }
 
+/** A repair or property estimate filed with the bills is not a medical bill. */
+const PROPERTY_DAMAGE_DOC = /\b(repair|estimate|property|vehicle|auto ?body|collision center)\b|repair[_-]|[_-]repair/i
+
 /**
  * Which letter section cites a file, or null when the file is not something
  * that goes to an adjuster (insurance correspondence, the Dec page, anything
@@ -194,7 +197,9 @@ export function buildDemandExhibits(
   return eligible.map(({ file, section }, index) => {
     const kind = isCustomRequestKey(String(file.subcategory || ''))
       ? requestedDocLabel(String(file.subcategory))
-      : EXHIBIT_CATEGORY_LABELS[String(file.category)] || 'Document'
+      : file.category === 'bills' && PROPERTY_DAMAGE_DOC.test(`${file.subcategory || ''} ${file.originalName}`)
+        ? 'Property damage estimate'
+        : EXHIBIT_CATEGORY_LABELS[String(file.category)] || 'Document'
     return {
       number: index + 1,
       section,

@@ -42,6 +42,14 @@ describe('buildDemandExhibits', () => {
     ])
   })
 
+  it('does not call a repair estimate filed with the bills a medical bill', () => {
+    const exhibits = buildDemandExhibits([
+      { category: 'bills', originalName: 'disputed_repair_estimate.pdf', createdAt: '2026-04-02' },
+      { category: 'bills', originalName: 'itemized_bills.pdf', createdAt: '2026-04-01' },
+    ])
+    expect(exhibits.map((e) => e.label)).toEqual(['Medical bill (itemized_bills.pdf)', 'Property damage estimate (disputed_repair_estimate.pdf)'])
+  })
+
   it('keeps a police report whose text never names the client', () => {
     const exhibits = buildDemandExhibits([
       {

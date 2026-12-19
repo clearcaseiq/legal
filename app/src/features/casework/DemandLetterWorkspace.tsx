@@ -51,11 +51,42 @@ import {
   reapproveDemandLetter,
   regenerateLeadDemandLetter,
   saveLeadDemandLetter,
+  type DemandIntelligence,
   type DemandLetter,
   type DemandRelease,
 } from '../../lib/api'
 
 const AI_AUTHOR = 'Rose'
+
+/**
+ * The two questions an attorney opens the demand to answer: is the record
+ * complete enough to draft from, and may this letter go out. Release is the
+ * server's decision; preparation never implies it.
+ */
+function DemandStatusSummary({ readiness, release }: { readiness: DemandIntelligence['readiness'] | null; release: DemandRelease | null }) {
+  const prepared = readiness ? readiness.band === 'ready' || readiness.band === 'nearly_ready' : null
+  const authorized = release?.ok === true
+  const row = (label: string, ok: boolean | null, answer: string) => (
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-slate-600">{label}</span>
+      <span className={`font-semibold ${ok == null ? 'text-slate-400' : ok ? 'text-emerald-700' : 'text-rose-700'}`}>{answer}</span>
+    </div>
+  )
+  return (
+    <div className="space-y-1.5 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs shadow-sm" data-testid="demand-status-summary">
+      {row(
+        'Ready for demand generation',
+        prepared,
+        readiness ? `${prepared ? 'Yes' : 'Record incomplete'} \u00b7 ${readiness.score}%` : 'Checking\u2026',
+      )}
+      {row(
+        'Authorized for release',
+        release ? authorized : null,
+        !release ? 'Checking\u2026' : authorized ? (release.state === 'ready_to_send' ? 'Yes \u00b7 cleared to send' : 'Yes \u00b7 cleared to finalize') : release.state === 'sent' ? 'Sent' : `No \u00b7 ${release.blockers?.length ?? release.reasons.length} blocker${(release.blockers?.length ?? release.reasons.length) === 1 ? '' : 's'}`,
+      )}
+    </div>
+  )
+}
 
 function formatWhen(value: string | null | undefined): string {
   if (!value) return ''
@@ -156,6 +187,7 @@ export default function DemandLetterWorkspace({
   const editorRef = useRef<HTMLTextAreaElement>(null)
   // What the Demand Quality Audit says about finalizing or sending this letter.
   const [release, setRelease] = useState<DemandRelease | null>(null)
+  const [readiness, setReadiness] = useState<DemandIntelligence['readiness'] | null>(null)
   const cursorLine = useMemo(() => {
     const start = caret > 0 ? draftText.lastIndexOf('\n', caret - 1) + 1 : 0
     const end = draftText.indexOf('\n', caret)
@@ -982,6 +1014,7 @@ export default function DemandLetterWorkspace({
           </div>
         </div>
         <div className="space-y-4 xl:sticky xl:top-24 xl:max-h-[calc(100vh-7rem)] xl:overflow-y-auto">
+          {isSuper ? <DemandStatusSummary readiness={readiness} release={release} /> : null}
           <div id="demand-quality-audit">
             <DemandQualityAuditPanel
               leadId={leadId}
@@ -1001,6 +1034,7 @@ export default function DemandLetterWorkspace({
               readOnly={sent || !canWorkDemands}
               onLetterUpdated={applyGateUpdate}
               cursorLine={cursorLine}
+              onReadiness={setReadiness}
               refreshKey={release ? `${release.auditId}:${release.state}:${release.reasons.join('|')}` : null}
             />
           ) : null}

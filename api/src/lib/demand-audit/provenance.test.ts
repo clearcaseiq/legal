@@ -60,6 +60,16 @@ describe('claim provenance', () => {
     expect(settle(claim('Stephen Hawking reached maximum medical improvement on September 2, 2026.', { status: 'unverifiable' })).provenance).toBe('attorney_record')
   })
 
+  it('attributes a witness count written with digits, and records no citation when none was issued', () => {
+    const ctx = baseContext()
+    ctx.caseRecord.liability = { ...ctx.caseRecord.liability, witnessCount: 2, citationIssuedTo: 'none' }
+    const facts = recordFactsOf(ctx)
+    expect(facts.find((f) => f.where === 'Liability tab: citation')).toBeUndefined()
+    const c = attributeClaim(claim('There are 2 identified witnesses to the collision.', { type: 'witness' }), ctx, facts, [])
+    expect(c.provenance).toBe('attorney_record')
+    expect(findingsForClaims([c])[0].ruleId).toBe('DQA-107')
+  })
+
   it('marks the client\u2019s own account as plaintiff-reported', () => {
     const c = settle(claim('Stephen Hawking has ongoing complaints of aching in the right shoulder at night.', { type: 'symptoms' }))
     expect(c.provenance).toBe('plaintiff_reported')

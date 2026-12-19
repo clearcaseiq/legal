@@ -87,7 +87,8 @@ export function recordFactsOf(ctx: SuperDemandContext): RecordFact[] {
   if (l?.policeReportStatus === 'received') {
     attorney('Liability tab: police report', `A police report${l.policeReportNumber ? ` ${l.policeReportNumber}` : ''} documents the incident`)
   }
-  if (l?.citationIssuedTo) attorney('Liability tab: citation', `${l.citationIssuedTo === 'defendant' ? defendant : l.citationIssuedTo} was cited by the investigating officer`)
+  const cited = { defendant, plaintiff: client, both: `${defendant} and ${client}` }[String(l?.citationIssuedTo || '')]
+  if (cited) attorney('Liability tab: citation', `${cited} ${l?.citationIssuedTo === 'both' ? 'were' : 'was'} cited by the investigating officer`)
   const count = l?.witnessCount ?? l?.witnessStatements?.length ?? 0
   if (count > 0) {
     const n = NUMBER_WORDS[count] ?? String(count)

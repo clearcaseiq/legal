@@ -28,6 +28,7 @@ import {
   getLatestDemandAudit,
   resolveDemandAuditFinding,
   startDemandAudit,
+  type DemandAuditCategory,
   type DemandAuditDisposition,
   type DemandAuditFinding,
   type DemandAuditSeverity,
@@ -68,6 +69,48 @@ const DISPOSITION_LABEL: Record<DemandAuditDisposition, string> = {
   acknowledged: 'Acknowledged',
 }
 
+const CATEGORIES: Array<{ key: DemandAuditCategory; label: string }> = [
+  { key: 'evidence', label: 'Evidence integrity' },
+  { key: 'medical', label: 'Medical accuracy' },
+  { key: 'financial', label: 'Financial accuracy' },
+  { key: 'liability', label: 'Liability and legal assertions' },
+  { key: 'release', label: 'Release readiness' },
+]
+
+/** For responses that predate categories: the same mapping the API applies. */
+function categoryOf(f: DemandAuditFinding): DemandAuditCategory {
+  if (f.category) return f.category
+  if (['DQA-306', 'DQA-408', 'DQA-900'].includes(f.ruleId) || f.group === 'process') return 'release'
+  if (['DQA-006', 'DQA-008', 'DQA-009', 'DQA-405', 'DQA-406'].includes(f.ruleId) || (f.group === 'liability' && f.ruleId !== 'DQA-107')) return 'liability'
+  if (f.group === 'medical') return 'medical'
+  if (f.group === 'damages') return 'financial'
+  return 'evidence'
+}
+
+/** What has to happen for a finding to close, in one line. */
+function actionFor(f: DemandAuditFinding): string {
+  if (f.ruleId === 'DQA-306') return 'Approve the demand amount below.'
+  switch (f.resolve) {
+    case 'fix':
+      return 'Correct the letter or the case record, then rerun the audit.'
+    case 'attorney':
+      return 'Attorney decision: fix it, or record your reasoning.'
+    case 'reviewer':
+      return 'Fix it, or record why it is acceptable.'
+    default:
+      return 'Acknowledge.'
+  }
+}
+
+/** The one-click way past each release blocker. */
+const BLOCKER_ACTION: Record<string, { label: string; target: 'run' | 'findings' | 'gate' } | undefined> = {
+  audit_missing: { label: 'Run audit', target: 'run' },
+  audit_failed: { label: 'Run audit', target: 'run' },
+  audit_stale: { label: 'Rerun audit', target: 'run' },
+  open_findings: { label: 'Show findings', target: 'findings' },
+  approval_gate: { label: 'Open approval gate', target: 'gate' },
+}
+
 const money = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`
 const when = (iso: string | null | undefined) =>
   iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''
@@ -76,12 +119,13 @@ function dispositionsFor(f: DemandAuditFinding): DemandAuditDisposition[] {
   if (f.resolve === 'acknowledge') return ['acknowledged']
   if (f.ruleId === 'DQA-405') return ['verified_authority']
   if (f.ruleId === 'DQA-900') return ['manual_verification']
-  if (f.ruleId === 'DQA-311') return ['attorney_judgment']
+  if (f.ruleId === 'DQA-311' || f.ruleId === 'DQA-214') return ['attorney_judgment']
   return ['attorney_judgment', 'not_applicable']
 }
 
 function dispositionLabel(ruleId: string, d: DemandAuditDisposition): string {
   if (ruleId === 'DQA-311' && d === 'attorney_judgment') return 'Approved by attorney: this earning-capacity figure is supported'
+  if (ruleId === 'DQA-214' && d === 'attorney_judgment') return 'Confirmed by attorney: MMI is established by the record named below'
   return DISPOSITION_LABEL[d]
 }
 
@@ -185,7 +229,10 @@ function FindingDialog({
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
                   <span className={`rounded px-1.5 py-0.5 uppercase ${sev.chip}`}>{sev.label}</span>
-                  <span className="text-slate-500">{finding.ruleId} · {finding.ruleTitle}</span>
+                  <span className="text-slate-500">
+                    {finding.ref ? `${finding.ref} · ` : ''}
+                    {finding.ruleId} · {finding.ruleTitle}
+                  </span>
                   {finding.support ? <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">{SUPPORT_LABEL[finding.support]}</span> : null}
                   {finding.source === 'ai' ? (
                     <span className="inline-flex items-center gap-0.5 rounded bg-violet-50 px-1.5 py-0.5 text-violet-700">
@@ -518,19 +565,21 @@ export default function DemandQualityAuditPanel({
               </span>
             ) : null}
           </h3>
-          <p className="text-xs text-slate-500">
-            {!audit
-              ? 'Not audited yet. Finalizing and sending stay locked until it passes.'
-              : running
-                ? 'Checking the letter against the records…'
-                : release?.ok
-                  ? release.state === 'ready_to_send'
-                    ? 'Audit passed. Cleared to send.'
-                    : 'Audit passed. Cleared to finalize.'
-                  : auditPassed
-                    ? 'Audit passed. Release is still blocked; see below.'
-                    : 'Release blocked.'}
+          <p
+            className={`text-xs font-semibold ${release?.ok ? 'text-emerald-700' : 'text-rose-700'}`}
+            data-testid="demand-release-answer"
+            data-ok={release?.ok ? 'true' : 'false'}
+          >
+            {running
+              ? 'Checking the letter against the records…'
+              : release?.ok
+                ? release.state === 'ready_to_send'
+                  ? 'Authorized for release: cleared to send.'
+                  : 'Authorized for release: cleared to finalize.'
+                : `Not authorized for release${release?.blockers?.length ? ` \u2014 ${release.blockers.length} item${release.blockers.length === 1 ? '' : 's'} to clear` : ''}.`}
           </p>
+          {!audit && !running ? <p className="text-xs text-slate-500">Not audited yet. Finalizing and sending stay locked until it passes.</p> : null}
+          {audit && auditPassed && !release?.ok ? <p className="text-xs text-slate-500">The audit passed; the items below still block release.</p> : null}
         </div>
         {audit && !running ? (
           <button type="button" onClick={report} disabled={busy != null} className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600" title="Download the audit report">
@@ -554,13 +603,28 @@ export default function DemandQualityAuditPanel({
         ) : null}
 
         {!running && release && !release.ok && release.reasons.length ? (
-          <ul className="space-y-1 rounded-lg bg-rose-50 px-2 py-1.5 text-xs text-rose-800">
-            {release.reasons.map((r) => (
-              <li key={r} className="flex gap-1.5">
-                <AlertOctagon className="mt-0.5 h-3 w-3 shrink-0" />
-                {r}
-              </li>
-            ))}
+          <ul className="space-y-1 rounded-lg bg-rose-50 px-2 py-1.5 text-xs text-rose-800" data-testid="demand-release-blockers">
+            {(release.blockers ?? release.reasons.map((message) => ({ code: '', message }))).map((b) => {
+              const action = readOnly ? undefined : BLOCKER_ACTION[b.code]
+              return (
+                <li key={b.message} className="flex items-start gap-1.5">
+                  <AlertOctagon className="mt-0.5 h-3 w-3 shrink-0" />
+                  <span className="min-w-0 flex-1">{b.message}</span>
+                  {action ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (action.target === 'run') void run()
+                        else document.getElementById(action.target === 'gate' ? 'demand-approval-gate' : 'demand-audit-findings')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                      }}
+                      className="shrink-0 rounded-md bg-white px-1.5 py-0.5 font-semibold text-rose-800 ring-1 ring-rose-200 hover:bg-rose-100"
+                    >
+                      {action.label}
+                    </button>
+                  ) : null}
+                </li>
+              )
+            })}
           </ul>
         ) : null}
 
@@ -673,25 +737,43 @@ export default function DemandQualityAuditPanel({
                 {statusFilter === 'open' && !severity ? 'No open findings.' : 'Nothing matches this filter.'}
               </p>
             ) : (
-              <ul className="space-y-1.5">
-                {findings.map((f) => (
-                  <li key={f.id}>
-                    <button
-                      type="button"
-                      onClick={() => setSelected(f)}
-                      className={`w-full rounded-lg border p-2 text-left text-xs transition hover:shadow-sm ${f.status === 'resolved' ? 'border-slate-100 bg-slate-50/60 opacity-70' : SEVERITY[f.severity].ring}`}
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <span className={`rounded px-1 text-[10px] font-bold uppercase ${SEVERITY[f.severity].chip}`}>{SEVERITY[f.severity].label}</span>
-                        <span className="text-[10px] font-semibold text-slate-400">{f.ruleId}</span>
-                        {f.source === 'ai' ? <Sparkles className="h-3 w-3 text-violet-500" /> : null}
-                        {f.status === 'resolved' ? <CheckCircle2 className="ml-auto h-3.5 w-3.5 text-emerald-600" /> : null}
-                      </div>
-                      <p className="mt-1 font-semibold text-slate-800">{f.title}</p>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <div className="space-y-3" id="demand-audit-findings">
+                {CATEGORIES.map((c) => {
+                  const inCategory = findings.filter((f) => categoryOf(f) === c.key)
+                  if (!inCategory.length) return null
+                  const open = inCategory.filter((f) => f.status === 'open').length
+                  return (
+                    <section key={c.key} data-testid={`demand-audit-category-${c.key}`}>
+                      <h4 className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                        {c.label}
+                        <span className={`rounded-full px-1.5 normal-case tracking-normal ${open ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                          {open ? `${open} open` : 'clear'}
+                        </span>
+                      </h4>
+                      <ul className="space-y-1.5">
+                        {inCategory.map((f) => (
+                          <li key={f.id}>
+                            <button
+                              type="button"
+                              onClick={() => setSelected(f)}
+                              className={`w-full rounded-lg border p-2 text-left text-xs transition hover:shadow-sm ${f.status === 'resolved' ? 'border-slate-100 bg-slate-50/60 opacity-70' : SEVERITY[f.severity].ring}`}
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span className={`rounded px-1 text-[10px] font-bold uppercase ${SEVERITY[f.severity].chip}`}>{SEVERITY[f.severity].label}</span>
+                                <span className="text-[10px] font-semibold text-slate-400">{f.ref ?? f.ruleId}</span>
+                                {f.source === 'ai' ? <Sparkles className="h-3 w-3 text-violet-500" /> : null}
+                                {f.status === 'resolved' ? <CheckCircle2 className="ml-auto h-3.5 w-3.5 text-emerald-600" /> : null}
+                              </div>
+                              <p className="mt-1 font-semibold text-slate-800">{f.title}</p>
+                              {f.status === 'open' ? <p className="mt-0.5 text-[11px] text-slate-500">Action: {actionFor(f)}</p> : null}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )
+                })}
+              </div>
             )}
 
             <p className="flex items-center gap-1 text-[11px] text-slate-400">

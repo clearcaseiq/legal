@@ -394,9 +394,41 @@ const itemDate = (d: Date | string | null | undefined) => {
 
 type DamageItemInput = NonNullable<DemandCaseRecord['damageItems']>[number]
 
-function itemLine(item: DamageItemInput, cite: SourceCiter = () => ''): string {
+type MedicalEntryInput = NonNullable<DemandCaseRecord['medical']>['entries'][number]
+
+const providerKey = (p: string | null | undefined) => (p ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+const dayOf = (d: Date | string | null | undefined) => {
+  if (!d) return null
+  const t = new Date(d).getTime()
+  return isNaN(t) ? null : new Date(t).toISOString().slice(0, 10)
+}
+
+/**
+ * The treatment course a medical charge bills for, when it spans more than one
+ * date: same provider, and the same charge, a bill dated within the course, or
+ * an undated bill from a provider with only the one course.
+ */
+export function courseOf(item: DamageItemInput, entries: MedicalEntryInput[]): { start: string; end: string } | null {
+  if (item.category !== 'medical' || !item.provider) return null
+  const who = providerKey(item.provider)
+  const charge = Number(item.billed ?? item.amount) || 0
+  const billedOn = dayOf(item.incurredAt)
+  const courses = entries.filter((e) => {
+    const start = dayOf(e.startDate)
+    const end = dayOf(e.endDate)
+    return !e.isFuture && start && end && end > start && providerKey(e.provider) === who
+  })
+  const pick =
+    courses.find((e) => e.billedAmount != null && Math.abs(Number(e.billedAmount) - charge) < 0.5) ??
+    (billedOn
+      ? courses.find((e) => dayOf(e.startDate)! <= billedOn && billedOn <= dayOf(e.endDate)!)
+      : courses.length === 1 ? courses[0] : undefined)
+  return pick ? { start: dayOf(pick.startDate)!, end: dayOf(pick.endDate)! } : null
+}
+
+function itemLine(item: DamageItemInput, cite: SourceCiter = () => '', course: { start: string; end: string } | null = null): string {
   const who = item.provider && item.provider.trim() ? `${item.provider.trim()} \u2014 ` : ''
-  const when = itemDate(item.incurredAt)
+  const when = course ? `${itemDate(course.start)} \u2013 ${itemDate(course.end)}` : itemDate(item.incurredAt)
   const billed = item.billed != null && Math.abs(item.billed - (Number(item.amount) || 0)) >= 0.5 ? ` (billed ${money(item.billed)})` : ''
   return `- ${who}${item.description}${when ? ` (${when})` : ''}: ${money(Number(item.amount) || 0)}${billed}${cite(item)}`
 }
@@ -594,7 +626,8 @@ export function buildDemandLetterSections({
   const record: DemandCaseRecord = caseRecord ?? {}
   const exhibits = record.exhibits ?? []
   const cite = sourceCiter(exhibits)
-  const line = (i: DamageItemInput) => itemLine(i, cite)
+  const medicalEntries = record.medical?.entries ?? []
+  const line = (i: DamageItemInput) => itemLine(i, cite, courseOf(i, medicalEntries))
   const items = record.damageItems ?? []
   const itemsIn = (...cats: string[]) => items.filter((i) => cats.includes(i.category))
   const medicalItems = itemsIn('medical')

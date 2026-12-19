@@ -98,6 +98,49 @@ const longDate = (d: Date | string | null | undefined) => {
 }
 
 /** Drop the legacy all-caps heading the standard sections start with. */
+/** How a claim type reads to an adjuster; the stored slugs are intake categories. */
+const LETTER_CLAIM_TYPES: Record<string, string> = {
+  auto: 'Motor vehicle collision',
+  vehicle: 'Motor vehicle collision',
+  motor_vehicle: 'Motor vehicle collision',
+  car_accident: 'Motor vehicle collision',
+  truck_accident: 'Commercial vehicle collision',
+  motorcycle: 'Motorcycle collision',
+  slip_and_fall: 'Premises liability (slip and fall)',
+  slip_fall: 'Premises liability (slip and fall)',
+  premises: 'Premises liability',
+  premises_liability: 'Premises liability',
+  dog_bite: 'Dog bite',
+  product: 'Product liability',
+  product_liability: 'Product liability',
+  medmal: 'Medical negligence',
+  medical_malpractice: 'Medical negligence',
+  med_mal: 'Medical negligence',
+  assault: 'Negligent security',
+  wrongful_death: 'Wrongful death',
+}
+
+export function claimTypeLabel(value: string | null | undefined): string {
+  const key = String(value ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_')
+  return LETTER_CLAIM_TYPES[key] ?? 'Personal injury'
+}
+
+const joinAnd = (items: string[]) =>
+  items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
+
+/** The liability evidence actually on file, named as the letter cites it. */
+function liabilityEvidenceNames(liability: DemandCaseRecord['liability'] | undefined): string[] {
+  if (!liability) return []
+  const out: string[] = []
+  if (liability.policeReportStatus === 'received') out.push('police report')
+  if (liability.citationIssuedTo === 'defendant' || liability.citationIssuedTo === 'both') out.push('citation')
+  const statements = liability.witnessStatements?.length ?? 0
+  if (statements) out.push(statements === 1 ? 'witness statement' : 'witness statements')
+  if (liability.hasPhotos) out.push('photographs')
+  if (liability.hasVideo) out.push('video')
+  return out
+}
+
 function sectionBody(text: string | undefined | null): string {
   if (!text) return ''
   const lines = text.split('\n')
@@ -287,23 +330,32 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
     record.claim?.adjusterName ? `Adjuster: ${record.claim.adjusterName}` : null,
     `Date of Loss: ${incidentDate}`,
     venue ? `Venue: ${venue}` : null,
-    ctx.assessment.claimType ? `Claim Type: ${String(ctx.assessment.claimType).replace(/_/g, ' ')}` : null,
-    ctx.assessment.referenceCode ? `ClearCaseIQ Case ID: ${ctx.assessment.referenceCode}` : null,
+    ctx.assessment.claimType ? `Nature of Claim: ${claimTypeLabel(ctx.assessment.claimType)}` : null,
+    ctx.assessment.referenceCode ? `Our File No.: ${ctx.assessment.referenceCode}` : null,
   ].filter(Boolean) as string[]
 
   // The summary states fault only as strongly as the record does. Comparative
   // fault and disputed liability are the attorney's call to raise, in the
-  // liability theory; they are flagged internally, not conceded here.
+  // liability theory; they are flagged internally, not conceded here. When
+  // fault is contested the summary points to the evidence rather than asserting
+  // the conclusion.
   const insured = liability?.defendantName || 'your insured'
+  const posture = String(liability?.faultPosture || '').toLowerCase()
+  const contested = comparative > 0 || ['disputed', 'denied', 'comparative'].includes(posture)
+  const liabilityProof = liabilityEvidenceNames(liability)
   const executive = [
     `- Date of loss: ${incidentDate}.`,
     ctx.facts?.incident?.location ? `- Location: ${String(ctx.facts.incident.location).trim()}.` : null,
-    liability?.faultPosture === 'admitted'
+    posture === 'admitted'
       ? `- Liability: ${insured} has admitted fault.`
-      : liability?.citationIssuedTo === 'defendant' && comparative === 0
+      : liability?.citationIssuedTo === 'defendant' && !contested
         ? `- Liability: ${insured} was cited by the investigating officer.`
         : liability?.faultTheory?.trim()
-          ? `- Liability: ${insured} is responsible for this collision, as set out below.`
+          ? contested
+            ? liabilityProof.length
+              ? `- Liability: The ${joinAnd(liabilityProof)} establishing ${insured}\u2019s fault are set out below.`
+              : `- Liability: The basis for ${insured}\u2019s fault is set out below.`
+            : `- Liability: ${insured} is responsible for this collision, as set out below.`
           : null,
     injuries.length || diagnoses.length ? `- Injuries: ${(diagnoses.length ? diagnoses : injuries).join('; ')}.` : null,
     visits.length

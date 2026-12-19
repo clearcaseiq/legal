@@ -87,7 +87,8 @@ const RELEASE: Record<NonNullable<DemandRelease['state']>, { label: string; tone
 
 export function ReleaseStatus({ release }: { release: DemandRelease | null | undefined }) {
   if (!release) return null
-  const state = release.state ?? (release.ok ? 'ready_to_finalize' : 'blocked')
+  // Never a cleared label without the server's ok, whatever state it reports.
+  const state = release.state === 'sent' ? 'sent' : !release.ok ? 'blocked' : release.state ?? 'ready_to_finalize'
   const view = RELEASE[state]
   const blockers = release.blockers?.map((b) => b.message) ?? release.reasons
   return (
@@ -164,11 +165,14 @@ export default function DemandIntelligencePanel({
   onLetterUpdated,
   cursorLine = '',
   refreshKey,
+  onReadiness,
 }: {
   leadId: string
   letter: DemandLetter
   readOnly: boolean
   onLetterUpdated: (letter: DemandLetter) => void
+  /** How complete the case record is, for the workspace's status summary. */
+  onReadiness?: (readiness: DemandIntelligence['readiness'] | null) => void
   /** The editor line the cursor is on, so its citations can be shown beside it. */
   cursorLine?: string
   /** Changes when something outside the letter (an audit, an approval) may have changed release. */
@@ -184,13 +188,16 @@ export default function DemandIntelligencePanel({
     setLoading(true)
     setError(null)
     try {
-      setIntel(await getLeadDemandIntelligence(leadId, letter.id))
+      const next = await getLeadDemandIntelligence(leadId, letter.id)
+      setIntel(next)
+      onReadiness?.(next.readiness)
     } catch {
+      onReadiness?.(null)
       setError('Could not analyze this demand.')
     } finally {
       setLoading(false)
     }
-  }, [leadId, letter.id])
+  }, [leadId, letter.id, onReadiness])
 
   useEffect(() => {
     load()

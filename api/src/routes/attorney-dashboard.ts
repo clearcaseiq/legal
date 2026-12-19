@@ -20061,6 +20061,10 @@ router.post('/leads/:leadId/demand-letters/:demandId/approve', authMiddleware, f
     if (existing.reviewStatus !== 'pending') {
       return res.status(400).json({ error: 'This letter is not awaiting review' })
     }
+    // Clearing the hold, and any medical override recorded with it, is attorney review.
+    if (!attorney) {
+      return res.status(403).json({ error: 'Only an attorney can approve an AI-drafted demand.' })
+    }
 
     // Synthetic or test documents can never support a real demand; no override.
     const testDocuments = await findTestDocuments(lead.assessmentId)

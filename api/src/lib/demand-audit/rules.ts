@@ -8,7 +8,7 @@
  *  - 'reviewer': any case-team member may close it with documented reasoning.
  *  - 'acknowledge': any case-team member may acknowledge it.
  */
-export const DQA_RULE_VERSION = 'dqa-1.1.0'
+export const DQA_RULE_VERSION = 'dqa-1.2.0'
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low'
 export type ResolvePolicy = 'fix' | 'attorney' | 'reviewer' | 'acknowledge'
@@ -75,6 +75,8 @@ export const DQA_RULES: Record<string, DqaRule> = Object.fromEntries(
     rule('DQA-212', 'No treatment chronology', 'high', 'medical'),
     // Optional: the non-economic section is drafted from injuries and treatment alone.
     rule('DQA-213', 'Non-economic impact undocumented', 'low', 'medical'),
+    // Which record governs MMI is a medical-legal judgment: an attorney must state it in writing.
+    rule('DQA-214', 'MMI conflicts with the medical record', 'critical', 'medical', 'attorney'),
 
     rule('DQA-301', 'Incorrect line-item sums', 'critical', 'damages'),
     rule('DQA-302', 'Material medical charges omitted', 'high', 'damages'),
@@ -105,6 +107,39 @@ export const DQA_RULES: Record<string, DqaRule> = Object.fromEntries(
 )
 
 export const SEVERITY_ORDER: Severity[] = ['critical', 'high', 'medium', 'low']
+
+/** How the attorney reads the audit: five questions, each answered by a set of rules. */
+export type AuditCategory = 'evidence' | 'medical' | 'financial' | 'liability' | 'release'
+
+export const AUDIT_CATEGORIES: Array<{ key: AuditCategory; label: string }> = [
+  { key: 'evidence', label: 'Evidence integrity' },
+  { key: 'medical', label: 'Medical accuracy' },
+  { key: 'financial', label: 'Financial accuracy' },
+  { key: 'liability', label: 'Liability and legal assertions' },
+  { key: 'release', label: 'Release readiness' },
+]
+
+const LEGAL_ASSERTIONS = new Set(['DQA-006', 'DQA-008', 'DQA-009', 'DQA-405', 'DQA-406'])
+const RELEASE_RULES = new Set(['DQA-306', 'DQA-408', 'DQA-900'])
+
+export function auditCategoryOf(ruleId: string): AuditCategory {
+  if (RELEASE_RULES.has(ruleId)) return 'release'
+  if (LEGAL_ASSERTIONS.has(ruleId)) return 'liability'
+  // A statement resting on the record rather than a document is a provenance question.
+  if (ruleId === 'DQA-107') return 'evidence'
+  switch (DQA_RULES[ruleId]?.group) {
+    case 'liability':
+      return 'liability'
+    case 'medical':
+      return 'medical'
+    case 'damages':
+      return 'financial'
+    case 'process':
+      return 'release'
+    default:
+      return 'evidence'
+  }
+}
 
 export const DISPOSITIONS = ['attorney_judgment', 'verified_authority', 'manual_verification', 'not_applicable', 'acknowledged'] as const
 export type Disposition = (typeof DISPOSITIONS)[number]
@@ -137,6 +172,8 @@ export interface DraftFinding {
   /** What makes this finding the same finding on the next run. */
   key: string
   source: 'deterministic' | 'ai'
+  /** Set when the finding is carried from an earlier audit's stored row. */
+  fingerprint?: string
 }
 
 export function severityOf(ruleId: string): Severity {
@@ -164,6 +201,9 @@ export function resolutionRefusal(
   if (r.resolve === 'attorney' && !actor.isAttorney) return 'Only an attorney can resolve this finding.'
   if (r.id === 'DQA-311' && disposition !== 'attorney_judgment') {
     return 'Link the supporting record to the ledger line, or approve the figure as attorney judgment with your reasoning.'
+  }
+  if (r.id === 'DQA-214' && disposition !== 'attorney_judgment') {
+    return 'Correct the MMI status, or confirm it as attorney judgment, naming the record that establishes MMI.'
   }
   if (r.resolve === 'acknowledge') return null
   if (disposition === 'acknowledged') return 'This finding needs documented reasoning, not just an acknowledgement.'

@@ -421,7 +421,7 @@ export default function CaseIntelligencePanel({
   onGoSection,
 }: {
   leadId: string
-  /** Fired after intelligence loads/refreshes so sibling Overview widgets (Case Metrics) can stay in sync. */
+  /** Fired after intelligence refreshes so sibling Overview widgets (Case Metrics) can stay in sync. */
   onUpdated?: () => void
   /** Opens a case workspace section (tasks, documents, insurance, …). */
   onGoSection?: (section: string) => void
@@ -466,11 +466,10 @@ export default function CaseIntelligencePanel({
     let alive = true
     setLoading(true)
     setError(null)
+    // The first read changes nothing, so siblings already loading the case need no refresh.
     getCaseIntelligence(leadId)
       .then((data) => {
-        if (!alive) return
-        setIntel(data)
-        onUpdatedRef.current?.()
+        if (alive) setIntel(data)
       })
       .catch((err: any) => { if (alive) setError(err?.response?.data?.error || 'Case intelligence not available yet') })
       .finally(() => { if (alive) setLoading(false) })
