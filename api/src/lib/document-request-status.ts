@@ -116,7 +116,15 @@ export function isCustomRequestKey(key: string): boolean {
 
 /** Client-facing name for a requested-doc key, including custom items. */
 export function requestedDocLabel(key: string): string {
-  if (isCustomRequestKey(key)) return key.slice(CUSTOM_REQUEST_PREFIX.length)
+  if (isCustomRequestKey(key)) {
+    const text = key.slice(CUSTOM_REQUEST_PREFIX.length).trim()
+    // An identifier ("client_pain_journal") prints as words; anything an attorney typed prints as typed.
+    if (/^[a-z0-9]+(?:[_-][a-z0-9]+)+$/.test(text)) {
+      const words = text.replace(/[_-]+/g, ' ')
+      return words.charAt(0).toUpperCase() + words.slice(1)
+    }
+    return text
+  }
   return DOCUMENT_REQUEST_LABELS[key] || key.replace(/[_-]+/g, ' ')
 }
 
