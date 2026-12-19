@@ -25,9 +25,11 @@ import { closeTasksAnsweredByVerifiedEvidence, loadGapOverrides } from './gap-re
 import { consolidateDuplicateTasks, enrichTaskWithFinding } from './task-dedupe'
 import {
   DemandGenerationBusyError,
+  DemandLeaseLostError,
   isAutoDraftCoolingDown,
   startAutoDraftCooldown,
   withDemandGenerationLock,
+  type DemandLease,
   type DemandLockScope,
 } from './demand-generation-lock'
 
@@ -469,9 +471,9 @@ async function autoDraftDemandGuarded(assessmentId: string, assignees: CaseAssig
   const scope = { assessmentId, tenantId: await firmIdForAssessment(assessmentId) }
   if (await isAutoDraftCoolingDown(scope)) return false
   try {
-    return await withDemandGenerationLock(scope, () => autoDraftDemandNow(assessmentId, assignees, actor, scope))
+    return await withDemandGenerationLock(scope, (lease) => autoDraftDemandNow(assessmentId, assignees, actor, scope, lease))
   } catch (error) {
-    if (error instanceof DemandGenerationBusyError) return false
+    if (error instanceof DemandGenerationBusyError || error instanceof DemandLeaseLostError) return false
     throw error
   }
 }
@@ -481,6 +483,7 @@ async function autoDraftDemandNow(
   assignees: CaseAssignees,
   actor: CoachActor | null | undefined,
   scope: DemandLockScope,
+  lease: DemandLease,
 ): Promise<boolean> {
   // Re-checked under the lease: another instance may have finished a draft
   // between the first count and our claim.
@@ -502,7 +505,7 @@ async function autoDraftDemandNow(
 
   const gate = isReviewGateEnabled()
   try {
-    await prisma.demandLetter.create({
+    await lease.persist((tx) => tx.demandLetter.create({
       data: {
         assessmentId,
         autoDraftKey: assessmentId,
@@ -521,7 +524,7 @@ async function autoDraftDemandNow(
           create: { version: 1, content: drafted.content, source: drafted.source, authorName: AI_AUTHOR_NAME },
         },
       },
-    })
+    }))
   } catch (error: any) {
     if (error?.code === 'P2002') {
       logger.info('Demand auto-draft already claimed by a concurrent run', { assessmentId })

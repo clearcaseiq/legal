@@ -9,6 +9,7 @@ import { prisma } from '../lib/prisma'
 import { logger } from '../lib/logger'
 import { authMiddleware } from '../lib/auth'
 import {
+  DemandAuditBusyError,
   auditView,
   fileUrlsFor,
   latestAudit,
@@ -19,6 +20,7 @@ import {
   startDemandAudit,
 } from '../lib/demand-audit/service'
 import { buildAuditReportPdf } from '../lib/demand-audit/report'
+import { recordCaseChange } from '../lib/data-authority'
 import { firmGate, getAuthorizedLead, requestActorName, writeAutomationAudit } from './attorney-dashboard'
 
 const router = Router()
@@ -93,6 +95,7 @@ router.post('/leads/:leadId/demand-letters/:demandId/audits', authMiddleware, fi
     })
     res.status(202).json(await auditView(audit))
   } catch (error: any) {
+    if (error instanceof DemandAuditBusyError) return res.status(409).json({ error: error.message, auditId: error.auditId })
     logger.error('Failed to start demand audit', { error: error.message, demandId: req.params.demandId })
     res.status(500).json({ error: 'Failed to start the audit' })
   }
@@ -234,6 +237,16 @@ router.post('/leads/:leadId/demand-letters/:demandId/demand-amount-approval', au
       entityType: 'demand_letter',
       entityId: letter.id,
       metadata: { leadId: auth.lead.id, amount, previousTarget: letter.targetAmount, rationale },
+    })
+    // Pushes a case-changed event so open workspaces refresh the header's approved demand.
+    void recordCaseChange({
+      assessmentId: auth.lead.assessmentId,
+      source: 'attorney',
+      action: 'demand_amount_approved',
+      entityType: 'demand',
+      entityId: letter.id,
+      summary: `Demand amount approved: $${Math.round(amount).toLocaleString('en-US')}`,
+      actor: { type: 'user', id: req.user?.id ?? null, label: requestActorName(req.user) },
     })
     res.json({
       approvedDemandAmount: amount,

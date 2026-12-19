@@ -8,7 +8,7 @@
  *  - 'reviewer': any case-team member may close it with documented reasoning.
  *  - 'acknowledge': any case-team member may acknowledge it.
  */
-export const DQA_RULE_VERSION = 'dqa-1.0.0'
+export const DQA_RULE_VERSION = 'dqa-1.1.0'
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low'
 export type ResolvePolicy = 'fix' | 'attorney' | 'reviewer' | 'acknowledge'
@@ -114,6 +114,11 @@ export const MIN_REASON_CHARS = 20
 
 export interface AuditEvidence {
   role: 'support' | 'conflict'
+  /**
+   * Where the support comes from. Absent means a case document. A record entry
+   * (`attorney_record`, `plaintiff_reported`) or a `computed` total is not a document.
+   */
+  provenance?: 'document' | 'attorney_record' | 'plaintiff_reported' | 'computed'
   fileId: string | null
   fileName: string | null
   exhibit: number | null

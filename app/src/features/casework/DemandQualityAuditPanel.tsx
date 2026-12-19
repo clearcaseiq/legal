@@ -54,6 +54,12 @@ const SUPPORT_LABEL: Record<string, string> = {
   not_applicable: 'Not applicable',
 }
 
+const PROVENANCE_LABEL: Record<string, string> = {
+  attorney_record: 'Attorney-entered',
+  plaintiff_reported: 'Client-reported',
+  computed: 'Computed',
+}
+
 const DISPOSITION_LABEL: Record<DemandAuditDisposition, string> = {
   attorney_judgment: 'Reviewed: the letter is correct as written',
   verified_authority: 'Verified against the official reporter or code',
@@ -104,7 +110,9 @@ function FindingDialog({
   const [busy, setBusy] = useState<string | null>(null)
   const [note, setNote] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null)
   const sev = SEVERITY[finding.severity]
-  const supports = finding.evidence.filter((e) => e.role === 'support')
+  const fromRecord = (e: DemandAuditFinding['evidence'][number]) => e.provenance === 'attorney_record' || e.provenance === 'plaintiff_reported'
+  const supports = finding.evidence.filter((e) => e.role === 'support' && !fromRecord(e))
+  const recorded = finding.evidence.filter((e) => e.role === 'support' && fromRecord(e))
   const conflicts = finding.evidence.filter((e) => e.role === 'conflict')
 
   const resolve = async () => {
@@ -140,9 +148,17 @@ function FindingDialog({
   }
 
   const sourceCard = (e: DemandAuditFinding['evidence'][number], i: number) => (
-    <li key={`${e.role}-${i}`} className={`rounded-lg border p-2 text-xs ${e.role === 'conflict' ? 'border-rose-200 bg-rose-50/60' : 'border-emerald-200 bg-emerald-50/50'}`}>
+    <li
+      key={`${e.role}-${i}`}
+      className={`rounded-lg border p-2 text-xs ${
+        e.role === 'conflict' ? 'border-rose-200 bg-rose-50/60' : fromRecord(e) ? 'border-amber-200 bg-amber-50/60' : 'border-emerald-200 bg-emerald-50/50'
+      }`}
+    >
       <div className="flex items-start justify-between gap-2">
         <p className="font-semibold text-slate-800">
+          {e.provenance && e.provenance !== 'document' ? (
+            <span className="mr-1 rounded bg-white px-1 py-0.5 text-[10px] uppercase text-slate-600">{PROVENANCE_LABEL[e.provenance]}</span>
+          ) : null}
           {[e.exhibit != null ? `Ex. ${e.exhibit}` : null, e.fileName, e.page != null ? `p. ${e.page}` : null].filter(Boolean).join(' \u00b7 ')}
         </p>
         {e.fileUrl ? (
@@ -227,6 +243,12 @@ function FindingDialog({
                       <div>
                         <p className="mb-1 text-[11px] font-semibold text-emerald-700">Supports</p>
                         <ul className="space-y-1.5">{supports.map(sourceCard)}</ul>
+                      </div>
+                    ) : null}
+                    {recorded.length ? (
+                      <div>
+                        <p className="mb-1 text-[11px] font-semibold text-amber-700">Recorded on the case, not in a document</p>
+                        <ul className="space-y-1.5">{recorded.map(sourceCard)}</ul>
                       </div>
                     ) : null}
                   </div>
@@ -337,6 +359,7 @@ export default function DemandQualityAuditPanel({
   onShowInLetter,
   onRelease,
   onRegenerate,
+  refreshKey,
 }: {
   leadId: string
   letter: DemandLetter
@@ -346,6 +369,8 @@ export default function DemandQualityAuditPanel({
   onShowInLetter: (text: string) => void
   onRelease?: (release: DemandRelease | null) => void
   onRegenerate?: () => void
+  /** Changes when something else that release depends on (the approval gate) changed. */
+  refreshKey?: string | null
 }) {
   const [view, setView] = useState<DemandAuditView | null>(null)
   const [loading, setLoading] = useState(true)
@@ -382,9 +407,15 @@ export default function DemandQualityAuditPanel({
   useEffect(() => {
     setLoading(true)
     void load()
-  }, [load, letter.currentVersion, letter.approvedDemandAmount])
+  }, [load, letter.currentVersion, letter.approvedDemandAmount, letter.status, refreshKey])
 
   const running = view?.audit?.status === 'running'
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!running) return
+    const tick = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(tick)
+  }, [running])
   useEffect(() => {
     if (!running) return
     poll.current = window.setTimeout(() => void load(), 3000)
@@ -394,12 +425,15 @@ export default function DemandQualityAuditPanel({
   }, [running, view, load])
 
   const run = async () => {
+    if (busy === 'run' || running) return
     setBusy('run')
     setError(null)
     try {
       apply(await startDemandAudit(leadId, letter.id))
     } catch (err: any) {
-      setError(err?.response?.data?.error || 'Could not start the audit.')
+      // Someone else started one first: show theirs instead of an error.
+      if (err?.response?.status === 409 && err?.response?.data?.auditId) await load()
+      else setError(err?.response?.data?.error || 'Could not start the audit.')
     } finally {
       setBusy(null)
     }
@@ -458,21 +492,44 @@ export default function DemandQualityAuditPanel({
   const summary = audit?.summary ?? null
   const stale = release ? release.stale.draft || release.stale.sources || release.stale.version : false
   const draftLocked = letter.status !== 'DRAFT'
+  const auditPassed = audit?.status === 'complete' && !stale && (summary?.open ?? 1) === 0
+  const phase: { label: string; tone: string } | null =
+    busy === 'run'
+      ? { label: 'Queued', tone: 'bg-slate-100 text-slate-700' }
+      : running
+        ? { label: 'Processing', tone: 'bg-brand-50 text-brand-800' }
+        : audit?.status === 'complete'
+          ? { label: stale ? 'Completed · out of date' : 'Completed', tone: stale ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-700' }
+          : audit?.status === 'failed'
+            ? { label: 'Failed', tone: 'bg-rose-50 text-rose-700' }
+            : null
+  const elapsed = running && audit ? Math.max(0, Math.floor((now - new Date(audit.startedAt).getTime()) / 1000)) : 0
 
   return (
     <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
       <div className="flex items-start gap-3 px-4 py-3.5">
         {release?.ok ? <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" /> : <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />}
         <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-semibold text-slate-900">Demand Quality Audit</h3>
+          <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+            Demand Quality Audit
+            {phase ? (
+              <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${phase.tone}`} data-testid="demand-audit-phase">
+                {phase.label}
+              </span>
+            ) : null}
+          </h3>
           <p className="text-xs text-slate-500">
             {!audit
               ? 'Not audited yet. Finalizing and sending stay locked until it passes.'
               : running
                 ? 'Checking the letter against the records…'
                 : release?.ok
-                  ? 'Passed. Every finding is fixed or resolved.'
-                  : 'Release blocked.'}
+                  ? release.state === 'ready_to_send'
+                    ? 'Audit passed. Cleared to send.'
+                    : 'Audit passed. Cleared to finalize.'
+                  : auditPassed
+                    ? 'Audit passed. Release is still blocked; see below.'
+                    : 'Release blocked.'}
           </p>
         </div>
         {audit && !running ? (
@@ -491,7 +548,8 @@ export default function DemandQualityAuditPanel({
 
         {running ? (
           <p className="flex items-center gap-2 rounded-lg bg-brand-50/70 px-2 py-1.5 text-xs text-brand-800">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" /> Reading the records and verifying each claim. This takes a minute or two.
+            <Loader2 className="h-3.5 w-3.5 animate-spin" /> Reading the records and verifying each claim. Running for{' '}
+            {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}. You can keep working; this panel updates when it finishes.
           </p>
         ) : null}
 

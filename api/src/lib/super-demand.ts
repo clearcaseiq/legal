@@ -34,6 +34,7 @@ import {
   type DemandSectionKey,
   type ResolvedDemandStyle,
 } from './demand-style'
+import { venueLabel } from './venue-consistency'
 
 export const SUPER_DEMAND_TEMPLATE = 'super'
 
@@ -171,7 +172,7 @@ export function totalsOf(ctx: SuperDemandContext): DemandTotals {
 }
 
 function venueOf(ctx: SuperDemandContext): string | null {
-  return [ctx.assessment.venueCounty, ctx.assessment.venueState].filter(Boolean).join(', ') || null
+  return venueLabel(ctx.assessment.venueCounty, ctx.assessment.venueState)
 }
 
 export function treatmentVisits(ctx: SuperDemandContext): Array<{ date: Date; end: Date; provider: string }> {
@@ -295,7 +296,8 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
   // liability theory; they are flagged internally, not conceded here.
   const insured = liability?.defendantName || 'your insured'
   const executive = [
-    `- Date of loss: ${incidentDate}${venue ? `, ${venue}` : ''}.`,
+    `- Date of loss: ${incidentDate}.`,
+    ctx.facts?.incident?.location ? `- Location: ${String(ctx.facts.incident.location).trim()}.` : null,
     liability?.faultPosture === 'admitted'
       ? `- Liability: ${insured} has admitted fault.`
       : liability?.citationIssuedTo === 'defendant' && comparative === 0
@@ -423,6 +425,8 @@ export interface ApprovalGateItem {
   key: string
   label: string
   checked: boolean
+  /** Signed on this version, but the data it attests to has changed since. */
+  invalidated?: boolean
   checkedByName: string | null
   checkedAt: string | null
 }
@@ -478,7 +482,8 @@ export const APPROVAL_GATE_ITEMS: Array<{ key: string; label: string }> = [
 
 export type StoredApprovalGate = {
   version: number | null
-  items: Record<string, { checked: boolean; byName: string | null; at: string | null }>
+  /** `fingerprint`: the data the item attests to, as it was when signed. */
+  items: Record<string, { checked: boolean; byName: string | null; at: string | null; fingerprint?: string | null }>
 }
 
 export function parseApprovalGate(raw: string | null | undefined): StoredApprovalGate {
@@ -497,18 +502,32 @@ export function parseApprovalGate(raw: string | null | undefined): StoredApprova
 /**
  * The gate signs one version of the letter. Any later edit or redraft makes it
  * stale, because the attorney approved words that are no longer the letter.
+ *
+ * With `fingerprints` (the current state of the data each item attests to), an
+ * item signed against data that has since changed is `invalidated`: it no
+ * longer counts as checked, while items whose data is unchanged keep their
+ * signature.
  */
-export function summarizeApprovalGate(raw: string | null | undefined, currentVersion: number) {
+export function summarizeApprovalGate(
+  raw: string | null | undefined,
+  currentVersion: number,
+  fingerprints?: Record<string, string> | null,
+) {
   const stored = parseApprovalGate(raw)
   const stale = stored.version !== null && stored.version !== currentVersion
   const items: ApprovalGateItem[] = APPROVAL_GATE_ITEMS.map((item) => {
     const entry = stale ? undefined : stored.items[item.key]
+    const invalidated = Boolean(
+      entry?.checked && fingerprints && entry.fingerprint && fingerprints[item.key] && entry.fingerprint !== fingerprints[item.key],
+    )
+    const checked = Boolean(entry?.checked) && !invalidated
     return {
       key: item.key,
       label: item.label,
-      checked: Boolean(entry?.checked),
-      checkedByName: entry?.checked ? entry.byName ?? null : null,
-      checkedAt: entry?.checked ? entry.at ?? null : null,
+      checked,
+      invalidated,
+      checkedByName: checked ? entry?.byName ?? null : null,
+      checkedAt: checked ? entry?.at ?? null : null,
     }
   })
   return { items, complete: items.every((i) => i.checked), signedVersion: stored.version, stale }
@@ -519,6 +538,7 @@ export function updateApprovalGate(
   currentVersion: number,
   changes: Record<string, boolean>,
   actorName: string | null,
+  fingerprints?: Record<string, string> | null,
 ): StoredApprovalGate {
   const stored = parseApprovalGate(raw)
   const base = stored.version === currentVersion ? stored.items : {}
@@ -527,7 +547,7 @@ export function updateApprovalGate(
   for (const item of APPROVAL_GATE_ITEMS) {
     if (!(item.key in changes)) continue
     next.items[item.key] = changes[item.key]
-      ? { checked: true, byName: actorName, at: now }
+      ? { checked: true, byName: actorName, at: now, fingerprint: fingerprints?.[item.key] ?? null }
       : { checked: false, byName: null, at: null }
   }
   return next
@@ -539,11 +559,16 @@ function exhibitsIn(ctx: SuperDemandContext, ...sections: ExhibitSection[]): num
   return (ctx.caseRecord.exhibits ?? []).filter((e) => sections.includes(e.section)).length
 }
 
-export function treatmentGaps(visits: Array<{ date: Date; provider: string }>, thresholdDays = 30) {
+/** Stretches with no care, measured from the end of everything before (a therapy course runs to its last visit). */
+export function treatmentGaps(visits: Array<{ date: Date; end?: Date; provider: string }>, thresholdDays = 30) {
   const gaps: Array<{ from: Date; to: Date; days: number }> = []
+  if (!visits.length) return gaps
+  let covered = visits[0].end ?? visits[0].date
   for (let i = 1; i < visits.length; i += 1) {
-    const days = Math.round((visits[i].date.getTime() - visits[i - 1].date.getTime()) / DAY)
-    if (days > thresholdDays) gaps.push({ from: visits[i - 1].date, to: visits[i].date, days })
+    const days = Math.round((visits[i].date.getTime() - covered.getTime()) / DAY)
+    if (days > thresholdDays) gaps.push({ from: covered, to: visits[i].date, days })
+    const end = visits[i].end ?? visits[i].date
+    if (end > covered) covered = end
   }
   return gaps
 }

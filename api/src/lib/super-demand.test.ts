@@ -8,6 +8,7 @@ import {
   summarizeApprovalGate,
   updateApprovalGate,
   APPROVAL_GATE_ITEMS,
+  treatmentGaps,
   type SuperDemandContext,
 } from './super-demand'
 import { normalizeStyleConfig, type ResolvedDemandStyle } from './demand-style'
@@ -104,6 +105,15 @@ describe('renderSuperDemand', () => {
 
     const cited = { ...caseRecord, liability: { ...caseRecord.liability!, citationIssuedTo: 'defendant' } }
     expect(renderSuperDemand(context({ caseRecord: cited }))).toContain('- Liability: John Driver was cited by the investigating officer.')
+  })
+
+  it('gives the incident location and the venue separately, never one as the other', () => {
+    const located = { ...facts, incident: { ...(facts as any).incident, location: 'Telegraph Ave at 40th St, Oakland, CA' } }
+    const letter = renderSuperDemand(context({ facts: located, assessment: { ...assessment, venueState: 'CA', venueCounty: 'San Francisco' } }))
+    const summary = letter.slice(letter.indexOf('EXECUTIVE SUMMARY'), letter.indexOf('STATEMENT OF FACTS'))
+    expect(summary).toContain('- Location: Telegraph Ave at 40th St, Oakland, CA.')
+    expect(summary).not.toContain('San Francisco')
+    expect(letter).toContain('Venue: San Francisco County, CA')
   })
 
   it('groups the enclosure index by category and keeps exhibit numbering', () => {
@@ -362,5 +372,27 @@ describe('approval gate', () => {
     const two = updateApprovalGate(JSON.stringify(one), 1, { medical_reviewed: true }, 'B')
     const gate = summarizeApprovalGate(JSON.stringify(two), 1)
     expect(gate.items.filter((i) => i.checked).map((i) => i.key)).toEqual(['facts_reviewed', 'medical_reviewed'])
+  })
+})
+
+describe('treatment gaps', () => {
+  const d = (iso: string) => new Date(`${iso}T00:00:00Z`)
+
+  it('measures a gap from the end of a course of care, not the day it started', () => {
+    const visits = [
+      { date: d('2026-05-06'), end: d('2026-05-06'), provider: 'Surgery Center' },
+      { date: d('2026-05-20'), end: d('2026-08-26'), provider: 'Physical Therapy' },
+      { date: d('2026-09-02'), end: d('2026-09-02'), provider: 'Orthopedics' },
+    ]
+    expect(treatmentGaps(visits)).toEqual([])
+  })
+
+  it('still reports a real stretch without care after the course ends', () => {
+    const visits = [
+      { date: d('2026-04-20'), end: d('2026-07-10'), provider: 'Physical Therapy' },
+      { date: d('2026-06-18'), end: d('2026-06-18'), provider: 'Pain Management' },
+      { date: d('2026-09-15'), end: d('2026-09-15'), provider: 'Pain Management' },
+    ]
+    expect(treatmentGaps(visits)).toEqual([{ from: d('2026-07-10'), to: d('2026-09-15'), days: 67 }])
   })
 })

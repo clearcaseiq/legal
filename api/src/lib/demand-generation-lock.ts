@@ -16,8 +16,14 @@
  *
  * Crash recovery is the TTL: a holder that dies stops renewing, and the next
  * caller claims the row once it has expired. Live holders renew well inside it.
+ *
+ * A holder that stalls past its TTL may still wake up after another instance
+ * has claimed the case. Its writes go through `lease.persist`, which locks the
+ * lease row inside the write's own transaction and aborts unless this holder
+ * still owns an unexpired lease, so a superseded holder can never save.
  */
 import { randomUUID } from 'crypto'
+import type { Prisma } from '@prisma/client'
 import { prisma } from './prisma'
 import { logger } from './logger'
 import { firmIdForAssessment } from './demand-style'
@@ -72,6 +78,42 @@ async function release(name: string, holder: string): Promise<void> {
   `
 }
 
+export class DemandLeaseLostError extends Error {
+  readonly status = 409
+  constructor() {
+    super('Another request took over this demand generation. Nothing was saved; reload to see the current letter.')
+    this.name = 'DemandLeaseLostError'
+  }
+}
+
+export interface DemandLease {
+  /**
+   * Runs `write` in a transaction that first locks this holder's lease row.
+   * Throws DemandLeaseLostError, writing nothing, when the lease has expired
+   * or passed to another holder. A competing claim waits on the row lock
+   * until the write commits.
+   */
+  persist<R>(write: (tx: Prisma.TransactionClient) => Promise<R>): Promise<R>
+}
+
+function leaseFor(name: string, holder: string): DemandLease {
+  return {
+    persist: (write) =>
+      prisma.$transaction(async (tx) => {
+        const held = await tx.$executeRaw`
+          UPDATE scheduler_leases
+          SET "expiresAt" = now() + make_interval(secs => ${DEMAND_LOCK_TTL_SECONDS}::double precision), "updatedAt" = now()
+          WHERE "name" = ${name} AND "holder" = ${holder} AND "expiresAt" > now()
+        `
+        if (held === 0) {
+          logger.warn('Demand generation write refused: lease no longer held', { name })
+          throw new DemandLeaseLostError()
+        }
+        return write(tx)
+      }),
+  }
+}
+
 export interface DemandLockScope {
   assessmentId: string
   /** Owning firm; resolved from the case when omitted. */
@@ -87,7 +129,7 @@ async function resolveTenant(scope: DemandLockScope): Promise<string | null> {
  * Runs `fn` while holding the case's generation lease, or throws
  * DemandGenerationBusyError without running it when someone else holds it.
  */
-export async function withDemandGenerationLock<T>(scope: DemandLockScope, fn: () => Promise<T>): Promise<T> {
+export async function withDemandGenerationLock<T>(scope: DemandLockScope, fn: (lease: DemandLease) => Promise<T>): Promise<T> {
   const name = demandLockName(await resolveTenant(scope), scope.assessmentId)
   const holder = randomUUID()
   if (!(await tryClaim(name, holder, DEMAND_LOCK_TTL_SECONDS))) {
@@ -104,7 +146,7 @@ export async function withDemandGenerationLock<T>(scope: DemandLockScope, fn: ()
   timer.unref?.()
 
   try {
-    return await fn()
+    return await fn(leaseFor(name, holder))
   } finally {
     clearInterval(timer)
     await release(name, holder).catch((error) =>

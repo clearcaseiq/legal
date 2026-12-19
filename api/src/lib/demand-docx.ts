@@ -28,6 +28,13 @@ import { SUPER_DEMAND_CONFIDENTIAL, SUPER_DEMAND_SUBTITLE, SUPER_DEMAND_TEMPLATE
 /** Letter page, 1" margins, at the 96 dpi docx uses for image transforms. */
 const CONTENT_WIDTH_PX = 624
 const CONTENT_HEIGHT_PX = 800
+/** The same page in twips; without it Word opens the file as A4. */
+const LETTER_PAGE = {
+  page: {
+    size: { width: 12240, height: 15840 },
+    margin: { top: 1440, right: 1440, bottom: 1440, left: 1440 },
+  },
+}
 
 /**
  * A single medical-records PDF can run to hundreds of pages. Past these limits
@@ -321,6 +328,7 @@ export async function buildDemandLetterDocx(demand: {
   const lines = content.split(/\r?\n/)
   const titleEnd = lines.findIndex((l) => !l.trim())
   const letter = {
+    properties: LETTER_PAGE,
     children: [
       ...draftBanner,
       ...lines.map((line, i) =>
@@ -351,7 +359,7 @@ export async function buildDemandLetterDocx(demand: {
     const body = exhibit.file
       ? await exhibitBody(exhibit.file, `Exhibit ${exhibit.number}`, budget)
       : [note(exhibit.missing ?? EXHIBIT_NOT_ON_CASE)]
-    exhibitSections.push({ children: [...heading, ...body] })
+    exhibitSections.push({ properties: LETTER_PAGE, children: [...heading, ...body] })
   }
 
   const doc = new Document({ sections: [letter, ...exhibitSections] })

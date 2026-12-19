@@ -22,6 +22,14 @@ describe('buildDemandLetterDocx watermark', () => {
     expect(await documentText(draft)).toContain(WATERMARK)
   })
 
+  it('lays the letter out on US Letter paper with 1" margins, not the A4 default', async () => {
+    findMany.mockResolvedValue([])
+    const xml = await documentText(await buildDemandLetterDocx({ assessmentId: 'a1', content: 'Dear Adjuster,', status: 'FINAL', origin: 'attorney' }))
+    expect(xml).toMatch(/<w:pgSz w:w="12240" w:h="15840"/)
+    expect(xml).toMatch(/<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/)
+    expect(xml).not.toContain('w:w="11906"')
+  })
+
   it('leaves the finalized letter and a claimant\u2019s own letter unstamped', async () => {
     findMany.mockResolvedValue([])
     const final = await buildDemandLetterDocx({ assessmentId: 'a1', content: 'Dear Adjuster,', status: 'FINAL', origin: 'attorney' })

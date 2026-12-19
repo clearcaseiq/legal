@@ -6,6 +6,7 @@
  * version snapshot every time the text changes so a letter has a real history
  * of who wrote what.
  */
+import type { Prisma } from '@prisma/client'
 import { prisma } from './prisma'
 import { chargeBreakdown, claimedChargeAmount, medicalMeasureOf, type MedicalSpecialsMeasure } from './damages-ledger'
 import { logger } from './logger'
@@ -41,6 +42,7 @@ import { isHardIdentityMismatch, parseIdentityCheck } from './claimant-identity-
 import { plaintiffNameOf } from './case-name'
 import { approvedImpactStatement } from './impact-statement'
 import { isCustomRequestKey, requestedDocLabel } from './document-request-status'
+import { venueLabel } from './venue-consistency'
 
 export type { TreatmentLedger, TreatmentLedgerEntry }
 
@@ -531,7 +533,7 @@ export async function draftDemandForAssessment(options: {
   const narrated = await narrateDemandLetter(sections, {
     assessmentId: options.assessmentId,
     claimType: assessment.claimType,
-    venue: [assessment.venueCounty, assessment.venueState].filter(Boolean).join(', ') || null,
+    venue: venueLabel(assessment.venueCounty, assessment.venueState),
     injuries: describeInjuries(facts),
     extraGuidance: options.guidance ?? null,
     tone: style ? toneInstruction(style.config.tone) : null,
@@ -591,24 +593,30 @@ const VERSION_CLAIM_ATTEMPTS = 5
  * the loser retries against the new count instead of having its snapshot
  * silently dropped. Losing a snapshot would be the worst outcome here, since
  * the history is the entire point of the feature.
+ *
+ * Inside a caller's transaction (`db`) a failed insert aborts the transaction,
+ * so there is one attempt and a taken number surfaces as an error.
  */
 export async function saveDemandVersion(options: {
   demandLetterId: string
   content: string
   source: 'ai' | 'deterministic' | 'human'
   actor?: DemandAuthor
+  db?: Prisma.TransactionClient
 }): Promise<number> {
   const authorName = demandAuthorName(options.source, options.actor)
+  const db = options.db ?? prisma
+  const attempts = options.db ? 1 : VERSION_CLAIM_ATTEMPTS
 
-  for (let attempt = 0; attempt < VERSION_CLAIM_ATTEMPTS; attempt += 1) {
-    const letter = await prisma.demandLetter.findUnique({
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const letter = await db.demandLetter.findUnique({
       where: { id: options.demandLetterId },
       select: { currentVersion: true },
     })
     const nextVersion = (letter?.currentVersion ?? 0) + 1
 
     try {
-      await prisma.demandLetterVersion.create({
+      await db.demandLetterVersion.create({
         data: {
           demandLetterId: options.demandLetterId,
           version: nextVersion,
@@ -619,7 +627,7 @@ export async function saveDemandVersion(options: {
         },
       })
     } catch (error: any) {
-      if (error?.code === 'P2002') {
+      if (error?.code === 'P2002' && !options.db) {
         logger.info('Demand version number taken; retrying', {
           demandLetterId: options.demandLetterId,
           version: nextVersion,
@@ -629,7 +637,7 @@ export async function saveDemandVersion(options: {
       throw error
     }
 
-    await prisma.demandLetter.update({
+    await db.demandLetter.update({
       where: { id: options.demandLetterId },
       data: {
         content: options.content,

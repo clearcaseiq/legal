@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildDemandSources, diagnosesOf } from '../super-demand'
+import { SUPER_DEMAND_CONFIDENTIAL, buildDemandSources, diagnosesOf } from '../super-demand'
 import { legalAuthoritiesIn, runDeterministicRules } from './deterministic'
 import { CLEAN_LETTER, baseContext, baseFiles, baseInput } from './fixtures'
 import { resolutionRefusal, severityOf } from './rules'
@@ -195,6 +195,20 @@ describe('Demand Quality Audit: seeded regression defects (CCIQ-BPX79C)', () => 
     expect(ids(baseInput({ content: letter }))).toContain('DQA-407')
   })
 
+  it('does not read a street abbreviation such as "Blvd" as garbled text', () => {
+    const letter = CLEAN_LETTER.replace('Economic damages: $4,175', 'Economic damages: $4,175\nLocation: Ventura Blvd at Sepulveda Blvd')
+    expect(ids(baseInput({ content: letter }))).not.toContain('DQA-407')
+  })
+
+  it('finds a provider whose name has a short word ("Providence St. Joseph") and still flags one the letter omits', () => {
+    const ctx = baseContext()
+    ctx.caseRecord.medical!.entries!.push({ provider: 'Providence St. Joseph Emergency Department', visitType: 'er', startDate: '2026-10-14', endDate: null, diagnosis: 'Cervical strain' } as any)
+    const named = CLEAN_LETTER.replace('Economic damages: $4,175', 'Economic damages: $4,175\nSeen at Providence St. Joseph Emergency Department on October 14, 2026.')
+    const encounterFindings = (content: string) => rulesOf(baseInput({ ctx, content })).filter((f) => f.ruleId === 'DQA-202')
+    expect(encounterFindings(named)).toEqual([])
+    expect(encounterFindings(CLEAN_LETTER).map((f) => f.title)).toEqual(['Treatment at Providence St. Joseph Emergency Department is not in the letter'])
+  })
+
   it('AT-016: a citation to a page the exhibit does not have is a critical DQA-403', () => {
     const letter = CLEAN_LETTER.replace('(Ex. 2, p. 2)', '(Ex. 2, p. 7)')
     const hit = rulesOf(baseInput({ content: letter })).find((f) => f.ruleId === 'DQA-403')
@@ -229,9 +243,56 @@ describe('Demand Quality Audit: general acceptance', () => {
     expect(found).toEqual(['Cal. Vehicle Code § 21703', '45 Cal. 3d 100'])
   })
 
+  it('reads a list of sections as one citation, and finds court rules', () => {
+    expect(legalAuthoritiesIn('See Cal. Evid. Code §§ 1152, 1154 and state equivalents.').map((a) => a.text)).toEqual(['Cal. Evid. Code §§ 1152, 1154'])
+    expect(legalAuthoritiesIn('Inadmissible under Fed. R. Evid. 408 and Cal. Rules of Court, rule 3.1345(a).').map((a) => a.text)).toEqual([
+      'Fed. R. Evid. 408',
+      'Cal. Rules of Court, rule 3.1345(a)',
+    ])
+  })
+
+  it('does not ask to verify the fixed confidentiality legend, but still flags the same authority in the body', () => {
+    const legend = `${SUPER_DEMAND_CONFIDENTIAL}\n\n${CLEAN_LETTER}`
+    expect(rulesOf(baseInput({ content: legend })).filter((f) => f.ruleId === 'DQA-405')).toEqual([])
+    const reused = legend.replace('Please respond', 'Under Cal. Evid. Code §§ 1152, 1154, the carrier must pay. Please respond')
+    expect(rulesOf(baseInput({ content: reused })).filter((f) => f.ruleId === 'DQA-405').map((f) => f.title)).toEqual(['Verify the authority: Cal. Evid. Code §§ 1152, 1154'])
+    const edited = legend.replace('and state equivalents', 'and Texas equivalents')
+    expect(rulesOf(baseInput({ content: edited })).filter((f) => f.ruleId === 'DQA-405').length).toBe(2)
+  })
+
   it('flags reliance on another state\u2019s law', () => {
     const letter = CLEAN_LETTER.replace('Please respond', 'Under Texas law the driver is liable. Please respond')
     expect(rulesOf(baseInput({ content: letter })).find((f) => f.ruleId === 'DQA-008')?.key).toBe('foreign-law:TX')
+  })
+
+  const venued = (location: string, venueCounty: string | null, content = CLEAN_LETTER) => {
+    const ctx = baseContext()
+    ctx.facts = { incident: { date: '2026-10-12', location } }
+    ctx.assessment = { ...ctx.assessment, venueCounty }
+    return rulesOf(baseInput({ ctx, content })).filter((f) => f.ruleId === 'DQA-008')
+  }
+
+  it('flags an incident county that differs from the case venue for attorney confirmation', () => {
+    const [hit] = venued('Telegraph Ave at 40th St, Oakland, CA', 'San Francisco')
+    expect(hit.key).toBe('venue-county:alameda-san francisco')
+    expect(severityOf('DQA-008')).toBe('high')
+    expect(resolutionRefusal('DQA-008', 'attorney_judgment', 'x'.repeat(30), { isAttorney: false })).toMatch(/Only an attorney/)
+    expect(resolutionRefusal('DQA-008', 'attorney_judgment', 'Venue lies where the defendant resides (CCP 395).', { isAttorney: true })).toBeNull()
+  })
+
+  it('raises nothing when the venue matches the incident county', () => {
+    expect(venued('Telegraph Ave at 40th St, Oakland, CA', 'Alameda')).toEqual([])
+  })
+
+  it('flags a letter that places the incident in the venue county instead of where it happened', () => {
+    const letter = CLEAN_LETTER.replace('Dear Claims Representative:', 'Dear Claims Representative:\n\nThis claim arises from a collision that occurred in San Francisco County, California.')
+    const keys = venued('Telegraph Ave at 40th St, Oakland, CA', 'San Francisco', letter).map((f) => f.key)
+    expect(keys).toEqual(['venue-county:alameda-san francisco', 'letter-place:san francisco'])
+  })
+
+  it('does not treat a venue statement as a statement of where the incident happened', () => {
+    const letter = CLEAN_LETTER.replace('Please respond', 'Venue is proper in San Francisco County. Please respond')
+    expect(venued('Telegraph Ave at 40th St, Oakland, CA', 'Alameda', letter)).toEqual([])
   })
 
   it('flags an amount that traces to nothing on the case', () => {

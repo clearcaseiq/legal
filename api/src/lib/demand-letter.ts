@@ -607,10 +607,9 @@ export function buildDemandLetterSections({
 
   const incidentDate = longDate(facts.incident?.date) || facts.incident?.date || 'the date of the incident'
   const narrative = facts.incident?.narrative || 'the incident described in our client\u2019s claim'
-  const venue =
-    [assessment.venueCounty ? `${String(assessment.venueCounty).replace(/\s+county$/i, '')} County` : null, assessment.venueState]
-      .filter(Boolean)
-      .join(', ') || 'the applicable jurisdiction'
+  // Where it happened, never the venue: venue can lawfully lie elsewhere.
+  const location = String(facts.incident?.location ?? '').trim()
+  const place = location ? `, at ${location.replace(/[.\s]+$/, '')}` : ''
 
   const d = facts.damages || {}
   // Medical specials: prefer the structured damages ledger (written into
@@ -910,8 +909,8 @@ export function buildDemandLetterSections({
     reLine,
     salutation: `Dear ${recipient.name},`,
     intro: isPro
-      ? `I am writing on my own behalf regarding my personal injury claim arising from an incident that occurred on or about ${incidentDate} in ${venue}.`
-      : `We represent the above-referenced client in connection with a personal injury claim arising from an incident that occurred on or about ${incidentDate} in ${venue}. This letter constitutes our formal demand for settlement.`,
+      ? `I am writing on my own behalf regarding my personal injury claim arising from an incident that occurred on or about ${incidentDate}${place}.`
+      : `We represent the above-referenced client in connection with a personal injury claim arising from an incident that occurred on or about ${incidentDate}${place}. This letter constitutes our formal demand for settlement.`,
     accidentSummary: narrative,
     liability: liabilityText,
     treatmentTimeline,
@@ -1097,7 +1096,7 @@ export function buildNarrationPrompt(sections: DemandLetterSections, context: De
   return `You are a senior personal-injury attorney finalising a settlement demand letter to an insurance adjuster.
 
 CASE TYPE: ${context.claimType || 'Personal injury'}
-JURISDICTION: ${context.venue || 'Not stated'}
+VENUE (where the claim would be filed; not where the incident happened): ${context.venue || 'Not stated'}
 INJURIES: ${context.injuries.length ? context.injuries.join(', ') : 'Not stated'}
 ${context.houseStyle ? `\nTHE FIRM'S HOUSE STYLE:\n${context.houseStyle}\n` : ''}${context.extraGuidance ? `\nADDITIONAL INSTRUCTIONS FROM THE ATTORNEY:\n${context.extraGuidance}\n` : ''}
 Rewrite the draft sections below as concise, case-specific advocacy for our client. Lead the accident summary with the mechanism of injury as recorded. ${context.tone || "Write with the confidence of an experienced plaintiff's attorney: direct, professional and persuasive."}

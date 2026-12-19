@@ -737,7 +737,8 @@ router.get('/:id/command-center', optionalAuthMiddleware, async (req: AuthReques
     })
     if (!permitted) return
 
-    const summary = await buildCaseCommandCenter({ assessmentId: req.params.id })
+    // The overview carries adjuster contacts and the attorney's demand figure: attorney-only.
+    const { caseOverview: _attorneyOnly, ...summary } = await buildCaseCommandCenter({ assessmentId: req.params.id })
     res.json(summary)
   } catch (error: any) {
     logger.error('Failed to get assessment command center', {

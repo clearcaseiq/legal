@@ -500,7 +500,8 @@ router.get('/case/:id/command-center', authMiddleware, async (req: AuthRequest, 
       return res.status(404).json({ error: 'Case not found' })
     }
 
-    const summary = await buildCaseCommandCenter({ assessmentId: assessment.id })
+    // The overview carries adjuster contacts and the attorney's demand figure: attorney-only.
+    const { caseOverview: _attorneyOnly, ...summary } = await buildCaseCommandCenter({ assessmentId: assessment.id })
     res.json(summary)
   } catch (error: any) {
     logger.error('Failed to get case command center', { error: error.message, assessmentId: req.params.id })

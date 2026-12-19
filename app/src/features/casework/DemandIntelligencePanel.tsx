@@ -12,6 +12,7 @@ import {
   type DemandConfidenceLevel,
   type DemandIntelligence,
   type DemandLetter,
+  type DemandRelease,
   type DemandSource,
 } from '../../lib/api'
 import { openEvidenceFile } from '../../lib/evidenceFileUrl'
@@ -69,11 +70,41 @@ function SourceCard({ source, highlight }: { source: DemandSource; highlight?: b
 
 const money = (n: number | null | undefined) => (n == null ? '\u2014' : `$${Math.round(n).toLocaleString('en-US')}`)
 
+/** How complete the case record is. Never a release signal: that is `release`. */
 const BAND: Record<DemandIntelligence['readiness']['band'], { label: string; tone: string; bar: string }> = {
-  ready: { label: 'Ready to send', tone: 'text-emerald-700', bar: 'bg-emerald-500' },
-  nearly_ready: { label: 'Nearly ready', tone: 'text-sky-700', bar: 'bg-sky-500' },
+  ready: { label: 'Well prepared', tone: 'text-emerald-700', bar: 'bg-emerald-500' },
+  nearly_ready: { label: 'Mostly prepared', tone: 'text-sky-700', bar: 'bg-sky-500' },
   needs_work: { label: 'Needs work', tone: 'text-amber-700', bar: 'bg-amber-500' },
-  not_ready: { label: 'Not ready', tone: 'text-rose-700', bar: 'bg-rose-500' },
+  not_ready: { label: 'Thin record', tone: 'text-rose-700', bar: 'bg-rose-500' },
+}
+
+const RELEASE: Record<NonNullable<DemandRelease['state']>, { label: string; tone: string }> = {
+  blocked: { label: 'Release blocked', tone: 'border-rose-200 bg-rose-50 text-rose-800' },
+  ready_to_finalize: { label: 'Cleared to finalize', tone: 'border-emerald-200 bg-emerald-50 text-emerald-800' },
+  ready_to_send: { label: 'Cleared to send', tone: 'border-emerald-200 bg-emerald-50 text-emerald-800' },
+  sent: { label: 'Sent', tone: 'border-slate-200 bg-slate-50 text-slate-700' },
+}
+
+export function ReleaseStatus({ release }: { release: DemandRelease | null | undefined }) {
+  if (!release) return null
+  const state = release.state ?? (release.ok ? 'ready_to_finalize' : 'blocked')
+  const view = RELEASE[state]
+  const blockers = release.blockers?.map((b) => b.message) ?? release.reasons
+  return (
+    <div className={`rounded-lg border px-3 py-2 text-xs ${view.tone}`} data-testid="demand-release-status" data-state={state}>
+      <p className="flex items-center gap-1.5 font-semibold">
+        {state === 'blocked' ? <XCircle className="h-3.5 w-3.5" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+        {view.label}
+      </p>
+      {state === 'blocked' && blockers.length ? (
+        <ul className="mt-1 list-disc space-y-0.5 pl-5">
+          {blockers.map((reason) => (
+            <li key={reason}>{reason}</li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  )
 }
 
 const CONFIDENCE: Record<DemandConfidenceLevel, { label: string; dot: string; chip: string }> = {
@@ -132,6 +163,7 @@ export default function DemandIntelligencePanel({
   readOnly,
   onLetterUpdated,
   cursorLine = '',
+  refreshKey,
 }: {
   leadId: string
   letter: DemandLetter
@@ -139,11 +171,14 @@ export default function DemandIntelligencePanel({
   onLetterUpdated: (letter: DemandLetter) => void
   /** The editor line the cursor is on, so its citations can be shown beside it. */
   cursorLine?: string
+  /** Changes when something outside the letter (an audit, an approval) may have changed release. */
+  refreshKey?: string | number | null
 }) {
   const [intel, setIntel] = useState<DemandIntelligence | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [savingKey, setSavingKey] = useState<string | null>(null)
+  const [gateError, setGateError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -159,9 +194,10 @@ export default function DemandIntelligencePanel({
 
   useEffect(() => {
     load()
-  }, [load, letter.currentVersion])
+  }, [load, letter.currentVersion, letter.status, refreshKey])
 
-  const gate = letter.approvalGate ?? intel?.approvalGate ?? null
+  // The analysis's gate knows which signatures the case has since invalidated; the letter's does not.
+  const gate = intel?.approvalGate ?? letter.approvalGate ?? null
   const sources = useMemo(() => intel?.sources ?? [], [intel])
   const onLine = useMemo(() => sourcesCitedOn(cursorLine, sources), [cursorLine, sources])
   const pageSources = sources.filter((s) => s.kind !== 'exhibit')
@@ -170,10 +206,12 @@ export default function DemandIntelligencePanel({
     setSavingKey(key)
     try {
       onLetterUpdated(await updateLeadDemandApprovalGate(leadId, letter.id, { [key]: checked }))
+      setGateError(null)
     } catch (err: any) {
-      setError(err?.response?.data?.error || 'Could not save the approval.')
+      setGateError(err?.response?.data?.error || 'Could not save the approval.')
     } finally {
       setSavingKey(null)
+      void load()
     }
   }
 
@@ -215,6 +253,11 @@ export default function DemandIntelligencePanel({
         </div>
         {loading ? <Loader2 className="h-4 w-4 animate-spin text-slate-400" /> : null}
       </div>
+      {intel.release ? (
+        <div className="px-4 pb-3">
+          <ReleaseStatus release={intel.release} />
+        </div>
+      ) : null}
 
       <Section
         title="Sources"
@@ -258,18 +301,21 @@ export default function DemandIntelligencePanel({
       </Section>
 
       <Section
-        title="Readiness score"
+        title="Case preparation"
         defaultOpen={false}
         badge={
           <span className={`text-xs font-bold normal-case tracking-normal ${band.tone}`}>
-            {intel.readiness.score}/100 · {band.label}
+            {intel.readiness.score}% · {band.label}
           </span>
         }
       >
         <div className="flex items-baseline gap-2">
-          <span className={`text-2xl font-bold ${band.tone}`}>{intel.readiness.score}</span>
+          <span className={`text-2xl font-bold ${band.tone}`}>{intel.readiness.score}%</span>
           <span className={`text-sm font-semibold ${band.tone}`}>{band.label}</span>
         </div>
+        <p className="mt-1 text-[11px] text-slate-400">
+          How complete the case record is. It does not authorize release; the release status above does.
+        </p>
         <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100">
           <div className={`h-full ${band.bar}`} style={{ width: `${Math.max(2, intel.readiness.score)}%` }} />
         </div>
@@ -452,28 +498,41 @@ export default function DemandIntelligencePanel({
             </p>
           ) : null}
           <ul className="space-y-1.5">
-            {gate.items.map((item) => (
-              <li key={item.key}>
-                <label className="flex items-start gap-2 text-xs text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={item.checked}
-                    disabled={readOnly || savingKey != null}
-                    onChange={(e) => toggle(item.key, e.target.checked)}
-                    className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
-                  />
-                  <span>
-                    {item.label}
-                    {item.checked && item.checkedByName ? (
-                      <span className="block text-[11px] text-slate-400">Signed by {item.checkedByName}</span>
-                    ) : null}
-                  </span>
-                </label>
-              </li>
-            ))}
+            {gate.items.map((item) => {
+              // Unchecking is always allowed; signing waits for the findings it vouches for.
+              const blocked = !item.checked && item.signable === false
+              return (
+                <li key={item.key}>
+                  <label className={`flex items-start gap-2 text-xs ${blocked ? 'text-slate-400' : 'text-slate-700'}`}>
+                    <input
+                      type="checkbox"
+                      checked={item.checked}
+                      disabled={readOnly || savingKey != null || blocked}
+                      onChange={(e) => toggle(item.key, e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                    />
+                    <span>
+                      {item.label}
+                      {item.checked && item.checkedByName ? (
+                        <span className="block text-[11px] text-slate-400">Signed by {item.checkedByName}</span>
+                      ) : null}
+                      {item.invalidated ? (
+                        <span className="block text-[11px] text-amber-700">The case changed after this was signed. Review and sign again.</span>
+                      ) : null}
+                      {blocked && item.blockedReason ? (
+                        <span className="block text-[11px] text-rose-600">{item.blockedReason}</span>
+                      ) : null}
+                    </span>
+                  </label>
+                </li>
+              )
+            })}
           </ul>
+          {gateError ? <p className="mt-2 text-xs text-rose-600">{gateError}</p> : null}
           <p className="mt-2 text-[11px] text-slate-400">
-            {gate.complete ? 'Approved for this version. The letter can be finalized.' : 'Every item must be signed before the letter can be finalized.'}
+            {gate.complete
+              ? 'Every attestation is signed for this version. Release still depends on the release status above.'
+              : 'Every item must be signed before the letter can be finalized.'}
           </p>
         </Section>
       ) : null}

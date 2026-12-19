@@ -428,9 +428,14 @@ interface CaseDetailVM {
   stage: string
   caseValue: number
   policyLimit: number | null
+  /** Coverage confirmed by a declarations page. */
+  policyLimitConfirmed: boolean
+  /** The latest attorney-approved demand, else the last demand sent. */
   demand: number | null
+  demandLabel: string
   daysOpen: string
   adjuster: string
+  adjusterContact: string | null
   defendant: string
   defendantCarrier: string
   claimNumber: string
@@ -709,6 +714,11 @@ export default function CaseWorkspacePage() {
     } catch {
       facts = {}
     }
+    // The command center's overview reads the current insurance policy and the
+    // attorney-approved demand, and refreshes after every save. The lead payload
+    // was loaded once (often from the dashboard list), so it only fills in until
+    // the overview arrives.
+    const overview = cc?.caseOverview
     const insuranceRows = Array.isArray(a.insuranceDetails) ? a.insuranceDetails : []
     const defendant =
       facts?.defendant?.name ||
@@ -721,21 +731,17 @@ export default function CaseWorkspacePage() {
       facts?.product?.brand ||
       insuranceRows.find((d: any) => String(d?.insuredParty || '').toLowerCase() === 'defendant')?.insuredName ||
       null
-    const defendantCarrier =
-      insuranceRows.find((d: any) => String(d?.insuredParty || '').toLowerCase() === 'defendant')?.carrierName ||
-      facts?.insurance?.defendant_carrier ||
-      facts?.insurance?.carrier ||
-      null
-    const claimNumber =
-      insuranceRows.find((d: any) => d?.claimNumber)?.claimNumber ||
-      facts?.insurance?.claim_number ||
-      facts?.insurance?.claimNumber ||
-      null
-    const adjusterName =
-      insuranceRows.find((d: any) => d?.adjusterName)?.adjusterName ||
-      facts?.insurance?.adjuster_name ||
-      facts?.insurance?.adjusterName ||
-      null
+    const leadPolicy =
+      insuranceRows.find((d: any) => !d?.archivedAt && String(d?.insuredParty || '').toLowerCase() === 'defendant') ||
+      insuranceRows.find((d: any) => !d?.archivedAt && String(d?.insuredParty || '').toLowerCase() !== 'client')
+    const defendantCarrier = overview
+      ? overview.defendantCarrier
+      : leadPolicy?.carrierName || facts?.insurance?.defendant_carrier || facts?.insurance?.carrier || null
+    const claimNumber = overview ? overview.claimNumber : leadPolicy?.claimNumber || null
+    const adjusterName = overview ? overview.adjuster?.name ?? null : leadPolicy?.adjusterName || null
+    const adjusterContact = overview?.adjuster ? [overview.adjuster.email, overview.adjuster.phone].filter(Boolean).join(' · ') || null : null
+    const approvedDemand = overview?.approvedDemand ?? null
+    const sentDemand = cc?.negotiationSummary?.latestDemand ?? null
     return {
       assessmentId: lead.assessmentId || a.id || null,
       caseName: resolveCaseName(a, 'Client'),
@@ -754,10 +760,13 @@ export default function CaseWorkspacePage() {
       venue: [a.venueCounty, a.venueState].filter(Boolean).join(', ') || '—',
       stage: cc?.stage?.title || STATUS_LABEL[lead.status] || lead.status,
       caseValue,
-      policyLimit: cc?.coverageStory?.policyLimit ?? null,
-      demand: cc?.negotiationSummary?.latestDemand ?? null,
+      policyLimit: overview ? overview.policyLimit : cc?.coverageStory?.policyLimit ?? null,
+      policyLimitConfirmed: Boolean(overview?.policyLimitConfirmed),
+      demand: approvedDemand?.amount ?? sentDemand,
+      demandLabel: approvedDemand ? 'Approved demand' : sentDemand != null ? 'Demand sent' : 'Demand',
       daysOpen: daysOpen(lead.submittedAt || a.createdAt),
-      adjuster: adjusterName || cc?.coverageStory?.label || 'Not yet assigned',
+      adjuster: adjusterName || 'Not yet assigned',
+      adjusterContact,
       defendant: defendant || 'Not yet identified',
       defendantCarrier: defendantCarrier || 'Unknown',
       claimNumber: claimNumber || 'Not yet identified',
@@ -921,8 +930,11 @@ export default function CaseWorkspacePage() {
 
             <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
               <Metric label="Case value (median)" value={detail.caseValue ? money(detail.caseValue) : 'Pending valuation'} accent />
-              <Metric label="Policy limit" value={money(detail.policyLimit)} />
-              <Metric label="Demand" value={money(detail.demand)} />
+              <Metric
+                label={detail.policyLimit != null && !detail.policyLimitConfirmed ? 'Policy limit (unconfirmed)' : 'Policy limit'}
+                value={money(detail.policyLimit)}
+              />
+              <Metric label={detail.demandLabel} value={money(detail.demand)} />
               <Metric label="Days open" value={detail.daysOpen} />
             </div>
 
@@ -957,6 +969,7 @@ export default function CaseWorkspacePage() {
               </span>
               <span>
                 Adjuster: <span className="text-slate-700">{detail.adjuster}</span>
+                {detail.adjusterContact ? <span className="text-slate-400"> · {detail.adjusterContact}</span> : null}
               </span>
             </div>
             {contactNote ? (
@@ -1441,12 +1454,12 @@ function WorkstreamPanel({
           </div>
           <div className="min-w-0">
             <p className={`text-sm font-semibold ${demandReady ? 'text-emerald-800' : 'text-amber-800'}`}>
-              {demandReady ? 'Case is demand-ready' : 'Not demand-ready yet'}
+              {demandReady ? 'Prepared for demand drafting' : 'Not yet prepared for a demand'}
             </p>
             <p className="mt-0.5 text-sm text-slate-600">
               {demandReady
-                ? 'Readiness clears the bar. Assemble specials, liability, and the damages narrative into the package.'
-                : `Readiness is ${readinessScore}%. Close the ${blockers.length} item${blockers.length === 1 ? '' : 's'} below to strengthen the file before sending.`}
+                ? `Case preparation is ${readinessScore}%. Draft the package; release still requires a passing audit and attorney approval.`
+                : `Case preparation is ${readinessScore}%. Close the ${blockers.length} item${blockers.length === 1 ? '' : 's'} below to strengthen the file before drafting.`}
             </p>
           </div>
         </div>
@@ -1457,7 +1470,7 @@ function WorkstreamPanel({
 
         {cc?.readiness ? (
           <MeterCard
-            label="Demand readiness"
+            label="Case preparation"
             percent={readinessScore}
             caption={cc.readiness.label}
             barClass={readinessBar(readinessScore)}

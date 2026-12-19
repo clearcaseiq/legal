@@ -1,13 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('./prisma', () => ({
-  prisma: { $executeRaw: vi.fn(), $queryRaw: vi.fn() },
-}))
+vi.mock('./prisma', () => {
+  const prisma: any = { $executeRaw: vi.fn(), $queryRaw: vi.fn() }
+  prisma.$transaction = vi.fn((fn: any) => fn(prisma))
+  return { prisma }
+})
 vi.mock('./demand-style', () => ({ firmIdForAssessment: vi.fn(async () => 'firm-a') }))
 
 import { prisma } from './prisma'
 import {
   DemandGenerationBusyError,
+  DemandLeaseLostError,
   demandLockName,
   isAutoDraftCoolingDown,
   withDemandGenerationLock,
@@ -72,6 +75,25 @@ describe('withDemandGenerationLock', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('persists only after re-checking its own unexpired lease in the same transaction', async () => {
+    exec.mockResolvedValue(1)
+    const write = vi.fn(async () => 'saved')
+    await withDemandGenerationLock({ assessmentId: 'a1' }, (lease) => lease.persist(write))
+    const [claim, check] = exec.mock.calls
+    expect(sqlOf(check)).toContain('UPDATE scheduler_leases')
+    expect(sqlOf(check)).toContain('"holder" = ?')
+    expect(sqlOf(check)).toContain('"expiresAt" > now()')
+    expect(check[3]).toBe(claim[2])
+    expect(write).toHaveBeenCalledTimes(1)
+  })
+
+  it('writes nothing when the lease was lost before persisting', async () => {
+    exec.mockResolvedValueOnce(1).mockResolvedValueOnce(0).mockResolvedValue(1)
+    const write = vi.fn()
+    await expect(withDemandGenerationLock({ assessmentId: 'a1' }, (lease) => lease.persist(write))).rejects.toBeInstanceOf(DemandLeaseLostError)
+    expect(write).not.toHaveBeenCalled()
   })
 
   it('scopes lease names by tenant so firms never share a key', () => {

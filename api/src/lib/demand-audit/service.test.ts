@@ -11,16 +11,25 @@ const db = vi.hoisted(() => {
     files: [] as any[],
     model: 'ok' as 'ok' | 'hang',
     seq: 0,
+    testDocuments: [] as any[],
   }
 })
 
 const pick = (row: any, select?: Record<string, boolean>) =>
   !select ? row : Object.fromEntries(Object.keys(select).map((k) => [k, row?.[k]]))
 const matches = (row: any, where: any = {}) =>
-  Object.entries(where).every(([k, v]: [string, any]) => (v && typeof v === 'object' && 'in' in v ? v.in.includes(row[k]) : row[k] === v))
+  Object.entries(where).every(([k, v]: [string, any]) =>
+    v instanceof Object && 'in' in v ? v.in.includes(row[k]) : v instanceof Object && 'gt' in v ? row[k] > v.gt : row[k] === v,
+  )
 
+vi.mock('../medical-overview', () => ({ findTestDocuments: async () => db.testDocuments }))
 vi.mock('../prisma', () => ({
   prisma: {
+    $queryRaw: vi.fn(async () => []),
+    $executeRaw: vi.fn(async () => 0),
+    $transaction: vi.fn(async function (this: any, fn: any) {
+      return fn(this)
+    }),
     demandLetter: {
       findUnique: vi.fn(async ({ select }: any) => (db.letter ? pick(db.letter, select) : null)),
     },
@@ -86,7 +95,19 @@ vi.mock('../llm-client', () => ({
   }),
 }))
 
-import { auditView, draftHashOf, latestAudit, releaseDecision, resolveFinding, startDemandAudit } from './service'
+import {
+  DemandAuditBusyError,
+  approvalGateView,
+  attestationRefusal,
+  auditView,
+  currentHashes,
+  draftHashOf,
+  latestAudit,
+  releaseDecision,
+  resolveFinding,
+  startDemandAudit,
+} from './service'
+import { APPROVAL_GATE_ITEMS, updateApprovalGate } from '../super-demand'
 import { CLEAN_LETTER, baseContext, baseFiles } from './fixtures'
 
 const fileRows = () => baseFiles().map((f) => ({ ...f, filePath: f.id, mimetype: 'application/pdf', aiSummary: null }))
@@ -102,6 +123,7 @@ beforeEach(() => {
   db.resolutions = []
   db.seq = 0
   db.model = 'ok'
+  db.testDocuments = []
   db.ctx = baseContext()
   db.files = fileRows()
   db.letter = {
@@ -115,6 +137,9 @@ beforeEach(() => {
     approvedDemandAmount: 25000,
     approvedDraftHash: null,
     approvedSourceHash: null,
+    template: 'standard',
+    approvalChecklist: null,
+    reviewStatus: null,
   }
 })
 
@@ -242,5 +267,83 @@ describe('Demand Quality Audit release gate', () => {
       actor: { isAttorney: true },
     })
     expect(result).toMatchObject({ status: 409 })
+  })
+
+  it('refuses a second audit while one is running', async () => {
+    db.model = 'hang'
+    await startDemandAudit('d1', { id: 'u1' })
+    await expect(startDemandAudit('d1', { id: 'u1' })).rejects.toBeInstanceOf(DemandAuditBusyError)
+    expect(db.audits).toHaveLength(1)
+  })
+})
+
+describe('single release status', () => {
+  const signAll = async () => {
+    const hashes = await currentHashes('d1')
+    const all = Object.fromEntries(APPROVAL_GATE_ITEMS.map((i) => [i.key, true]))
+    db.letter.approvalChecklist = JSON.stringify(updateApprovalGate(db.letter.approvalChecklist, db.letter.currentVersion, all, 'Pat Attorney', hashes!.gateFingerprints))
+  }
+
+  beforeEach(() => {
+    db.letter.template = 'super'
+  })
+
+  it('a passing audit alone does not clear a Super Demand: the approval gate is part of release', async () => {
+    await audit()
+    const before = await releaseDecision('d1')
+    expect(before).toMatchObject({ ok: false, state: 'blocked', action: 'finalize' })
+    expect(before.blockers.map((b) => b.code)).toEqual(['approval_gate'])
+
+    await signAll()
+    expect(await releaseDecision('d1')).toMatchObject({ ok: true, state: 'ready_to_finalize', blockers: [] })
+  })
+
+  it('never reports a cleared state while an AI draft awaits review, findings are open, or the case is test material', async () => {
+    db.letter.reviewStatus = 'pending'
+    db.letter.content = CLEAN_LETTER.replace('Please respond', 'Smith v. Jones, 123 Cal. App. 4th 456 (2004). Please respond')
+    await audit()
+    await signAll()
+    const codes = (await releaseDecision('d1')).blockers.map((b) => b.code)
+    expect(codes).toEqual(expect.arrayContaining(['ai_draft_unreviewed', 'open_findings']))
+
+    db.letter.reviewStatus = 'approved'
+    db.testDocuments = [{ fileId: 'f1' }]
+    const f = db.findings.find((x) => x.ruleId === 'DQA-405')
+    await resolveFinding({ auditId: f.auditId, findingId: f.id, disposition: 'verified_authority', reason: 'Checked on Westlaw; good law and on point.', actor: { isAttorney: true } })
+    const finalize = await releaseDecision('d1', 'finalize')
+    Object.assign(db.letter, { status: 'FINAL', approvedDraftHash: finalize.draftHash, approvedSourceHash: finalize.sourceHash })
+    expect((await releaseDecision('d1')).blockers.map((b) => b.code)).toEqual(['test_documents'])
+  })
+
+  it('refuses an attestation while findings in its scope are open, and allows unrelated ones', async () => {
+    db.letter.content = CLEAN_LETTER.replace('Please respond', 'Smith v. Jones, 123 Cal. App. 4th 456 (2004). Please respond')
+    await audit()
+    const refused = await attestationRefusal('d1', ['exhibits_verified'])
+    expect(refused).toMatchObject({ status: 409, items: [{ key: 'exhibits_verified', openFindings: 1 }] })
+    expect(await attestationRefusal('d1', ['medical_reviewed'])).toBeNull()
+
+    const gate = await approvalGateView('d1')
+    expect(gate?.items.find((i) => i.key === 'exhibits_verified')).toMatchObject({ signable: false, openFindings: 1 })
+    expect(gate?.items.find((i) => i.key === 'medical_reviewed')).toMatchObject({ signable: true })
+  })
+
+  it('refuses every attestation until the current letter has been audited', async () => {
+    expect(await attestationRefusal('d1', ['facts_reviewed'])).toMatchObject({ status: 409 })
+    await audit()
+    db.letter.content = `${CLEAN_LETTER}\nP.S.`
+    expect(await attestationRefusal('d1', ['facts_reviewed'])).toMatchObject({ status: 409 })
+  })
+
+  it('invalidates only the attestations whose data changed', async () => {
+    await audit()
+    await signAll()
+    db.ctx = { ...db.ctx, caseRecord: { ...db.ctx.caseRecord, medical: { ...db.ctx.caseRecord.medical, status: { treatmentStatus: 'treating' } } } }
+    const gate = await approvalGateView('d1')
+    const invalid = gate!.items.filter((i) => i.invalidated).map((i) => i.key)
+    expect(invalid).toEqual(['medical_reviewed', 'confidence_reviewed'])
+    expect(gate!.items.find((i) => i.key === 'exhibits_verified')?.checked).toBe(true)
+    const decision = await releaseDecision('d1')
+    expect(decision.ok).toBe(false)
+    expect(decision.blockers.find((b) => b.code === 'approval_gate')?.message).toMatch(/2 approval-gate items were signed/)
   })
 })

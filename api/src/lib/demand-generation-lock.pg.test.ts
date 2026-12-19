@@ -20,12 +20,14 @@ vi.mock('./prisma', () => ({
   prisma: {
     $executeRaw: (...args: unknown[]) => (next() as any).$executeRaw(...args),
     $queryRaw: (...args: unknown[]) => (next() as any).$queryRaw(...args),
+    $transaction: (fn: any) => (next() as any).$transaction(fn),
   },
 }))
 vi.mock('./demand-style', () => ({ firmIdForAssessment: vi.fn(async () => null) }))
 
 import {
   DemandGenerationBusyError,
+  DemandLeaseLostError,
   demandLockName,
   isAutoDraftCoolingDown,
   startAutoDraftCooldown,
@@ -110,6 +112,62 @@ describe.skipIf(!url)('demand generation lease on Postgres', () => {
     })
     const rows = await db().$queryRaw<{ holder: string }[]>`SELECT "holder" FROM scheduler_leases WHERE "name" = ${name}`
     expect(rows).toEqual([{ holder: 'other-instance' }])
+  })
+
+  // A probe row stands in for the letter a holder would save.
+  const probe = 'demand-probe:case-1'
+  const writeProbe = (tx: any, holder: string) =>
+    tx.$executeRaw`
+      INSERT INTO scheduler_leases ("name", "holder", "expiresAt", "createdAt", "updatedAt")
+      VALUES (${probe}, ${holder}, now() + interval '1 hour', now(), now())`
+  const probeRows = () => db().$queryRaw<{ holder: string }[]>`SELECT "holder" FROM scheduler_leases WHERE "name" = ${probe}`
+
+  it('lets the live holder persist its result', async () => {
+    await withDemandGenerationLock({ assessmentId: 'case-1', tenantId: 'firm-a' }, (lease) => lease.persist((tx) => writeProbe(tx, 'live')))
+    expect(await probeRows()).toEqual([{ holder: 'live' }])
+  })
+
+  it('refuses to persist for a holder whose lease expired and passed to another instance', async () => {
+    const name = demandLockName('firm-a', 'case-1')
+    let outcome: unknown
+    await withDemandGenerationLock({ assessmentId: 'case-1', tenantId: 'firm-a' }, async (lease) => {
+      // This holder stalls past its TTL and a second instance claims the case.
+      await db().$executeRaw`UPDATE scheduler_leases SET "expiresAt" = now() - interval '1 second' WHERE "name" = ${name}`
+      await expect(
+        withDemandGenerationLock({ assessmentId: 'case-1', tenantId: 'firm-a' }, (other) => other.persist((tx) => writeProbe(tx, 'new-holder'))),
+      ).resolves.toBeDefined()
+      outcome = await lease.persist((tx) => writeProbe(tx, 'stale-holder')).catch((e) => e)
+    })
+    expect(outcome).toBeInstanceOf(DemandLeaseLostError)
+    expect(await probeRows()).toEqual([{ holder: 'new-holder' }])
+  })
+
+  it('refuses to persist after the lease expired even if nobody has claimed it yet', async () => {
+    const name = demandLockName('firm-a', 'case-1')
+    const outcome = await withDemandGenerationLock({ assessmentId: 'case-1', tenantId: 'firm-a' }, async (lease) => {
+      await db().$executeRaw`UPDATE scheduler_leases SET "expiresAt" = now() - interval '1 second' WHERE "name" = ${name}`
+      return lease.persist((tx) => writeProbe(tx, 'expired')).catch((e) => e)
+    })
+    expect(outcome).toBeInstanceOf(DemandLeaseLostError)
+    expect(await probeRows()).toEqual([])
+  })
+
+  it('makes a takeover wait until an in-flight persist commits', async () => {
+    const name = demandLockName('firm-a', 'case-1')
+    const order: string[] = []
+    await withDemandGenerationLock({ assessmentId: 'case-1', tenantId: 'firm-a' }, async (lease) => {
+      const writing = lease.persist(async (tx) => {
+        await writeProbe(tx, 'first')
+        // The lease row stays locked while this write is open; a rival's claim must wait.
+        await sleep(300)
+        order.push('first-committed')
+      })
+      await sleep(50)
+      const rival = clients[1].$executeRaw`
+        UPDATE scheduler_leases SET "holder" = 'rival' WHERE "name" = ${name}`.then(() => order.push('rival-claimed'))
+      await Promise.all([writing, rival])
+    })
+    expect(order).toEqual(['first-committed', 'rival-claimed'])
   })
 
   it('shares the auto-draft cooldown across instances without blocking manual generation', async () => {

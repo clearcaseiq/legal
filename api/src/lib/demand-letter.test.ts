@@ -77,6 +77,14 @@ describe('buildDemandLetterSections', () => {
     expect(letter).not.toContain('We represent')
   })
 
+  it('says where the incident happened, never that it happened in the venue county', () => {
+    const located = { ...facts, incident: { ...facts.incident, location: 'Telegraph Ave at 40th St, Oakland, CA' } }
+    const sections = buildDemandLetterSections({ ...baseInput, assessment: { ...assessment, venueCounty: 'San Francisco' }, facts: located })
+    expect(sections.intro).toContain('occurred on or about March 3, 2026, at Telegraph Ave at 40th St, Oakland, CA.')
+    expect(sections.intro).not.toMatch(/County/)
+    expect(buildDemandLetterSections(baseInput).intro).toContain('occurred on or about March 3, 2026. This letter')
+  })
+
   it('totals economic damages and does not print the residual as general damages', () => {
     const sections = buildDemandLetterSections(baseInput)
     const summary = sections.damagesSummary.join('\n')

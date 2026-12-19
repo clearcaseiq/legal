@@ -1262,6 +1262,17 @@ export type CaseCommandCenter = {
     detail: string
     policyLimit: number | null
   }
+  /** Attorney responses only: the header's carrier, claim, limits, adjuster and approved demand. */
+  caseOverview?: {
+    defendantCarrier: string | null
+    claimNumber: string | null
+    policyNumber: string | null
+    policyLimit: number | null
+    policyLimitConfirmed: boolean
+    adjuster: { name: string | null; email: string | null; phone: string | null } | null
+    insuranceSource: 'policy' | 'intake' | null
+    approvedDemand: { amount: number; approvedByName: string | null; approvedAt: string | null; letterStatus: string } | null
+  }
   negotiationSummary: {
     eventCount: number
     latestEventType: string | null
@@ -2876,7 +2887,19 @@ export interface DemandLetter {
 export type DemandTemplate = 'super' | 'standard'
 
 export interface DemandApprovalGate {
-  items: Array<{ key: string; label: string; checked: boolean; checkedByName: string | null; checkedAt: string | null }>
+  items: Array<{
+    key: string
+    label: string
+    checked: boolean
+    checkedByName: string | null
+    checkedAt: string | null
+    /** Signed, but the case data it attests to changed afterwards. */
+    invalidated?: boolean
+    /** Open audit findings this attestation depends on. */
+    openFindings?: number
+    signable?: boolean
+    blockedReason?: string | null
+  }>
   complete: boolean
   signedVersion: number | null
   /** The letter changed after the gate was signed. */
@@ -2922,6 +2945,8 @@ export interface DemandIntelligence {
   statementConfidence: Array<{ key: string; section: string; statement: string; level: DemandConfidenceLevel; basis: string }>
   qualityCheck: Array<{ key: string; label: string; status: 'pass' | 'warn' | 'fail'; detail: string; items?: string[] }>
   approvalGate: DemandApprovalGate
+  /** Release authorization, separate from the preparation score. */
+  release?: DemandRelease
 }
 
 const demandLettersPath = (leadId: string) => `/v1/attorney-dashboard/leads/${leadId}/demand-letters`
@@ -3146,6 +3171,8 @@ export type DemandAuditDisposition = 'attorney_judgment' | 'verified_authority' 
 
 export interface DemandAuditEvidence {
   role: 'support' | 'conflict'
+  /** Absent means a case document. */
+  provenance?: 'document' | 'attorney_record' | 'plaintiff_reported' | 'computed'
   fileId: string | null
   fileName: string | null
   exhibit: number | null
@@ -3180,8 +3207,17 @@ export interface DemandAuditFinding {
   } | null
 }
 
+/**
+ * The one release status for a letter, decided by the API. Every surface that
+ * says whether a demand can be finalized or sent reads this.
+ */
 export interface DemandRelease {
   ok: boolean
+  /** Older API responses predate state/blockers. */
+  state?: 'blocked' | 'ready_to_finalize' | 'ready_to_send' | 'sent'
+  action?: 'finalize' | 'send'
+  letterStatus?: string | null
+  blockers?: Array<{ code: string; message: string }>
   reasons: string[]
   auditId: string | null
   stale: { draft: boolean; sources: boolean; version: boolean }
