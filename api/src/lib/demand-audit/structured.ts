@@ -196,14 +196,30 @@ export function wageFactsIn(text: string): WageFacts {
     }
   }
 
-  const hours = grab(/\((\d{1,3}) hours\)/i) ?? grab(/\btotal(?:ing)? (?:of )?(\d{1,3}) hours\b/i) ?? grab(/\b(\d{1,3}) (?:total )?hours (?:missed|lost|of work)\b/i)
+  const hours =
+    grab(/\btotal hours (?:lost|missed)\s*:?\s*(\d{1,3})\b/i) ??
+    grab(/\((\d{1,3}) hours\)/i) ??
+    grab(/\btotal(?:ing)? (?:of )?(\d{1,3}) hours\b/i) ??
+    grab(/\b(\d{1,3}) (?:total )?hours (?:missed|lost|of work)\b/i)
   if (hours) facts.totalHours = Number(hours[1])
 
+  // "Total wages lost: 68 hours x $42.00 = $2,856.00": the total is the last figure in the phrase, not the rate.
   const total =
-    grab(/total (?:lost wages|wage loss|lost earnings|lost income|wages lost)[^$]{0,40}\$\s?([\d,]+(?:\.\d{2})?)/i) ??
-    grab(/(?:lost wages|wage loss|lost earnings)(?: of| total(?:ing)?| amount(?:ing)? to|:)?[^$.]{0,40}\$\s?([\d,]+(?:\.\d{2})?)/i)
-  if (total) { facts.total = Number(total[1].replace(/,/g, '')); facts.quotes.total = snippet(t, total.index, 160) }
+    grab(/total (?:gross )?(?:lost wages|wage loss|lost earnings|lost income|wages lost)\b([^\n]{0,80})/i) ??
+    grab(/(?:lost wages|wage loss|lost earnings)(?: of| total(?:ing)?| amount(?:ing)? to|:)?([^.]{0,60})/i)
+  if (total) {
+    const figures = dollarsIn(total[1]).filter((d) => !/^\s*(?:per hour|\/\s?h|an hour|hourly)/i.test(total[1].slice(d.index + d.raw.length)))
+    const last = figures[figures.length - 1]
+    if (last) { facts.total = last.value; facts.quotes.total = snippet(t, total.index, 160) }
+  }
   return facts
+}
+
+/** Hours the wage text states besides the shift length and the total, e.g. partial absences for appointments. */
+function otherHoursIn(text: string, facts: WageFacts): boolean {
+  return [...text.matchAll(/\b(\d{1,3})\s+(?:additional\s+|partial\s+|more\s+)?hours?\b/gi)]
+    .map((m) => Number(m[1]))
+    .some((n) => n !== facts.totalHours && n !== facts.hoursPerShift)
 }
 
 const near = (a: number, b: number, tol = 1) => Math.abs(a - b) <= tol
@@ -216,7 +232,8 @@ function wageRule(input: DeterministicInput, out: DraftFinding[]) {
   const { content, ctx, files } = input
   const wageText = sentencesOf(content).filter((s) => WAGE_WORDS.test(s.text))
   if (!wageText.length) return
-  const letter = wageFactsIn(wageText.map((s) => s.text).join(' '))
+  const letterText = wageText.map((s) => s.text).join(' ')
+  const letter = wageFactsIn(letterText)
   const lostWages = totalsOf(ctx).lostWages
   if (letter.total == null && lostWages > 0) letter.total = lostWages
   const claimOf = (quote?: string) => wageText.find((s) => quote && s.text.replace(/\s+/g, ' ').includes(quote.slice(20, 60)))?.text ?? wageText[0].text
@@ -249,7 +266,7 @@ function wageRule(input: DeterministicInput, out: DraftFinding[]) {
   }
 
   const { shifts, hoursPerShift, hourlyRate, totalHours, total } = letter
-  if (shifts != null && hoursPerShift != null && totalHours != null && shifts * hoursPerShift !== totalHours) {
+  if (shifts != null && hoursPerShift != null && totalHours != null && shifts * hoursPerShift !== totalHours && !otherHoursIn(letterText, letter)) {
     out.push({
       ruleId: 'DQA-312',
       key: `wage-hours:${shifts}:${hoursPerShift}:${totalHours}`,
@@ -261,7 +278,7 @@ function wageRule(input: DeterministicInput, out: DraftFinding[]) {
       recommendation: 'Correct the hours or the shift count.',
     })
   }
-  const hours = totalHours ?? (shifts != null && hoursPerShift != null ? shifts * hoursPerShift : null)
+  const hours = totalHours ?? (shifts != null && hoursPerShift != null && !otherHoursIn(letterText, letter) ? shifts * hoursPerShift : null)
   if (hours != null && hourlyRate != null && total != null && !near(hours * hourlyRate, total)) {
     out.push({
       ruleId: 'DQA-312',
@@ -390,7 +407,55 @@ function treatmentStatusRule(input: DeterministicInput, out: DraftFinding[]) {
   }
 }
 
+// ---- the ledger itself -----------------------------------------------------------------------
+
+const SOURCED_CATEGORIES = new Set(['medical', 'lost_wages', 'future_medical'])
+
+/**
+ * Ledger figures with no source document, and ledger lines that restate the
+ * sum of other lines for the same provider and day (the same charges twice).
+ */
+function ledgerRules(input: DeterministicInput, out: DraftFinding[]) {
+  const items = (input.ctx.caseRecord.damageItems ?? []).filter((i) => (Number(i.amount) || 0) > 0)
+  for (const i of items) {
+    if (!SOURCED_CATEGORIES.has(i.category) || i.sourceFileId) continue
+    const amount = Number(i.amount)
+    out.push({
+      ruleId: 'DQA-314',
+      key: `unsourced:${i.category}:${Math.round(amount)}:${isoDay(i.incurredAt as any) || ''}`,
+      source: 'deterministic',
+      title: `${money(amount)} ${i.category === 'lost_wages' ? 'in lost wages' : 'in charges'}${i.provider ? ` (${i.provider})` : ''} has no source document`,
+      detail: `The ledger line \u201c${i.description}\u201d is not linked to a bill, wage record or other document, so the figure cannot be checked against what a document prints.`,
+      support: 'unsupported',
+      recommendation: 'Replace the line by accepting the proposed entry from the bill or wage record, or link the line to its source document.',
+    })
+  }
+  const keyOf = (i: (typeof items)[number]) =>
+    `${i.category}|${String(i.provider || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').slice(0, 2).join(' ')}|${isoDay(i.incurredAt as any) || ''}`
+  const groups = new Map<string, typeof items>()
+  for (const i of items) groups.set(keyOf(i), [...(groups.get(keyOf(i)) ?? []), i])
+  for (const [key, group] of groups) {
+    if (group.length < 3) continue
+    for (const whole of group) {
+      const parts = group.filter((p) => p !== whole)
+      const sum = parts.reduce((s, p) => s + Number(p.amount), 0)
+      if (!near(sum, Number(whole.amount))) continue
+      out.push({
+        ruleId: 'DQA-308',
+        key: `aggregate:${key}:${Math.round(Number(whole.amount))}`,
+        source: 'deterministic',
+        title: `${money(Number(whole.amount))} restates ${parts.length} other ledger lines`,
+        detail: `\u201c${whole.description}\u201d equals the sum of ${parts.map((p) => money(Number(p.amount))).join(' + ')} for the same provider and day, so those charges are counted twice.`,
+        support: 'contradicted',
+        recommendation: 'Delete the summary line or the itemized lines, not both.',
+      })
+      break
+    }
+  }
+}
+
 export function structuredFactRules(input: DeterministicInput, out: DraftFinding[]) {
+  ledgerRules(input, out)
   serviceDateRule(input, out)
   correspondenceDateRule(input, out)
   wageRule(input, out)

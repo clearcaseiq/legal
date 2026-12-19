@@ -69,6 +69,40 @@ describe('lost wages', () => {
   })
 })
 
+describe('wage letters that show their arithmetic', () => {
+  const printed = 'Rate of pay: $42.00 per hour\nScheduled shifts missed in full (8 hours each): 09/15/2026, 09/16/2026, 09/17/2026, 09/21/2026, 09/22/2026, 09/23/2026, 09/24/2026. Hours: 56.\nPartial absences for physical therapy appointments (2 hours each): 09/29/2026, 10/01/2026. Hours: 12.\nTotal hours lost: 68\nTotal wages lost: 68 hours x $42.00 = $2,856.00'
+  it('reads the total as the last figure, not the rate', () => {
+    expect(wageFactsIn(printed)).toMatchObject({ hourlyRate: 42, total: 2856, totalHours: 68, shifts: 7, hoursPerShift: 8 })
+  })
+  it('does not call 7 shifts of 8 hours a conflict with 68 hours when the letter adds partial absences', () => {
+    const letter = withLetter('She missed seven scheduled 8-hour shifts and 12 hours of partial absences for therapy, 68 hours in all, at $42.00 per hour: lost wages of $2,856.', {
+      files: [...baseFiles(), { ...wageFile, ocrText: printed }],
+    })
+    expect(findings(letter, 'DQA-312')).toEqual([])
+  })
+})
+
+describe('the ledger itself', () => {
+  it('flags a medical or wage ledger line with no source document', () => {
+    const ctx = baseContext()
+    ctx.caseRecord.damageItems!.push({ category: 'lost_wages', description: '68 unpaid hours at $42.00/hour', amount: 2856, provider: 'Bright Smile Dental Group' } as any)
+    const f = findings(baseInput({ ctx }), 'DQA-314')
+    expect(f.map((x) => x.title)).toEqual(['$2,856 in lost wages (Bright Smile Dental Group) has no source document'])
+    expect(findingKindOf('DQA-314', f[0].support)).toBe('missing_evidence')
+    expect(findings(baseInput(), 'DQA-314')).toEqual([])
+  })
+  it('flags a summary line that restates itemized lines for the same provider and day', () => {
+    const ctx = baseContext()
+    const base = { category: 'medical', provider: 'Westside Community Hospital', incurredAt: '2026-10-13', sourceFileId: 'f-bills' }
+    ctx.caseRecord.damageItems = [
+      { ...base, description: 'ED visit', amount: 3240 },
+      { ...base, description: 'Cervical X-ray', amount: 780 },
+      { ...base, description: 'ED visit and X-ray', amount: 4020 },
+    ] as any
+    expect(findings(baseInput({ ctx }), 'DQA-308').map((f) => f.key)).toEqual(['aggregate:medical|westside community|2026-10-13:4020'])
+  })
+})
+
 describe('policy limits', () => {
   it('flags a limit no document prints, and passes a documented one', () => {
     expect(findings(withLetter('Your insured carries policy limits of $100,000.'), 'DQA-313').map((f) => f.key)).toEqual(['policy-limit:100000'])

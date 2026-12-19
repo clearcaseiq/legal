@@ -98,6 +98,7 @@ export const DQA_RULES: Record<string, DqaRule> = Object.fromEntries(
     rule('DQA-311', 'Unsupported lost earning capacity', 'critical', 'damages', 'attorney'),
     rule('DQA-312', 'Lost-wage figures do not match the wage records', 'critical', 'damages'),
     rule('DQA-313', 'Policy limit not in the records', 'high', 'damages'),
+    rule('DQA-314', 'Ledger figure with no source document', 'high', 'damages'),
 
     rule('DQA-401', 'Irrelevant exhibit', 'high', 'exhibits'),
     rule('DQA-402', 'Missing cited exhibit', 'high', 'exhibits'),
@@ -158,7 +159,7 @@ export function auditCategoryOf(ruleId: string): AuditCategory {
  */
 export type FindingKind = 'contradicted' | 'unsupported' | 'missing_evidence' | 'attorney_judgment'
 
-const MISSING_EVIDENCE_RULES = new Set(['DQA-202', 'DQA-211', 'DQA-212', 'DQA-213', 'DQA-302', 'DQA-304', 'DQA-307', 'DQA-310', 'DQA-402'])
+const MISSING_EVIDENCE_RULES = new Set(['DQA-202', 'DQA-211', 'DQA-212', 'DQA-213', 'DQA-302', 'DQA-304', 'DQA-307', 'DQA-310', 'DQA-314', 'DQA-402'])
 const JUDGMENT_RULES = new Set(['DQA-104', 'DQA-105', 'DQA-109', 'DQA-206', 'DQA-209', 'DQA-217', 'DQA-306', 'DQA-311', 'DQA-405', 'DQA-406', 'DQA-408', 'DQA-900'])
 const CONTRADICTION_RULES = new Set(['DQA-001', 'DQA-002', 'DQA-003', 'DQA-004', 'DQA-005', 'DQA-010', 'DQA-214', 'DQA-216', 'DQA-301', 'DQA-305', 'DQA-308', 'DQA-312', 'DQA-403'])
 

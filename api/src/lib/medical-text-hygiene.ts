@@ -387,15 +387,20 @@ const LINE_ITEM_RE = new RegExp(
   'g',
 )
 const NOT_A_SERVICE = /\b(total|balance|payment|paid|adjust|write[- ]?off|credit|deductible|copay|insurance|refund)\b/i
+/** "<date> <provider> <description> (CPT <code>) $<amount>": the row printed date first, often wrapped over two lines. */
+const DATE_FIRST_ROW_RE = new RegExp(`(?<![\\d/])(${LINE_DATE})\\s+([A-Z][^$]{2,220}?)\\$\\s?(\\d[\\d,]*(?:\\.\\d{2})?)`, 'g')
+const ANY_LINE_DATE = new RegExp(LINE_DATE)
 
 /**
- * Rows of the shape "<provider> <date> [<CPT>] [description] $<amount>", which
- * is how itemized bills and ledgers print, whether or not the text kept its
- * line breaks. Totals, payments and adjustments are skipped.
+ * Rows of the shape "<provider> <date> [<CPT>] [description] $<amount>" or
+ * "<date> <provider> <description> [(CPT <code>)] $<amount>", which is how
+ * itemized bills and ledgers print, whether or not the text kept its line
+ * breaks. Totals, payments and adjustments are skipped.
  */
 export function extractLineItems(text: string | null | undefined): MedicalLineItem[] {
   const clean = stripBoilerplate(text).replace(/\s+/g, ' ')
   const out: MedicalLineItem[] = []
+  const taken: Array<[number, number]> = []
   for (const m of clean.matchAll(LINE_ITEM_RE)) {
     const quote = m[0].trim()
     if (NOT_A_SERVICE.test(quote)) continue
@@ -404,6 +409,24 @@ export function extractLineItems(text: string | null | undefined): MedicalLineIt
     const amount = Number(m[4].replace(/,/g, ''))
     if (!date || !Number.isFinite(amount) || amount <= 0) continue
     out.push({ date, provider: cleanProviderName(m[1]), code: m[3] || null, amount, quote })
+    taken.push([m.index ?? 0, (m.index ?? 0) + m[0].length])
+  }
+  for (const m of clean.matchAll(DATE_FIRST_ROW_RE)) {
+    const start = m.index ?? 0
+    const end = start + m[0].length
+    const body = m[2]
+    // A body that prints another date runs into the next row.
+    if (ANY_LINE_DATE.test(body) || taken.some(([a, b]) => start < b && end > a)) continue
+    const quote = m[0].trim()
+    if (NOT_A_SERVICE.test(quote)) continue
+    const dateMatch = [...m[1].matchAll(DATE_RE)][0]
+    const date = dateMatch ? isoFromMatch(dateMatch) : null
+    const amount = Number(m[3].replace(/,/g, ''))
+    if (!date || !Number.isFinite(amount) || amount <= 0) continue
+    const name = /^((?:[A-Z][A-Za-z&'.\-]*\s*){1,8})/.exec(body.split(/\s\(|,/)[0])?.[1] ?? null
+    const code = /\b(?:CPT|HCPCS)\s*:?\s*([A-Z]\d{4}|\d{5})\b/.exec(body)?.[1] ?? null
+    out.push({ date, provider: name ? cleanProviderName(name.trim()) : null, code, amount, quote })
+    taken.push([start, end])
   }
   return out
 }

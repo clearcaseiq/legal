@@ -271,6 +271,11 @@ function verifyInsurancePolicy(raw: any, pageText: string, pageNorm: string): Fi
   }
 }
 
+/** A quote without short parenthetical labels and hyphenated surnames, which belong to names rather than to the passage. */
+function withoutNameLabels(quote: string): string {
+  return quote.replace(/\(\s*[A-Za-z][A-Za-z ]{0,30}\)/g, ' ').replace(/\b[A-Z][a-z]+-[A-Z][a-z]+\b/g, ' ')
+}
+
 /**
  * Check a candidate against the page it claims to come from. Returns null when
  * the passage is not on any page; otherwise the candidate with every field the
@@ -320,12 +325,15 @@ export function verifyCandidate(raw: any, pages: PageText[]): CandidateFinding |
   const endDate = isoDate(raw?.endDate)
   const endDateOnPage = endDate ? dateSpellings(endDate).some((form) => containsPhrase(pageNorm, form)) : false
 
-  // A disclaimer or watermark ("example codes for QA extraction") is not care.
-  if (isBoilerplate(quote)) return null
-
   const rawAmount = Number(raw?.amount)
   const amountGiven = raw?.amount != null && raw?.amount !== '' && Number.isFinite(rawAmount) && rawAmount > 0
   const amountOnPage = amountGiven && numbersOn(source.text).some((n) => Math.abs(n - rawAmount) < 0.005)
+  const amountInQuote = amountGiven && numbersOn(quote).some((n) => Math.abs(n - rawAmount) < 0.005)
+
+  // A disclaimer or watermark ("example codes for QA extraction") is not care.
+  // A priced line is not a disclaimer, and a label on a name ("Clinic (fictional)",
+  // "Avery Synthetic-Demo") does not make the passage one.
+  if (!amountInQuote && isBoilerplate(withoutNameLabels(quote))) return null
   if ((kind === 'medical_charge' || kind === 'wage_loss') && !amountOnPage) return null
 
   const pageUpper = source.text.toUpperCase()
@@ -548,7 +556,7 @@ Each finding has:
   "amount": the dollar figure exactly as printed, "billingStatus": billed, paid, outstanding, reduced or written_off,
   "description": a few words naming the service, "confidence": 0 to 1.
 
-Rules: only report what the page prints. Do not calculate, total, estimate or infer. Leave out a field the page does not show. Skip pages about anyone other than the patient, and skip insurance correspondence that documents no treatment or charge. Ignore watermarks, banners, page headers and footers, disclaimers, and any text calling the document a sample, test, demo, simulated, synthetic or fictional: never use them as a provider, diagnosis, date of service or quote. Return {"findings": []} if nothing qualifies.
+Rules: only report what the page prints. Do not calculate, total, estimate or infer. Leave out a field the page does not show. Skip pages about anyone other than the patient, and skip insurance correspondence that documents no treatment or charge. Ignore watermarks, banners, page headers and footers, disclaimers, and any text calling the document a sample, test, demo, simulated, synthetic or fictional: never use them as a provider, diagnosis, date of service or quote. A label attached to a name, such as "(fictional)" after a clinic, is part of the name: still report the row or sentence that names it. Return {"findings": []} if nothing qualifies.
 
 ${body}`
 }
@@ -634,6 +642,44 @@ export function extractChargeLines(pages: PageText[]): unknown[] {
   return out
 }
 
+const WAGE_TOTAL_LINE = /\b(?:total (?:gross )?(?:lost wages|wages lost|wage loss|lost earnings|lost pay)|(?:lost wages|wage loss) total|total amount of lost wages)\b/i
+
+/**
+ * The lost-wage total an employer letter prints, one finding per printed total.
+ * A letter that prints only a rate and hours proposes nothing: the total is the
+ * attorney's to compute and enter, not the reader's.
+ */
+export function extractWageTotals(pages: PageText[]): unknown[] {
+  const out: unknown[] = []
+  for (const p of pages) {
+    for (const rawLine of p.text.split(/\r?\n/)) {
+      const line = rawLine.replace(/\s+/g, ' ').trim()
+      if (!WAGE_TOTAL_LINE.test(line)) continue
+      // "Total wages lost: 68 hours x $42.00 = $2,856.00": the total is the last figure.
+      const amounts = [...line.matchAll(/\$\s?(\d[\d,]*(?:\.\d{2})?)/g)].map((m) => Number(m[1].replace(/,/g, '')))
+      const amount = amounts[amounts.length - 1]
+      if (!amount || amount <= 0) continue
+      out.push({ kind: 'wage_loss', page: p.page, quote: line.slice(0, MAX_QUOTE_CHARS), amount, description: 'Lost wages as stated by the employer', confidence: 0.6 })
+    }
+  }
+  return out
+}
+
+/** Rule candidates the model did not return, so a model that skips a bill row or wage total cannot leave the ledger empty. */
+function addRuleCandidates(model: unknown[], rules: unknown[], pages: PageText[]): unknown[] {
+  const verifiedModel = model.map((r) => verifyCandidate(r, pages)).filter((c): c is CandidateFinding => c !== null)
+  const key = (c: CandidateFinding) => `${c.kind}|${c.data.date || ''}|${c.data.amount != null ? c.data.amount.toFixed(2) : ''}`
+  const have = new Set(verifiedModel.map(key))
+  const extra = rules.filter((r) => {
+    const c = verifyCandidate(r, pages)
+    if (!c || (c.kind !== 'medical_charge' && c.kind !== 'wage_loss')) return false
+    if (have.has(key(c))) return false
+    have.add(key(c))
+    return true
+  })
+  return [...model, ...extra]
+}
+
 /** A passage of at most ~200 characters around `index`, cut at word boundaries. */
 function passageAround(text: string, index: number, length: number): string {
   const start = Math.max(0, text.lastIndexOf(' ', Math.max(0, index - 80)) + 1)
@@ -648,6 +694,7 @@ function passageAround(text: string, index: number, length: number): string {
  * prints, quoting the passage around the date, at low confidence.
  */
 export function extractRuleFindings(pages: PageText[], category: string): unknown[] {
+  if (category === 'wage_verification') return extractWageTotals(pages)
   if (category !== 'bills' && category !== 'medical_records') return []
   const out: unknown[] = []
   for (const p of pages) {
@@ -795,6 +842,9 @@ export async function generateDocumentFindings(fileId: string, pages: PageText[]
   try {
     if (useModel) {
       ;({ candidates: raw, chunks, documentProviders } = await extractWithModel(pages, target))
+      if (file.category === 'bills' || file.category === 'wage_verification') {
+        raw = addRuleCandidates(raw, extractRuleFindings(pages, file.category), pages)
+      }
     } else if (groupOf(file.category) === 'medical') {
       raw = extractRuleFindings(pages, file.category)
     }
