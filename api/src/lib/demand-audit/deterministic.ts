@@ -7,6 +7,7 @@
 import { isHardIdentityMismatch, parseIdentityCheck } from '../claimant-identity-check'
 import {
   PLACEHOLDER_PATTERNS,
+  SUPER_DEMAND_CONFIDENTIAL,
   diagnosesOf,
   incidentDateOf,
   pinpointCitations,
@@ -15,6 +16,8 @@ import {
   treatmentVisits,
   type SuperDemandContext,
 } from '../super-demand'
+import { normalizeCaCounty } from '../ca-counties'
+import { incidentPlace, venueConflicts } from '../venue-consistency'
 import type { AuditEvidence, DraftFinding } from './rules'
 import {
   US_STATES,
@@ -67,6 +70,8 @@ const INCIDENT_WORDS = /\b(accident|collision|crash|incident|wreck|date of loss|
 const TREATMENT_WORDS = /\b(treat|visit|seen|presented|underwent|therapy|appointment|exam|admitted|discharged|follow-?up|imaging|mri|x-?ray|ct scan)\w*/i
 const FUTURE_WORDS = /\b(schedul|upcoming|will\b|plann|future|anticipat|recommend|expect|pending|set for|due\b|projected|estimated)/i
 const STOP_DX = new Set(['with', 'without', 'initial', 'encounter', 'unspecified', 'subsequent', 'sequela', 'other', 'region', 'level', 'site', 'part', 'and', 'the', 'left', 'right', 'acute'])
+/** Real abbreviations with no vowel, common in addresses and provider names. */
+const VOWELLESS_WORDS = new Set(['blvd', 'bldg', 'mgmt', 'hwys', 'pkwy', 'ctrs', 'dept'])
 
 function exhibitOfFile(ctx: SuperDemandContext, fileId: string | null | undefined): number | null {
   if (!fileId) return null
@@ -348,6 +353,38 @@ function identifierRules(input: DeterministicInput, out: DraftFinding[]) {
     }
   }
 
+  const incidentLocation = ctx.facts?.incident?.location
+  for (const c of venueConflicts({ incidentLocation, venueState: input.venueState, venueCounty: ctx.assessment.venueCounty })) {
+    out.push({
+      ruleId: 'DQA-008',
+      key: c.key,
+      source: 'deterministic',
+      title: c.title,
+      detail: c.detail,
+      recommendation: 'Confirm the venue on the case. If it is right, resolve this finding with the basis for venue.',
+    })
+  }
+  const place = incidentPlace(incidentLocation)
+  if (place.county) {
+    const own = place.county.toLowerCase()
+    for (const s of sentencesOf(content)) {
+      if (!/\b(occurred|happened|took place|arising from)\b/i.test(s.text)) continue
+      for (const m of s.text.matchAll(/\b((?:[A-Z][a-z]+\s){0,2}[A-Z][a-z]+)\s+County\b/g)) {
+        const named = normalizeCaCounty(m[1]) ?? m[1]
+        if (named.toLowerCase() === own) continue
+        out.push({
+          ruleId: 'DQA-008',
+          key: `letter-place:${named.toLowerCase()}`,
+          source: 'deterministic',
+          title: `The letter places the incident in ${named} County`,
+          detail: `The incident location on the case is "${incidentLocation}", which is in ${place.county} County.`,
+          claim: s.text,
+          recommendation: 'State where the incident happened. Do not describe the venue as the place of the incident.',
+        })
+      }
+    }
+  }
+
   if (input.sol.status === 'unknown') {
     out.push({
       ruleId: 'DQA-009',
@@ -441,6 +478,18 @@ function liabilityRules(input: DeterministicInput, out: DraftFinding[]) {
   }
 }
 
+/**
+ * Whether the letter names a provider by its leading words: "Providence St.
+ * Joseph" as written, or "Providence Joseph" if the letter drops the short word.
+ */
+function mentionsProvider(letterNorm: string, provider: string): boolean {
+  const words = norm(provider).split(' ').filter(Boolean)
+  const significant = words.map((w, i) => ({ w, i })).filter(({ w }) => w.length > 2).slice(0, 2)
+  if (!significant.length) return true
+  const leading = words.slice(0, significant[significant.length - 1].i + 1).join(' ')
+  return hasPhrase(letterNorm, leading) || hasPhrase(letterNorm, significant.map(({ w }) => w).join(' '))
+}
+
 function medicalRules(input: DeterministicInput, out: DraftFinding[]) {
   const { content, ctx } = input
   const letter = norm(content)
@@ -451,7 +500,7 @@ function medicalRules(input: DeterministicInput, out: DraftFinding[]) {
     if (key && !providers.has(key)) providers.set(key, e.provider)
   }
   for (const [key, name] of providers) {
-    if (hasPhrase(letter, key)) continue
+    if (mentionsProvider(letter, name)) continue
     out.push({
       ruleId: 'DQA-202',
       key: `encounter:${key}`,
@@ -473,6 +522,8 @@ function medicalRules(input: DeterministicInput, out: DraftFinding[]) {
       recommendation: 'Explain the gap (scheduling, insurance, home care) before the adjuster raises it.',
     })
   }
+
+  mmiConflictRule(input, out)
 
   for (const dx of diagnosesOf(ctx)) {
     const words = norm(dx.replace(/\([^)]*\)/g, ''))
@@ -500,6 +551,51 @@ function medicalRules(input: DeterministicInput, out: DraftFinding[]) {
       recommendation: 'Describe the symptom and how it limits the client.',
     })
   }
+}
+
+export const MMI_CLAIM = /\bmaximum medical improvement\b|\bMMI\b/i
+/** What a record says when the condition is still changing on or after the MMI date. */
+const STILL_CHANGING = /\b(resolving|improving|worsening|progressing|ongoing|continu\w*|not (?:yet )?at (?:mmi|maximum medical improvement))\b/i
+
+/**
+ * The letter states MMI, but the record shows care after the MMI date, a
+ * condition still changing on it, or the Medical tab still says "treating".
+ * Which governs is an attorney's call; it must be made in writing.
+ */
+function mmiConflictRule(input: DeterministicInput, out: DraftFinding[]) {
+  const { content, ctx, files } = input
+  const status = ctx.caseRecord.medical?.status
+  if (!status?.mmi || !MMI_CLAIM.test(content)) return
+  const entries = (ctx.caseRecord.medical?.entries ?? []).filter((e) => !e.isFuture && isoDay(e.startDate))
+  const lastDay = entries.map((e) => isoDay(e.endDate) ?? isoDay(e.startDate)!).sort().pop() ?? null
+  const mmiDay = isoDay(status.mmiDate) ?? lastDay
+  if (!mmiDay) return
+  const conflicts: string[] = []
+  const evidence: AuditEvidence[] = []
+  for (const e of entries) {
+    const end = isoDay(e.endDate) ?? isoDay(e.startDate)!
+    const text = `${e.diagnosis ?? ''} ${e.sourceQuote ?? ''}`
+    if (end > mmiDay) conflicts.push(`${e.provider} records care through ${longDay(end)}, after the MMI date`)
+    else if (end === mmiDay && STILL_CHANGING.test(text)) conflicts.push(`the ${longDay(end)} record from ${e.provider} reads \u201c${(e.diagnosis || e.sourceQuote || '').trim()}\u201d`)
+    else continue
+    if (e.sourceFileId) evidence.push(evidenceFrom(ctx, files, 'conflict', e.sourceFileId, e.sourcePage, (e.sourceQuote || e.diagnosis || '').slice(0, 400)))
+  }
+  if (status.treatmentStatus === 'treating' || (status as { stillTreating?: boolean }).stillTreating) {
+    conflicts.push('the Medical tab says the client is still treating')
+  }
+  if (!conflicts.length) return
+  out.push({
+    ruleId: 'DQA-214',
+    key: `mmi:${mmiDay}`,
+    source: 'deterministic',
+    title: `MMI on ${longDay(mmiDay)} conflicts with the medical record`,
+    detail: `The letter states maximum medical improvement, but ${conflicts.join('; ')}.`,
+    claim: sentencesOf(content).find((s) => MMI_CLAIM.test(s.text))?.text ?? null,
+    support: 'contradicted',
+    evidence,
+    recommendation:
+      'Confirm MMI with the treating provider\u2019s record and resolve this finding with that basis, or correct the MMI status on the Medical tab and regenerate.',
+  })
 }
 
 /**
@@ -546,7 +642,7 @@ function damagesRules(input: DeterministicInput, out: DraftFinding[]) {
 
   if (items.length) {
     const sum = items.reduce((s, i) => s + (Number(i.amount) || 0), 0)
-    const accounted = totals.medical + totals.futureMedical + totals.lostWages + totals.otherEconomic
+    const accounted = totals.medical + totals.futureMedical + totals.lostWages + totals.earningCapacity + totals.otherEconomic
     if (Math.abs(sum - accounted) > 1) {
       out.push({
         ruleId: 'DQA-301',
@@ -581,7 +677,7 @@ function damagesRules(input: DeterministicInput, out: DraftFinding[]) {
   }
   const letterNorm = norm(content)
   for (const [key, row] of providerTotals) {
-    if (row.amount <= 0 || hasPhrase(letterNorm, key)) continue
+    if (row.amount <= 0 || mentionsProvider(letterNorm, row.name)) continue
     out.push({
       ruleId: 'DQA-302',
       key: `charges:${key}`,
@@ -679,6 +775,24 @@ function damagesRules(input: DeterministicInput, out: DraftFinding[]) {
     }
   }
 
+  const capacityItems = items.filter((i) => i.category === 'lost_earning_capacity')
+  const unsourcedCapacity = capacityItems.length
+    ? capacityItems.filter((i) => !i.sourceFileId).reduce((s, i) => s + (Number(i.amount) || 0), 0)
+    : totals.earningCapacity
+  if (totals.earningCapacity > 0 && unsourcedCapacity > 0) {
+    out.push({
+      ruleId: 'DQA-311',
+      // The amount is part of the identity, so an approval covers this figure only.
+      key: `capacity-unsupported:${Math.round(unsourcedCapacity)}`,
+      source: 'deterministic',
+      title: `${money(unsourcedCapacity)} in lost earning capacity has no source`,
+      detail: 'No vocational, medical or employer record on the case supports this earning-capacity figure.',
+      support: 'unsupported',
+      recommendation:
+        'Link the record that supports the figure to the ledger line, remove it, or approve it as attorney judgment with your reasoning.',
+    })
+  }
+
   const seen = new Map<string, number>()
   for (const i of items) {
     const when = isoDay(i.incurredAt as any) || ''
@@ -704,6 +818,8 @@ function damagesRules(input: DeterministicInput, out: DraftFinding[]) {
   }
   for (const n of [
     totals.medical, totals.futureMedical, totals.lostWages, totals.earningCapacity, totals.otherEconomic,
+    // The generated letter never prints totals.general, but an attorney may state
+    // a general-damages figure equal to the demand less economic damages.
     totals.specials, totals.general, totals.demand, ctx.ledger.totalBilled, input.targetAmount, input.approvedDemandAmount,
   ]) add(n)
   for (const i of items) {
@@ -816,7 +932,25 @@ function exhibitRules(input: DeterministicInput, out: DraftFinding[]) {
 
 const CASE_NAME = /\b([A-Z][A-Za-z'&.-]+(?:\s+[A-Z][A-Za-z'&.-]+){0,4}\s+v\.\s+[A-Z][A-Za-z'&.-]+(?:\s+(?:[A-Z][A-Za-z'&.-]+|of|the|and|&)){0,5})(,?\s*\(?\d{1,4}\s+[A-Z][A-Za-z.\s]{1,25}?(?:\s?\d(?:d|th|nd|rd))?\s+\d{1,5}\b(?:,\s*\d{1,5})?(?:\s*\([^)]{0,30}\d{4}\))?)?/g
 const REPORTER = /\b\d{1,4}\s+(?:U\.S\.|S\.\s?Ct\.|L\.\s?Ed\.(?:\s?2d)?|F\.(?:\s?Supp\.)?(?:\s?(?:2d|3d|4th))?|Cal\.(?:\s?App\.)?(?:\s?(?:2d|3d|4th|5th))?|Cal\.\s?Rptr\.(?:\s?(?:2d|3d))?|N\.[EWY]\.(?:\s?(?:2d|3d))?|So\.(?:\s?(?:2d|3d))?|P\.(?:\s?(?:2d|3d))?|A\.(?:\s?(?:2d|3d))?|S\.[EW]\.(?:\s?2d)?)\s+\d{1,5}\b/g
-const STATUTE = /\b(?:(?:[A-Z][a-z]*\.|Vehicle|Civil|Penal|Insurance|Government|Health|Safety|Evidence|Business|Labor|Procedure|Revised|Transportation|Traffic|and|&)\s+){0,5}(?:Code|Stat(?:utes)?\.?|U\.S\.C\.|C\.F\.R\.|Rev\.\s?Stat\.)\s*(?:Ann\.\s*)?(?:§+|sec(?:tion)?\.?)\s*[\d][\d.:()a-z-]*/gi
+const STATUTE = /\b(?:(?:[A-Z][a-z]*\.|Vehicle|Civil|Penal|Insurance|Government|Health|Safety|Evidence|Business|Labor|Procedure|Revised|Transportation|Traffic|and|&)\s+){0,5}(?:Code|Stat(?:utes)?\.?|U\.S\.C\.|C\.F\.R\.|Rev\.\s?Stat\.)\s*(?:Ann\.\s*)?(?:§+|sec(?:tion)?\.?)\s*[\d][\d.:()a-z-]*(?:\s*(?:,|and|&)\s*\d[\d.:()a-z-]*)*/gi
+
+const COURT_RULE = /\b(?:Fed\.\s?R\.\s?(?:Evid|Civ\.\s?P|App\.\s?P)\.|Cal\.\s?Rules\s+of\s+Court,?\s+rule)\s*\d+(?:\.\d+)?(?:\([a-z0-9]+\))*/g
+
+/**
+ * Fixed legends the product prints on every letter. Their citations were
+ * checked once for the single proposition each legend states; the same
+ * authority cited anywhere else in the letter is still flagged.
+ */
+const VERIFIED_LEGENDS = [SUPER_DEMAND_CONFIDENTIAL]
+
+function inVerifiedLegend(content: string, index: number): boolean {
+  return VERIFIED_LEGENDS.some((legend) => {
+    for (let at = content.indexOf(legend); at >= 0; at = content.indexOf(legend, at + 1)) {
+      if (index >= at && index < at + legend.length) return true
+    }
+    return false
+  })
+}
 
 /** Case names, reporter citations and statutes the letter relies on. */
 export function legalAuthoritiesIn(content: string): Array<{ text: string; index: number }> {
@@ -830,12 +964,14 @@ export function legalAuthoritiesIn(content: string): Array<{ text: string; index
   for (const m of content.matchAll(CASE_NAME)) add(m[0], m.index ?? 0)
   for (const m of content.matchAll(REPORTER)) add(m[0], m.index ?? 0)
   for (const m of content.matchAll(STATUTE)) add(m[0], m.index ?? 0)
+  for (const m of content.matchAll(COURT_RULE)) add(m[0], m.index ?? 0)
   return found.sort((a, b) => a.index - b.index)
 }
 
 function textRules(input: DeterministicInput, out: DraftFinding[]) {
   const { content } = input
   for (const a of legalAuthoritiesIn(content)) {
+    if (inVerifiedLegend(content, a.index)) continue
     out.push({
       ruleId: 'DQA-405',
       key: `authority:${norm(a.text)}`,
@@ -883,7 +1019,7 @@ function textRules(input: DeterministicInput, out: DraftFinding[]) {
   }
   for (const line of content.split('\n')) {
     const words = line.match(/\b[a-z]{4,}\b/gi) || []
-    const odd = words.filter((w) => !/[aeiouy]/i.test(w) || /[bcdfghjklmnpqrstvwxz]{5,}/i.test(w))
+    const odd = words.filter((w) => !VOWELLESS_WORDS.has(w.toLowerCase()) && (!/[aeiouy]/i.test(w) || /[bcdfghjklmnpqrstvwxz]{5,}/i.test(w)))
     if (odd.length >= 2 && odd.length / Math.max(words.length, 1) >= 0.25) {
       out.push({
         ruleId: 'DQA-407',
@@ -898,8 +1034,29 @@ function textRules(input: DeterministicInput, out: DraftFinding[]) {
   }
 }
 
+/**
+ * What the draft left out of the letter because the record did not support it.
+ * Comparative fault is not here: DQA-105 checks the letter text for it.
+ */
+const GAP_RULES: Record<string, string> = {
+  liability_theory_missing: 'DQA-109',
+  injuries_undocumented: 'DQA-211',
+  treatment_chronology_missing: 'DQA-212',
+  impact_evidence_missing: 'DQA-213',
+  medical_specials_missing: 'DQA-310',
+}
+
+function gapRules(input: DeterministicInput, out: DraftFinding[]) {
+  for (const gap of input.ctx.sections.gaps ?? []) {
+    const ruleId = GAP_RULES[gap.key]
+    if (!ruleId) continue
+    out.push({ ruleId, key: `gap:${gap.key}`, source: 'deterministic', title: gap.title, detail: gap.detail })
+  }
+}
+
 export function runDeterministicRules(input: DeterministicInput): DraftFinding[] {
   const out: DraftFinding[] = []
+  gapRules(input, out)
   identityRules(input, out)
   chronologyRules(input, out)
   identifierRules(input, out)

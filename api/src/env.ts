@@ -35,6 +35,17 @@ export const ENV = {
    */
   OPENAI_WRITING_MODEL: process.env.OPENAI_WRITING_MODEL,
   /**
+   * Demand-letter narration. When unset, falls back to OPENAI_WRITING_MODEL,
+   * then OPENAI_PLANNING_MODEL, so existing deployments keep working unchanged.
+   */
+  OPENAI_DEMAND_MODEL: process.env.OPENAI_DEMAND_MODEL,
+  /** Second try for demand narration. When unset, OPENAI_ANALYSIS_MODEL. */
+  OPENAI_DEMAND_FALLBACK_MODEL: process.env.OPENAI_DEMAND_FALLBACK_MODEL,
+  /** SDK retries per demand model (transient errors only). Bounded to 0-2. */
+  OPENAI_DEMAND_MAX_RETRIES: Math.min(2, Math.max(0, Number(process.env.OPENAI_DEMAND_MAX_RETRIES ?? 1) || 0)),
+  /** Per-call timeout for demand narration. */
+  OPENAI_DEMAND_TIMEOUT_MS: Math.max(5_000, Number(process.env.OPENAI_DEMAND_TIMEOUT_MS ?? 60_000) || 60_000),
+  /**
    * When true (default), GPT may adapt the firm workflow snapshot to the case
    * at apply-time (and via the manual adapt endpoint). Fail-safe: blueprint
    * snapshot is kept unchanged if the call fails.

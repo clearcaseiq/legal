@@ -326,8 +326,9 @@ import {
   draftDemandForAssessment,
   saveDemandVersion,
 } from '../lib/demand-drafting'
+import { DemandGenerationBusyError, DemandLeaseLostError, withDemandGenerationLock } from '../lib/demand-generation-lock'
 import { SUPER_DEMAND_TEMPLATE, summarizeApprovalGate, updateApprovalGate } from '../lib/super-demand'
-import { releaseDecision } from '../lib/demand-audit/service'
+import { approvalGateView, attestationRefusal, currentHashes, releaseDecision } from '../lib/demand-audit/service'
 import { defaultBatesPrefix, demandExhibitCandidates, formatBates } from '../lib/demand-pdf-package'
 import {
   enqueueDemandPackage,
@@ -19218,43 +19219,47 @@ router.post('/leads/:leadId/command-center/copilot', authMiddleware, async (req:
         })
       }
 
-      const drafted = await draftDemandForAssessment({
-        assessmentId: auth.lead.assessmentId,
-        useAi: true,
-        guidance: result.action.guidance,
-      })
-      if (!drafted) {
-        return res.status(404).json({ error: 'Case not found' })
-      }
-
-      const actorName = requestActorName(req.user)
-      const byAi = drafted.source === 'ai'
-      const letter = await prisma.demandLetter.create({
-        data: {
+      const generated = await withDemandGenerationLock({ assessmentId: auth.lead.assessmentId }, async (lease) => {
+        const drafted = await draftDemandForAssessment({
           assessmentId: auth.lead.assessmentId,
-          targetAmount: drafted.targetAmount,
-          recipient: JSON.stringify(drafted.recipient),
-          content: drafted.content,
-          status: 'DRAFT',
-          origin: byAi ? 'ai' : 'attorney',
-          contentSource: drafted.source,
-          template: drafted.template,
-          demandStyleId: drafted.demandStyleId,
-          createdById: req.user?.id || null,
-          createdByName: byAi ? AI_AUTHOR_NAME : actorName,
-          updatedByName: byAi ? AI_AUTHOR_NAME : actorName,
-          versions: {
-            create: {
-              version: 1,
-              content: drafted.content,
-              source: drafted.source,
-              authorName: byAi ? AI_AUTHOR_NAME : actorName,
-              authorId: byAi ? null : req.user?.id || null,
+          useAi: true,
+          guidance: result.action!.guidance,
+        })
+        if (!drafted) return null
+        const actorName = requestActorName(req.user)
+        const byAi = drafted.source === 'ai'
+        const letter = await lease.persist((tx) => tx.demandLetter.create({
+          data: {
+            assessmentId: auth.lead.assessmentId,
+            targetAmount: drafted.targetAmount,
+            recipient: JSON.stringify(drafted.recipient),
+            content: drafted.content,
+            status: 'DRAFT',
+            origin: byAi ? 'ai' : 'attorney',
+            contentSource: drafted.source,
+            template: drafted.template,
+            demandStyleId: drafted.demandStyleId,
+            createdById: req.user?.id || null,
+            createdByName: byAi ? AI_AUTHOR_NAME : actorName,
+            updatedByName: byAi ? AI_AUTHOR_NAME : actorName,
+            versions: {
+              create: {
+                version: 1,
+                content: drafted.content,
+                source: drafted.source,
+                authorName: byAi ? AI_AUTHOR_NAME : actorName,
+                authorId: byAi ? null : req.user?.id || null,
+              },
             },
           },
-        },
-        select: demandLetterSelect,
+          select: demandLetterSelect,
+        }))
+        return { drafted, letter }
       })
+      if (!generated) {
+        return res.status(404).json({ error: 'Case not found' })
+      }
+      const { drafted, letter } = generated
 
       await writeAutomationAudit({
         userId: req.user?.id,
@@ -19281,6 +19286,7 @@ router.post('/leads/:leadId/command-center/copilot', authMiddleware, async (req:
       source: result.source,
     })
   } catch (error: any) {
+    if (error instanceof DemandGenerationBusyError || error instanceof DemandLeaseLostError) return res.status(409).json({ error: error.message })
     logger.error('Failed to answer command center copilot', { error: error.message, leadId: req.params.leadId })
     res.status(500).json({ error: 'Failed to answer command center copilot' })
   }
@@ -19625,50 +19631,55 @@ router.post('/leads/:leadId/demand-letters', authMiddleware, firmGate('demand'),
           }
         : undefined
 
-    const drafted = await draftDemandForAssessment({
-      assessmentId: lead.assessmentId,
-      useAi,
-      targetAmount,
-      recipient,
-      guidance,
-      template: req.body?.template === 'standard' ? 'standard' : 'super',
-      demandStyleId: demandStyleChoice(req.body?.demandStyleId),
-    })
-    if (!drafted) {
-      return res.status(404).json({ error: 'Case not found' })
-    }
-
-    const actorName = requestActorName(req.user)
-    const byAi = drafted.source === 'ai'
-    const letter = await prisma.demandLetter.create({
-      data: {
+    const generated = await withDemandGenerationLock({ assessmentId: lead.assessmentId }, async (lease) => {
+      const drafted = await draftDemandForAssessment({
         assessmentId: lead.assessmentId,
-        title: typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 200) || null : null,
-        targetAmount: drafted.targetAmount,
-        recipient: JSON.stringify(drafted.recipient),
-        content: drafted.content,
-        status: 'DRAFT',
-        origin: byAi ? 'ai' : 'attorney',
-        contentSource: drafted.source,
-        template: drafted.template,
-        demandStyleId: drafted.demandStyleId,
-        createdById: req.user?.id || null,
-        // Rose gets the credit when she wrote the prose, so the case workspace
-        // shows AI work as AI work rather than crediting whoever clicked.
-        createdByName: byAi ? AI_AUTHOR_NAME : actorName,
-        updatedByName: byAi ? AI_AUTHOR_NAME : actorName,
-        versions: {
-          create: {
-            version: 1,
-            content: drafted.content,
-            source: drafted.source,
-            authorName: byAi ? AI_AUTHOR_NAME : actorName,
-            authorId: byAi ? null : req.user?.id || null,
+        useAi,
+        targetAmount,
+        recipient,
+        guidance,
+        template: req.body?.template === 'standard' ? 'standard' : 'super',
+        demandStyleId: demandStyleChoice(req.body?.demandStyleId),
+      })
+      if (!drafted) return null
+
+      const actorName = requestActorName(req.user)
+      const byAi = drafted.source === 'ai'
+      const letter = await lease.persist((tx) => tx.demandLetter.create({
+        data: {
+          assessmentId: lead.assessmentId,
+          title: typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 200) || null : null,
+          targetAmount: drafted.targetAmount,
+          recipient: JSON.stringify(drafted.recipient),
+          content: drafted.content,
+          status: 'DRAFT',
+          origin: byAi ? 'ai' : 'attorney',
+          contentSource: drafted.source,
+          template: drafted.template,
+          demandStyleId: drafted.demandStyleId,
+          createdById: req.user?.id || null,
+          // Rose gets the credit when she wrote the prose, so the case workspace
+          // shows AI work as AI work rather than crediting whoever clicked.
+          createdByName: byAi ? AI_AUTHOR_NAME : actorName,
+          updatedByName: byAi ? AI_AUTHOR_NAME : actorName,
+          versions: {
+            create: {
+              version: 1,
+              content: drafted.content,
+              source: drafted.source,
+              authorName: byAi ? AI_AUTHOR_NAME : actorName,
+              authorId: byAi ? null : req.user?.id || null,
+            },
           },
         },
-      },
-      select: demandLetterSelect,
+        select: demandLetterSelect,
+      }))
+      return { drafted, letter }
     })
+    if (!generated) {
+      return res.status(404).json({ error: 'Case not found' })
+    }
+    const { drafted, letter } = generated
 
     await writeAutomationAudit({
       userId: req.user?.id,
@@ -19681,6 +19692,7 @@ router.post('/leads/:leadId/demand-letters', authMiddleware, firmGate('demand'),
 
     res.status(201).json(serializeDemandLetter(letter))
   } catch (error: any) {
+    if (error instanceof DemandGenerationBusyError || error instanceof DemandLeaseLostError) return res.status(409).json({ error: error.message })
     logger.error('Failed to draft demand letter', { error: error.message, leadId: req.params.leadId })
     res.status(500).json({ error: 'Failed to draft demand letter' })
   }
@@ -19924,30 +19936,42 @@ router.post('/leads/:leadId/demand-letters/:demandId/regenerate', authMiddleware
         : existing.template === SUPER_DEMAND_TEMPLATE
           ? 'super'
           : 'standard'
-    const drafted = await draftDemandForAssessment({
-      assessmentId: lead.assessmentId,
-      useAi: req.body?.useAi !== false,
-      targetAmount: existing.targetAmount,
-      recipient: parseDemandRecipient(existing.recipient),
-      guidance,
-      template,
-      demandStyleId: styleChoice,
+    const drafted = await withDemandGenerationLock({ assessmentId: lead.assessmentId }, async (lease) => {
+      const result = await draftDemandForAssessment({
+        assessmentId: lead.assessmentId,
+        useAi: req.body?.useAi !== false,
+        targetAmount: existing.targetAmount,
+        recipient: parseDemandRecipient(existing.recipient),
+        guidance,
+        template,
+        demandStyleId: styleChoice,
+      })
+      if (!result) return null
+      return lease.persist(async (tx) => {
+        // Finalized while we were drafting: a letter already approved is never rewritten.
+        const current = await tx.demandLetter.findUnique({ where: { id: existing.id }, select: { status: true } })
+        if (current?.status !== 'DRAFT') return 'finalized' as const
+        await saveDemandVersion({ demandLetterId: existing.id, content: result.content, source: result.source, db: tx })
+        if (result.template !== existing.template || result.demandStyleId !== (existing.demandStyleId ?? null)) {
+          await tx.demandLetter.update({
+            where: { id: existing.id },
+            data: { template: result.template, demandStyleId: result.demandStyleId },
+          })
+        }
+        return result
+      })
     })
     if (!drafted) {
       return res.status(404).json({ error: 'Case not found' })
     }
-
-    await saveDemandVersion({ demandLetterId: existing.id, content: drafted.content, source: drafted.source })
-    if (drafted.template !== existing.template || drafted.demandStyleId !== (existing.demandStyleId ?? null)) {
-      await prisma.demandLetter.update({
-        where: { id: existing.id },
-        data: { template: drafted.template, demandStyleId: drafted.demandStyleId },
-      })
+    if (drafted === 'finalized') {
+      return res.status(409).json({ error: 'This letter was finalized while it was being regenerated' })
     }
 
     const letter = await prisma.demandLetter.findUnique({ where: { id: existing.id }, select: demandLetterSelect })
     res.json(serializeDemandLetter(letter))
   } catch (error: any) {
+    if (error instanceof DemandGenerationBusyError || error instanceof DemandLeaseLostError) return res.status(409).json({ error: error.message })
     logger.error('Failed to regenerate demand letter', { error: error.message, demandId: req.params.demandId })
     res.status(500).json({ error: 'Failed to regenerate demand letter' })
   }
@@ -20037,6 +20061,10 @@ router.post('/leads/:leadId/demand-letters/:demandId/approve', authMiddleware, f
     if (existing.reviewStatus !== 'pending') {
       return res.status(400).json({ error: 'This letter is not awaiting review' })
     }
+    // Clearing the hold, and any medical override recorded with it, is attorney review.
+    if (!attorney) {
+      return res.status(403).json({ error: 'Only an attorney can approve an AI-drafted demand.' })
+    }
 
     // Synthetic or test documents can never support a real demand; no override.
     const testDocuments = await findTestDocuments(lead.assessmentId)
@@ -20116,7 +20144,8 @@ router.get('/leads/:leadId/demand-letters/:demandId/intelligence', authMiddlewar
     if (!intelligence) {
       return res.status(404).json({ error: 'Case not found' })
     }
-    res.json(intelligence)
+    const [release, gate] = await Promise.all([releaseDecision(letter.id), approvalGateView(letter.id)])
+    res.json({ ...intelligence, approvalGate: gate ?? intelligence.approvalGate, release })
   } catch (error: any) {
     logger.error('Failed to analyze demand letter', { error: error.message, demandId: req.params.demandId })
     res.status(500).json({ error: 'Failed to analyze demand letter' })
@@ -20141,8 +20170,9 @@ router.put('/leads/:leadId/demand-letters/:demandId/approval-gate', authMiddlewa
     if (existing.template !== SUPER_DEMAND_TEMPLATE) {
       return res.status(400).json({ error: 'Only a Super Demand has an approval gate' })
     }
-    if (existing.status !== 'DRAFT') {
-      return res.status(400).json({ error: 'This letter is finalized' })
+    // A finalized letter can be re-attested after its case changed; a sent one cannot.
+    if (existing.status === 'SENT') {
+      return res.status(400).json({ error: 'This demand has already been sent' })
     }
     const raw = req.body?.items
     if (!raw || typeof raw !== 'object') {
@@ -20152,8 +20182,23 @@ router.put('/leads/:leadId/demand-letters/:demandId/approval-gate', authMiddlewa
     for (const [key, value] of Object.entries(raw)) {
       if (typeof value === 'boolean') changes[key] = value
     }
+    const signing = Object.keys(changes).filter((key) => changes[key])
+    if (signing.length && !attorney) {
+      return res.status(403).json({ error: 'Only an attorney can sign the approval gate.' })
+    }
+    const refusal = await attestationRefusal(existing.id, signing)
+    if (refusal) {
+      return res.status(refusal.status).json({ error: refusal.error, items: refusal.items, code: 'ATTESTATION_BLOCKED' })
+    }
 
-    const next = updateApprovalGate(existing.approvalChecklist, existing.currentVersion, changes, requestActorName(req.user))
+    const hashes = await currentHashes(existing.id)
+    const next = updateApprovalGate(
+      existing.approvalChecklist,
+      existing.currentVersion,
+      changes,
+      requestActorName(req.user),
+      hashes?.gateFingerprints,
+    )
     const letter = await prisma.demandLetter.update({
       where: { id: existing.id },
       data: { approvalChecklist: JSON.stringify(next) },
@@ -20199,23 +20244,13 @@ router.post('/leads/:leadId/demand-letters/:demandId/finalize', authMiddleware, 
     if (existing.reviewStatus === 'pending') {
       return res.status(400).json({ error: 'Approve the AI draft before finalizing it' })
     }
-    if (existing.template === SUPER_DEMAND_TEMPLATE) {
-      const gate = summarizeApprovalGate(existing.approvalChecklist, existing.currentVersion)
-      if (!gate.complete) {
-        return res.status(400).json({
-          error: gate.stale
-            ? 'The letter changed after it was approved. Complete the attorney approval gate again before finalizing.'
-            : 'Complete the attorney approval gate before finalizing this Super Demand.',
-        })
-      }
-    }
     // Finalizing is the attorney's approval of the letter; staff can prepare it but not approve it.
     if (!attorney) {
       return res.status(403).json({ error: 'Only an attorney can approve and finalize a demand.' })
     }
     const release = await releaseDecision(existing.id, 'finalize')
     if (!release.ok) {
-      return res.status(409).json({ error: release.reasons[0], reasons: release.reasons, code: 'DEMAND_AUDIT_BLOCKED' })
+      return res.status(409).json({ error: release.reasons[0], reasons: release.reasons, release, code: 'DEMAND_AUDIT_BLOCKED' })
     }
 
     const letter = await prisma.demandLetter.update({
@@ -20290,7 +20325,7 @@ router.post('/leads/:leadId/demand-letters/:demandId/send', authMiddleware, firm
     }
     const release = await releaseDecision(existing.id, 'send')
     if (!release.ok) {
-      return res.status(409).json({ error: release.reasons[0], reasons: release.reasons, code: 'DEMAND_AUDIT_BLOCKED' })
+      return res.status(409).json({ error: release.reasons[0], reasons: release.reasons, release, code: 'DEMAND_AUDIT_BLOCKED' })
     }
 
     const sentAt = req.body?.sentAt ? new Date(req.body.sentAt) : new Date()
@@ -20557,7 +20592,7 @@ router.post('/leads/:leadId/demand-letters/:demandId/packages/:packageId/email',
     }
     const release = await releaseDecision(letter.id, 'send')
     if (!release.ok) {
-      return res.status(409).json({ error: release.reasons[0], reasons: release.reasons, code: 'DEMAND_AUDIT_BLOCKED' })
+      return res.status(409).json({ error: release.reasons[0], reasons: release.reasons, release, code: 'DEMAND_AUDIT_BLOCKED' })
     }
 
     const to = String(req.body?.to || '').trim()

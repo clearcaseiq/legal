@@ -23,6 +23,15 @@ import { AI_AUTHOR_NAME } from './ai-author'
 import { findCoveringTask, resolveTaskWorkKey, type TaskIdentitySource } from './task-identity'
 import { closeTasksAnsweredByVerifiedEvidence, loadGapOverrides } from './gap-readiness'
 import { consolidateDuplicateTasks, enrichTaskWithFinding } from './task-dedupe'
+import {
+  DemandGenerationBusyError,
+  DemandLeaseLostError,
+  isAutoDraftCoolingDown,
+  startAutoDraftCooldown,
+  withDemandGenerationLock,
+  type DemandLease,
+  type DemandLockScope,
+} from './demand-generation-lock'
 
 const COACH_AUTO_TASK_LIMIT = 3
 const COACH_AUTO_TASK_PRIORITIES: CoachPriority[] = ['critical', 'high']
@@ -420,6 +429,20 @@ export function isDemandAutodraftEnabled(): boolean {
  * The draft is held as `reviewStatus: pending` under the same gate as AI tasks,
  * so nothing Rose wrote can be finalized until a person has read it.
  */
+/**
+ * Uploads, case opens and the sweep can all reach the auto-draft at once, and
+ * each would pay for a full narration before the unique key discards all but
+ * one. Concurrent calls in this process share one attempt; across instances the
+ * generation lease admits one, and a case whose draft came back unusable waits
+ * out a shared cooldown instead of being retried per event.
+ */
+const autoDraftInFlight = new Map<string, Promise<boolean>>()
+
+/** Test hook. */
+export function resetAutoDraftGuards() {
+  autoDraftInFlight.clear()
+}
+
 async function autoDraftDemandOnce(
   assessmentId: string,
   coach: CaseCoachResult,
@@ -428,17 +451,61 @@ async function autoDraftDemandOnce(
 ): Promise<boolean> {
   if (!isDemandAutodraftEnabled()) return false
   if (!coach.insights.some((i) => i.key === 'demand_ready')) return false
+  const running = autoDraftInFlight.get(assessmentId)
+  if (running) return running.then(() => false)
 
+  const attempt = autoDraftDemandGuarded(assessmentId, assignees, actor)
+  autoDraftInFlight.set(assessmentId, attempt)
+  try {
+    return await attempt
+  } finally {
+    autoDraftInFlight.delete(assessmentId)
+  }
+}
+
+async function autoDraftDemandGuarded(assessmentId: string, assignees: CaseAssignees, actor?: CoachActor | null): Promise<boolean> {
+  const existing = await prisma.demandLetter.count({ where: { assessmentId } }).catch(() => 1)
+  if (existing > 0) return false
+
+  const { firmIdForAssessment } = await import('./demand-style')
+  const scope = { assessmentId, tenantId: await firmIdForAssessment(assessmentId) }
+  if (await isAutoDraftCoolingDown(scope)) return false
+  try {
+    return await withDemandGenerationLock(scope, (lease) => autoDraftDemandNow(assessmentId, assignees, actor, scope, lease))
+  } catch (error) {
+    if (error instanceof DemandGenerationBusyError || error instanceof DemandLeaseLostError) return false
+    throw error
+  }
+}
+
+async function autoDraftDemandNow(
+  assessmentId: string,
+  assignees: CaseAssignees,
+  actor: CoachActor | null | undefined,
+  scope: DemandLockScope,
+  lease: DemandLease,
+): Promise<boolean> {
+  // Re-checked under the lease: another instance may have finished a draft
+  // between the first count and our claim.
   const existing = await prisma.demandLetter.count({ where: { assessmentId } }).catch(() => 1)
   if (existing > 0) return false
 
   const { draftDemandForAssessment } = await import('./demand-drafting')
-  const drafted = await draftDemandForAssessment({ assessmentId, useAi: true })
-  if (!drafted) return false
+  let drafted: Awaited<ReturnType<typeof draftDemandForAssessment>>
+  try {
+    drafted = await draftDemandForAssessment({ assessmentId, useAi: true })
+  } catch (error) {
+    await startAutoDraftCooldown(scope).catch(() => undefined)
+    throw error
+  }
+  if (!drafted) {
+    await startAutoDraftCooldown(scope).catch(() => undefined)
+    return false
+  }
 
   const gate = isReviewGateEnabled()
   try {
-    await prisma.demandLetter.create({
+    await lease.persist((tx) => tx.demandLetter.create({
       data: {
         assessmentId,
         autoDraftKey: assessmentId,
@@ -457,7 +524,7 @@ async function autoDraftDemandOnce(
           create: { version: 1, content: drafted.content, source: drafted.source, authorName: AI_AUTHOR_NAME },
         },
       },
-    })
+    }))
   } catch (error: any) {
     if (error?.code === 'P2002') {
       logger.info('Demand auto-draft already claimed by a concurrent run', { assessmentId })

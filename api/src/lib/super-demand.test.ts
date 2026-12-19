@@ -8,6 +8,7 @@ import {
   summarizeApprovalGate,
   updateApprovalGate,
   APPROVAL_GATE_ITEMS,
+  treatmentGaps,
   type SuperDemandContext,
 } from './super-demand'
 import { normalizeStyleConfig, type ResolvedDemandStyle } from './demand-style'
@@ -85,6 +86,54 @@ describe('renderSuperDemand', () => {
     }
   })
 
+  it('keeps the settlement demand apart from the damages it claims', () => {
+    const letter = renderSuperDemand(context())
+    const summary = letter.slice(letter.indexOf('XIV. SUMMARY OF DAMAGES'), letter.indexOf('XV. SETTLEMENT DEMAND'))
+    expect(summary).toContain('Total economic damages: $10,000')
+    expect(summary).not.toContain('$50,000')
+    expect(summary).not.toMatch(/Total damages|general damages\)?:\s*\$/i)
+    expect(letter.slice(letter.indexOf('XV. SETTLEMENT DEMAND'))).toContain('$50,000')
+  })
+
+  it('states fault in the summary only as strongly as the record does', () => {
+    const disputed = { ...caseRecord, liability: { ...caseRecord.liability!, faultTheory: null, comparativeNegPct: 25, faultPosture: 'disputed' } }
+    const sections = buildDemandLetterSections({ assessment, facts, targetAmount: 50000, recipient: { name: 'Sam Adjuster', address: 'Acme Mutual' }, caseRecord: disputed })
+    const letter = renderSuperDemand(context({ sections, caseRecord: disputed }))
+    const summary = letter.slice(letter.indexOf('EXECUTIVE SUMMARY'), letter.indexOf('STATEMENT OF FACTS'))
+    expect(summary).not.toMatch(/Liability:/)
+    expect(letter).not.toMatch(/primarily at fault|disputed and modest|negligence caused this loss|comparative/i)
+
+    const cited = { ...caseRecord, liability: { ...caseRecord.liability!, citationIssuedTo: 'defendant' } }
+    expect(renderSuperDemand(context({ caseRecord: cited }))).toContain('- Liability: John Driver was cited by the investigating officer.')
+  })
+
+  it('points a contested liability summary at the evidence on file instead of asserting fault', () => {
+    const contested = {
+      ...caseRecord,
+      liability: { ...caseRecord.liability!, faultPosture: 'disputed', comparativeNegPct: 30, hasPhotos: true, witnessStatements: [{ name: 'Henry Park', excerpt: 'The truck turned in front of it.' }] },
+    }
+    const letter = renderSuperDemand(context({ caseRecord: contested }))
+    expect(letter).toContain('- Liability: The police report, witness statement and photographs establishing John Driver\u2019s fault are set out below.')
+    expect(letter).not.toContain('is responsible for this collision')
+    expect(renderSuperDemand(context())).toContain('- Liability: John Driver is responsible for this collision, as set out below.')
+  })
+
+  it('names the claim type and file number in professional terms', () => {
+    const letter = renderSuperDemand(context({ assessment: { ...assessment, referenceCode: 'CCIQ-AB12CD' } as any }))
+    expect(letter).toContain('Nature of Claim: Motor vehicle collision')
+    expect(letter).toContain('Our File No.: CCIQ-AB12CD')
+    expect(letter).not.toMatch(/Claim Type:|ClearCaseIQ Case ID/)
+  })
+
+  it('gives the incident location and the venue separately, never one as the other', () => {
+    const located = { ...facts, incident: { ...(facts as any).incident, location: 'Telegraph Ave at 40th St, Oakland, CA' } }
+    const letter = renderSuperDemand(context({ facts: located, assessment: { ...assessment, venueState: 'CA', venueCounty: 'San Francisco' } }))
+    const summary = letter.slice(letter.indexOf('EXECUTIVE SUMMARY'), letter.indexOf('STATEMENT OF FACTS'))
+    expect(summary).toContain('- Location: Telegraph Ave at 40th St, Oakland, CA.')
+    expect(summary).not.toContain('San Francisco')
+    expect(letter).toContain('Venue: San Francisco County, CA')
+  })
+
   it('groups the enclosure index by category and keeps exhibit numbering', () => {
     const letter = renderSuperDemand(context())
     const index = letter.slice(letter.indexOf('XVII. ENCLOSURE INDEX'))
@@ -96,6 +145,27 @@ describe('renderSuperDemand', () => {
   it('never leaks Demand Intelligence into the carrier letter', () => {
     const letter = renderSuperDemand(context())
     expect(letter).not.toMatch(/readiness|weakness|confidence|valuation|\$15,000/i)
+  })
+
+  it('summarizes treatment through the end of the longest course, and keeps future care out of the diagnoses', () => {
+    const record: DemandCaseRecord = {
+      ...caseRecord,
+      medical: {
+        entries: [
+          { provider: 'Rehab PT', visitType: 'therapy', startDate: '2026-03-04', endDate: '2026-10-20', diagnosis: 'Knee rehabilitation' },
+          { provider: 'Neuro Eval', visitType: 'initial_eval', startDate: '2026-06-10', endDate: null, diagnosis: 'TBI deficits' },
+          { provider: 'Ortho', visitType: 'surgery', startDate: '2027-06-01', endDate: null, isFuture: true, diagnosis: 'Hardware removal (recommended)' },
+        ],
+        status: { treatmentStatus: 'treating' },
+      },
+    }
+    const sections = buildDemandLetterSections({ assessment, facts, targetAmount: 50000, recipient: { name: 'Sam Adjuster', address: 'Acme Mutual' }, caseRecord: record })
+    const letter = renderSuperDemand(context({ sections, caseRecord: record }))
+    expect(letter).toContain('- Treatment: 2 documented encounters from March 4, 2026 through October 20, 2026.')
+    const start = letter.indexOf('Diagnoses documented by treating providers')
+    const diagnoses = letter.slice(start, letter.indexOf('\n\n', start))
+    expect(diagnoses).toContain('TBI deficits')
+    expect(diagnoses).not.toContain('Hardware removal')
   })
 })
 
@@ -320,5 +390,27 @@ describe('approval gate', () => {
     const two = updateApprovalGate(JSON.stringify(one), 1, { medical_reviewed: true }, 'B')
     const gate = summarizeApprovalGate(JSON.stringify(two), 1)
     expect(gate.items.filter((i) => i.checked).map((i) => i.key)).toEqual(['facts_reviewed', 'medical_reviewed'])
+  })
+})
+
+describe('treatment gaps', () => {
+  const d = (iso: string) => new Date(`${iso}T00:00:00Z`)
+
+  it('measures a gap from the end of a course of care, not the day it started', () => {
+    const visits = [
+      { date: d('2026-05-06'), end: d('2026-05-06'), provider: 'Surgery Center' },
+      { date: d('2026-05-20'), end: d('2026-08-26'), provider: 'Physical Therapy' },
+      { date: d('2026-09-02'), end: d('2026-09-02'), provider: 'Orthopedics' },
+    ]
+    expect(treatmentGaps(visits)).toEqual([])
+  })
+
+  it('still reports a real stretch without care after the course ends', () => {
+    const visits = [
+      { date: d('2026-04-20'), end: d('2026-07-10'), provider: 'Physical Therapy' },
+      { date: d('2026-06-18'), end: d('2026-06-18'), provider: 'Pain Management' },
+      { date: d('2026-09-15'), end: d('2026-09-15'), provider: 'Pain Management' },
+    ]
+    expect(treatmentGaps(visits)).toEqual([{ from: d('2026-07-10'), to: d('2026-09-15'), days: 67 }])
   })
 })

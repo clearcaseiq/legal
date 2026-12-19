@@ -68,3 +68,32 @@ describe('planning / writing candidate order', () => {
     expect(c[0]).toMatchObject({ provider: 'openai', model: 'gpt-4o-mini' })
   })
 })
+
+describe('demand candidate order', () => {
+  const models = async () => (await import('./llm-client')).resolveLlmDemandCandidates().map((c) => c.model)
+  const set = async (vars: Record<string, string | undefined>) => {
+    const { ENV } = (await import('../env')) as { ENV: Record<string, string | undefined> }
+    Object.assign(ENV, { OPENAI_DEMAND_MODEL: undefined, OPENAI_DEMAND_FALLBACK_MODEL: undefined, OPENAI_WRITING_MODEL: undefined, ...vars })
+  }
+
+  it('keeps the existing configuration working: planning model, then analysis model', async () => {
+    await set({})
+    expect(await models()).toEqual(['gpt-4o', 'gpt-4o-mini'])
+  })
+
+  it('prefers the writing model over the planning model when only it is set', async () => {
+    await set({ OPENAI_WRITING_MODEL: 'gpt-4.1' })
+    expect(await models()).toEqual(['gpt-4.1', 'gpt-4o-mini'])
+  })
+
+  it('uses OPENAI_DEMAND_MODEL and OPENAI_DEMAND_FALLBACK_MODEL independently', async () => {
+    await set({ OPENAI_WRITING_MODEL: 'gpt-4.1', OPENAI_DEMAND_MODEL: 'gpt-4.1-mini', OPENAI_DEMAND_FALLBACK_MODEL: 'gpt-4.1-nano' })
+    expect(await models()).toEqual(['gpt-4.1-mini', 'gpt-4.1-nano'])
+  })
+
+  it('drops a fallback identical to the primary instead of retrying the same model', async () => {
+    await set({ OPENAI_DEMAND_MODEL: 'gpt-4o-mini' })
+    expect(await models()).toEqual(['gpt-4o-mini'])
+    await set({})
+  })
+})

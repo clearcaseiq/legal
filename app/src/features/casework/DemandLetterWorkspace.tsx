@@ -51,11 +51,42 @@ import {
   reapproveDemandLetter,
   regenerateLeadDemandLetter,
   saveLeadDemandLetter,
+  type DemandIntelligence,
   type DemandLetter,
   type DemandRelease,
 } from '../../lib/api'
 
 const AI_AUTHOR = 'Rose'
+
+/**
+ * The two questions an attorney opens the demand to answer: is the record
+ * complete enough to draft from, and may this letter go out. Release is the
+ * server's decision; preparation never implies it.
+ */
+function DemandStatusSummary({ readiness, release }: { readiness: DemandIntelligence['readiness'] | null; release: DemandRelease | null }) {
+  const prepared = readiness ? readiness.band === 'ready' || readiness.band === 'nearly_ready' : null
+  const authorized = release?.ok === true
+  const row = (label: string, ok: boolean | null, answer: string) => (
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-slate-600">{label}</span>
+      <span className={`font-semibold ${ok == null ? 'text-slate-400' : ok ? 'text-emerald-700' : 'text-rose-700'}`}>{answer}</span>
+    </div>
+  )
+  return (
+    <div className="space-y-1.5 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs shadow-sm" data-testid="demand-status-summary">
+      {row(
+        'Ready for demand generation',
+        prepared,
+        readiness ? `${prepared ? 'Yes' : 'Record incomplete'} \u00b7 ${readiness.score}%` : 'Checking\u2026',
+      )}
+      {row(
+        'Authorized for release',
+        release ? authorized : null,
+        !release ? 'Checking\u2026' : authorized ? (release.state === 'ready_to_send' ? 'Yes \u00b7 cleared to send' : 'Yes \u00b7 cleared to finalize') : release.state === 'sent' ? 'Sent' : `No \u00b7 ${release.blockers?.length ?? release.reasons.length} blocker${(release.blockers?.length ?? release.reasons.length) === 1 ? '' : 's'}`,
+      )}
+    </div>
+  )
+}
 
 function formatWhen(value: string | null | undefined): string {
   if (!value) return ''
@@ -110,6 +141,25 @@ export function demandDownloadName(
   return [name, `${what}${draft}`, date].filter(Boolean).join(' - ') + `.${ext}`
 }
 
+/** What an export is doing and how long it has run. No percentage: the build reports none. */
+function ExportProgress({ label, since }: { label: string; since: number }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const s = Math.max(0, Math.floor((now - since) / 1000))
+  return (
+    <div role="status" aria-live="polite" className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-sm text-slate-700">
+      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-slate-500" />
+      <span className="min-w-0 flex-1">{label}</span>
+      <span className="shrink-0 text-xs tabular-nums text-slate-500">
+        {Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')} elapsed
+      </span>
+    </div>
+  )
+}
+
 export default function DemandLetterWorkspace({
   leadId,
   clientName,
@@ -137,6 +187,7 @@ export default function DemandLetterWorkspace({
   const editorRef = useRef<HTMLTextAreaElement>(null)
   // What the Demand Quality Audit says about finalizing or sending this letter.
   const [release, setRelease] = useState<DemandRelease | null>(null)
+  const [readiness, setReadiness] = useState<DemandIntelligence['readiness'] | null>(null)
   const cursorLine = useMemo(() => {
     const start = caret > 0 ? draftText.lastIndexOf('\n', caret - 1) + 1 : 0
     const end = draftText.indexOf('\n', caret)
@@ -215,6 +266,8 @@ export default function DemandLetterWorkspace({
       .catch(() => setPackages([]))
   }, [leadId, activeId])
   const hasPending = packages.some((p) => p.status === 'queued' || p.status === 'building')
+  const buildingPackage = packages.find((p) => p.status === 'building') ?? packages.find((p) => p.status === 'queued') ?? null
+  const [docxSince, setDocxSince] = useState<number | null>(null)
   useEffect(() => {
     const pending = new Set(packages.filter((p) => p.status === 'queued' || p.status === 'building').map((p) => p.id))
     const landed = packages.find((p) => pendingRef.current.has(p.id) && !pending.has(p.id))
@@ -237,7 +290,9 @@ export default function DemandLetterWorkspace({
   const sent = active?.status === 'SENT' || !!active?.sentAt
   const awaitingReview = active?.reviewStatus === 'pending'
   const isSuper = active?.template === 'super'
-  const gateIncomplete = isSuper && !active?.approvalGate?.complete
+  // The API's release decision covers the gate too; the letter's own copy is the fallback before it loads.
+  const gateIncomplete = isSuper && (release?.blockers ? release.blockers.some((b) => b.code === 'approval_gate') : !active?.approvalGate?.complete)
+  const gateKey = active?.approvalGate?.items.map((item) => (item.checked ? 1 : 0)).join('') ?? ''
 
   const openLetter = useCallback(
     async (demandId: string) => {
@@ -432,8 +487,9 @@ export default function DemandLetterWorkspace({
   }
 
   const handleDownload = async () => {
-    if (!active) return
+    if (!active || busy === 'download') return
     setBusy('download')
+    setDocxSince(Date.now())
     try {
       const blob = await downloadDemandLetterDocx(active.id)
       const url = URL.createObjectURL(blob)
@@ -443,9 +499,10 @@ export default function DemandLetterWorkspace({
       a.click()
       URL.revokeObjectURL(url)
     } catch {
-      setMessage({ tone: 'err', text: 'Download failed.' })
+      setMessage({ tone: 'err', text: 'The Word document could not be generated.' })
     } finally {
       setBusy(null)
+      setDocxSince(null)
     }
   }
 
@@ -532,16 +589,24 @@ export default function DemandLetterWorkspace({
   const gate = active?.approvalGate ?? null
   const gateSigned = gate?.items.filter((item) => item.checked).length ?? 0
   const gateTotal = gate?.items.length ?? 0
+  const NON_AUDIT = ['approval_gate', 'ai_draft_unreviewed', 'not_finalized', 'not_approved', 'approval_stale', 'already_sent', 'test_documents']
+  const auditBlockers = release?.blockers
+    ? release.blockers.filter((b) => !NON_AUDIT.includes(b.code)).map((b) => b.message)
+    : release && !release.ok
+      ? release.reasons
+      : !release
+        ? ['Run the Demand Quality Audit (right panel) first.']
+        : []
   const steps = active
     ? [
         { key: 'draft', label: 'Drafted', done: true },
         ...(active.reviewStatus
           ? [{ key: 'approve', label: awaitingReview ? `Approve ${AI_AUTHOR}'s draft` : 'Approved', done: locked || !awaitingReview }]
           : []),
+        { key: 'audit', label: auditBlockers.length ? 'Quality audit' : 'Audit passed', done: (locked && !!release?.ok) || (!!release && !auditBlockers.length) },
         ...(isSuper
-          ? [{ key: 'gate', label: gateTotal ? `Approval gate ${gateSigned}/${gateTotal}` : 'Approval gate', done: locked || !gateIncomplete }]
+          ? [{ key: 'gate', label: gateTotal ? `Approval gate ${gateSigned}/${gateTotal}` : 'Approval gate', done: (locked && !!release?.ok) || (!!release && !gateIncomplete) }]
           : []),
-        { key: 'audit', label: release?.ok ? 'Audit passed' : 'Quality audit', done: locked || !!release?.ok },
         { key: 'final', label: 'Finalized', done: locked },
         { key: 'sent', label: 'Sent', done: sent },
       ]
@@ -551,8 +616,13 @@ export default function DemandLetterWorkspace({
     document.getElementById('demand-approval-gate')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   const scrollToAudit = () =>
     document.getElementById('demand-quality-audit')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  const auditReason = release?.reasons[0] ?? 'Run the Demand Quality Audit (right panel) first.'
-  const onlyNeedsReapproval = !!release && !release.ok && release.reasons.every((r) => /approve/i.test(r))
+  const auditReason = auditBlockers[0] ?? release?.reasons[0] ?? 'Run the Demand Quality Audit (right panel) first.'
+  const onlyNeedsReapproval =
+    !!release &&
+    !release.ok &&
+    (release.blockers
+      ? release.blockers.every((b) => b.code === 'not_approved' || b.code === 'approval_stale')
+      : release.reasons.every((r) => /approve/i.test(r)))
 
   let primary: ReactNode = null
   let blockedReason: string | null = null
@@ -578,6 +648,14 @@ export default function DemandLetterWorkspace({
       </button>
     )
     blockedReason = auditReason
+  } else if (active && locked && !auditBlockers.length && gateIncomplete) {
+    primary = (
+      <button type="button" onClick={scrollToGate} className={`${PRIMARY_BTN} bg-brand-600 hover:bg-brand-700`}>
+        <Lock className="h-3.5 w-3.5" />
+        Re-sign approval gate{gateTotal ? ` (${gateSigned}/${gateTotal})` : ''}
+      </button>
+    )
+    blockedReason = release?.blockers?.find((b) => b.code === 'approval_gate')?.message ?? null
   } else if (active && locked) {
     primary = (
       <button type="button" onClick={scrollToAudit} className={`${PRIMARY_BTN} bg-brand-600 hover:bg-brand-700`}>
@@ -585,7 +663,7 @@ export default function DemandLetterWorkspace({
         Resolve audit
       </button>
     )
-    blockedReason = `Sending unlocks once the Demand Quality Audit passes. ${auditReason}`
+    blockedReason = `Sending unlocks once every release blocker is cleared. ${auditReason}`
   } else if (active && dirty) {
     primary = (
       <button type="button" onClick={handleSave} disabled={busy != null} className={`${PRIMARY_BTN} bg-brand-600 hover:bg-brand-700`}>
@@ -600,7 +678,15 @@ export default function DemandLetterWorkspace({
         {busy === 'approve' ? 'Approving…' : `Approve ${AI_AUTHOR}'s draft`}
       </button>
     )
-    blockedReason = `Finalize unlocks after you approve ${AI_AUTHOR}'s draft${isSuper ? ' and sign the attorney approval gate' : ''}.`
+    blockedReason = `Finalize unlocks after you approve ${AI_AUTHOR}'s draft${isSuper ? ', the audit passes, and the attorney approval gate is signed' : ''}.`
+  } else if (active && auditBlockers.length) {
+    primary = (
+      <button type="button" onClick={scrollToAudit} className={`${PRIMARY_BTN} bg-brand-600 hover:bg-brand-700`}>
+        <ShieldAlert className="h-3.5 w-3.5" />
+        Resolve audit
+      </button>
+    )
+    blockedReason = `Finalize unlocks once the Demand Quality Audit passes${isSuper ? ' and the approval gate is signed' : ''}. ${auditReason}`
   } else if (active && gateIncomplete) {
     primary = (
       <button type="button" onClick={scrollToGate} className={`${PRIMARY_BTN} bg-brand-600 hover:bg-brand-700`}>
@@ -613,10 +699,10 @@ export default function DemandLetterWorkspace({
     primary = (
       <button type="button" onClick={scrollToAudit} className={`${PRIMARY_BTN} bg-brand-600 hover:bg-brand-700`}>
         <ShieldAlert className="h-3.5 w-3.5" />
-        Resolve audit
+        Release blocked
       </button>
     )
-    blockedReason = `Finalize unlocks once the Demand Quality Audit passes. ${auditReason}`
+    blockedReason = release?.reasons[0] ?? auditReason
   } else if (active) {
     primary = (
       <button type="button" onClick={handleFinalize} disabled={busy != null} className={`${PRIMARY_BTN} bg-emerald-600 hover:bg-emerald-700`}>
@@ -653,6 +739,14 @@ export default function DemandLetterWorkspace({
             </p>
           </div>
         </div>
+      ) : null}
+
+      {docxSince != null ? <ExportProgress label="Generating the Word document…" since={docxSince} /> : null}
+      {buildingPackage ? (
+        <ExportProgress
+          label={buildingPackage.status === 'queued' ? 'PDF package queued. It builds in the background; you can keep working.' : 'Building the PDF package in the background…'}
+          since={new Date(buildingPackage.createdAt).getTime()}
+        />
       ) : null}
 
       {readyPackage && active ? (
@@ -920,6 +1014,7 @@ export default function DemandLetterWorkspace({
           </div>
         </div>
         <div className="space-y-4 xl:sticky xl:top-24 xl:max-h-[calc(100vh-7rem)] xl:overflow-y-auto">
+          {isSuper ? <DemandStatusSummary readiness={readiness} release={release} /> : null}
           <div id="demand-quality-audit">
             <DemandQualityAuditPanel
               leadId={leadId}
@@ -929,15 +1024,18 @@ export default function DemandLetterWorkspace({
               onShowInLetter={showInLetter}
               onRelease={setRelease}
               onRegenerate={locked ? undefined : () => handleRegenerate(isSuper)}
+              refreshKey={gateKey}
             />
           </div>
           {isSuper ? (
             <DemandIntelligencePanel
               leadId={leadId}
               letter={active}
-              readOnly={locked || !canWorkDemands}
+              readOnly={sent || !canWorkDemands}
               onLetterUpdated={applyGateUpdate}
               cursorLine={cursorLine}
+              onReadiness={setReadiness}
+              refreshKey={release ? `${release.auditId}:${release.state}:${release.reasons.join('|')}` : null}
             />
           ) : null}
         </div>

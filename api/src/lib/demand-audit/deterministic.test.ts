@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildDemandSources, diagnosesOf } from '../super-demand'
+import { SUPER_DEMAND_CONFIDENTIAL, buildDemandSources, diagnosesOf } from '../super-demand'
 import { legalAuthoritiesIn, runDeterministicRules } from './deterministic'
 import { CLEAN_LETTER, baseContext, baseFiles, baseInput } from './fixtures'
 import { resolutionRefusal, severityOf } from './rules'
@@ -10,6 +10,115 @@ const ids = (input = baseInput()) => rulesOf(input).map((f) => f.ruleId)
 describe('Demand Quality Audit: clean regression case', () => {
   it('raises nothing on a letter that matches its record', () => {
     expect(rulesOf()).toEqual([])
+  })
+})
+
+describe('Demand Quality Audit: MMI against the medical record', () => {
+  const withMmi = (mmiDate: string, last: { diagnosis: string; endDate?: string | null }, status: Record<string, unknown> = {}) => {
+    const ctx = baseContext()
+    const medical = ctx.caseRecord.medical!
+    medical.status = { symptoms: [], mmi: true, mmiDate, ...status }
+    Object.assign(medical.entries[1], { diagnosis: last.diagnosis, sourceQuote: last.diagnosis, endDate: last.endDate ?? null })
+    return baseInput({ ctx, content: CLEAN_LETTER.replace('Please respond', 'Our client reached maximum medical improvement on October 16, 2026. Please respond') })
+  }
+  const mmiFinding = (input: ReturnType<typeof baseInput>) => rulesOf(input).find((f) => f.ruleId === 'DQA-214')
+
+  it('raises a condition still resolving on the MMI date, citing the record', () => {
+    const f = mmiFinding(withMmi('2026-10-16', { diagnosis: 'Resolving thoracic strain' }))
+    expect(f).toMatchObject({ support: 'contradicted', key: 'mmi:2026-10-16' })
+    expect(f?.detail).toContain('Resolving thoracic strain')
+    expect(f?.evidence?.[0]).toMatchObject({ role: 'conflict', fileId: 'f-med', page: 2 })
+    expect(severityOf('DQA-214')).toBe('critical')
+  })
+
+  it('raises care recorded after the MMI date, and a Medical tab that still says treating', () => {
+    expect(mmiFinding(withMmi('2026-10-14', { diagnosis: 'Thoracic strain' }))?.detail).toContain('after the MMI date')
+    expect(mmiFinding(withMmi('2026-10-16', { diagnosis: 'Thoracic strain' }, { treatmentStatus: 'treating' }))?.detail).toContain('still treating')
+  })
+
+  it('is silent when the record agrees, or the letter does not claim MMI', () => {
+    expect(mmiFinding(withMmi('2026-10-16', { diagnosis: 'Thoracic strain, resolved' }))).toBeUndefined()
+    const silent = withMmi('2026-10-16', { diagnosis: 'Resolving thoracic strain' })
+    expect(mmiFinding({ ...silent, content: CLEAN_LETTER })).toBeUndefined()
+  })
+
+  it('only an attorney closes it, and only as documented judgment', () => {
+    const reason = 'Dr. Ruiz confirmed MMI by phone on 8/20; see the addendum requested.'
+    expect(resolutionRefusal('DQA-214', 'attorney_judgment', reason, { isAttorney: false })).toMatch(/Only an attorney/)
+    expect(resolutionRefusal('DQA-214', 'not_applicable', reason, { isAttorney: true })).toMatch(/attorney judgment/)
+    expect(resolutionRefusal('DQA-214', 'attorney_judgment', 'ok', { isAttorney: true })).toMatch(/at least/)
+    expect(resolutionRefusal('DQA-214', 'attorney_judgment', reason, { isAttorney: true })).toBeNull()
+  })
+})
+
+describe('Demand Quality Audit: what the draft left out of the letter', () => {
+  const withGaps = (gaps: any[]) => {
+    const ctx = baseContext()
+    ctx.sections.gaps = gaps
+    return baseInput({ ctx })
+  }
+
+  it('turns each tier of draft gap into a finding with the matching severity', () => {
+    const found = rulesOf(
+      withGaps([
+        { key: 'injuries_undocumented', tier: 'critical', title: 'No injuries', detail: 'd' },
+        { key: 'liability_theory_missing', tier: 'review', title: 'No theory', detail: 'd' },
+        { key: 'impact_evidence_missing', tier: 'optional', title: 'No impact', detail: 'd' },
+      ]),
+    )
+    expect(found.map((f) => [f.ruleId, severityOf(f.ruleId)])).toEqual([
+      ['DQA-211', 'critical'],
+      ['DQA-109', 'high'],
+      ['DQA-213', 'low'],
+    ])
+  })
+
+  it('a critical gap cannot be dismissed; a review gap needs an attorney', () => {
+    expect(resolutionRefusal('DQA-211', 'attorney_judgment', 'x'.repeat(30), { isAttorney: true })).toMatch(/cannot be dismissed/)
+    expect(resolutionRefusal('DQA-109', 'attorney_judgment', 'x'.repeat(30), { isAttorney: false })).toMatch(/Only an attorney/)
+    expect(resolutionRefusal('DQA-213', 'acknowledged', '', { isAttorney: false })).toBeNull()
+  })
+
+  it('leaves comparative fault to DQA-105, which reads the letter itself', () => {
+    expect(ids(withGaps([{ key: 'comparative_fault_recorded', tier: 'review', title: 't', detail: 'd' }]))).toEqual([])
+  })
+
+  const withCapacity = (lines: Array<{ amount: number; sourceFileId?: string }>) => {
+    const ctx = baseContext()
+    const total = lines.reduce((s, l) => s + l.amount, 0)
+    ctx.sections.totals = { ...ctx.sections.totals!, earningCapacity: total, specials: 4175 + total }
+    for (const l of lines) {
+      ctx.caseRecord.damageItems!.push({ category: 'lost_earning_capacity', description: 'Reduced overtime', ...l })
+    }
+    return rulesOf(baseInput({ ctx })).filter((f) => f.ruleId === 'DQA-311')
+  }
+
+  it('blocks release of an earning-capacity figure with no source', () => {
+    const [hit] = withCapacity([{ amount: 6000 }])
+    expect(hit.title).toContain('$6,000')
+    expect(severityOf('DQA-311')).toBe('critical')
+  })
+
+  it('clears once every earning-capacity line is linked to a record', () => {
+    expect(withCapacity([{ amount: 6000, sourceFileId: 'f-voc' }])).toEqual([])
+  })
+
+  it('still flags the unsourced part when only some lines are sourced', () => {
+    const [hit] = withCapacity([{ amount: 6000, sourceFileId: 'f-voc' }, { amount: 2500 }])
+    expect(hit.title).toContain('$2,500')
+  })
+
+  it('ties an approval to the amount, so a changed figure needs approving again', () => {
+    expect(withCapacity([{ amount: 6000 }])[0].key).not.toBe(withCapacity([{ amount: 7500 }])[0].key)
+  })
+
+  it('accepts only an attorney\u2019s documented judgment as approval', () => {
+    const reason = 'Vocational impact discussed with treating physician; approving figure.'
+    expect(resolutionRefusal('DQA-311', 'attorney_judgment', reason, { isAttorney: false })).toMatch(/Only an attorney/)
+    expect(resolutionRefusal('DQA-311', 'not_applicable', reason, { isAttorney: true })).toMatch(/attorney judgment/)
+    expect(resolutionRefusal('DQA-311', 'acknowledged', reason, { isAttorney: true })).toMatch(/attorney judgment/)
+    expect(resolutionRefusal('DQA-311', 'attorney_judgment', 'ok', { isAttorney: true })).toMatch(/at least 20/)
+    expect(resolutionRefusal('DQA-311', 'attorney_judgment', reason, { isAttorney: true })).toBeNull()
   })
 })
 
@@ -124,6 +233,20 @@ describe('Demand Quality Audit: seeded regression defects (CCIQ-BPX79C)', () => 
     expect(ids(baseInput({ content: letter }))).toContain('DQA-407')
   })
 
+  it('does not read a street abbreviation such as "Blvd" as garbled text', () => {
+    const letter = CLEAN_LETTER.replace('Economic damages: $4,175', 'Economic damages: $4,175\nLocation: Ventura Blvd at Sepulveda Blvd')
+    expect(ids(baseInput({ content: letter }))).not.toContain('DQA-407')
+  })
+
+  it('finds a provider whose name has a short word ("Providence St. Joseph") and still flags one the letter omits', () => {
+    const ctx = baseContext()
+    ctx.caseRecord.medical!.entries!.push({ provider: 'Providence St. Joseph Emergency Department', visitType: 'er', startDate: '2026-10-14', endDate: null, diagnosis: 'Cervical strain' } as any)
+    const named = CLEAN_LETTER.replace('Economic damages: $4,175', 'Economic damages: $4,175\nSeen at Providence St. Joseph Emergency Department on October 14, 2026.')
+    const encounterFindings = (content: string) => rulesOf(baseInput({ ctx, content })).filter((f) => f.ruleId === 'DQA-202')
+    expect(encounterFindings(named)).toEqual([])
+    expect(encounterFindings(CLEAN_LETTER).map((f) => f.title)).toEqual(['Treatment at Providence St. Joseph Emergency Department is not in the letter'])
+  })
+
   it('AT-016: a citation to a page the exhibit does not have is a critical DQA-403', () => {
     const letter = CLEAN_LETTER.replace('(Ex. 2, p. 2)', '(Ex. 2, p. 7)')
     const hit = rulesOf(baseInput({ content: letter })).find((f) => f.ruleId === 'DQA-403')
@@ -158,9 +281,56 @@ describe('Demand Quality Audit: general acceptance', () => {
     expect(found).toEqual(['Cal. Vehicle Code § 21703', '45 Cal. 3d 100'])
   })
 
+  it('reads a list of sections as one citation, and finds court rules', () => {
+    expect(legalAuthoritiesIn('See Cal. Evid. Code §§ 1152, 1154 and state equivalents.').map((a) => a.text)).toEqual(['Cal. Evid. Code §§ 1152, 1154'])
+    expect(legalAuthoritiesIn('Inadmissible under Fed. R. Evid. 408 and Cal. Rules of Court, rule 3.1345(a).').map((a) => a.text)).toEqual([
+      'Fed. R. Evid. 408',
+      'Cal. Rules of Court, rule 3.1345(a)',
+    ])
+  })
+
+  it('does not ask to verify the fixed confidentiality legend, but still flags the same authority in the body', () => {
+    const legend = `${SUPER_DEMAND_CONFIDENTIAL}\n\n${CLEAN_LETTER}`
+    expect(rulesOf(baseInput({ content: legend })).filter((f) => f.ruleId === 'DQA-405')).toEqual([])
+    const reused = legend.replace('Please respond', 'Under Cal. Evid. Code §§ 1152, 1154, the carrier must pay. Please respond')
+    expect(rulesOf(baseInput({ content: reused })).filter((f) => f.ruleId === 'DQA-405').map((f) => f.title)).toEqual(['Verify the authority: Cal. Evid. Code §§ 1152, 1154'])
+    const edited = legend.replace('and state equivalents', 'and Texas equivalents')
+    expect(rulesOf(baseInput({ content: edited })).filter((f) => f.ruleId === 'DQA-405').length).toBe(2)
+  })
+
   it('flags reliance on another state\u2019s law', () => {
     const letter = CLEAN_LETTER.replace('Please respond', 'Under Texas law the driver is liable. Please respond')
     expect(rulesOf(baseInput({ content: letter })).find((f) => f.ruleId === 'DQA-008')?.key).toBe('foreign-law:TX')
+  })
+
+  const venued = (location: string, venueCounty: string | null, content = CLEAN_LETTER) => {
+    const ctx = baseContext()
+    ctx.facts = { incident: { date: '2026-10-12', location } }
+    ctx.assessment = { ...ctx.assessment, venueCounty }
+    return rulesOf(baseInput({ ctx, content })).filter((f) => f.ruleId === 'DQA-008')
+  }
+
+  it('flags an incident county that differs from the case venue for attorney confirmation', () => {
+    const [hit] = venued('Telegraph Ave at 40th St, Oakland, CA', 'San Francisco')
+    expect(hit.key).toBe('venue-county:alameda-san francisco')
+    expect(severityOf('DQA-008')).toBe('high')
+    expect(resolutionRefusal('DQA-008', 'attorney_judgment', 'x'.repeat(30), { isAttorney: false })).toMatch(/Only an attorney/)
+    expect(resolutionRefusal('DQA-008', 'attorney_judgment', 'Venue lies where the defendant resides (CCP 395).', { isAttorney: true })).toBeNull()
+  })
+
+  it('raises nothing when the venue matches the incident county', () => {
+    expect(venued('Telegraph Ave at 40th St, Oakland, CA', 'Alameda')).toEqual([])
+  })
+
+  it('flags a letter that places the incident in the venue county instead of where it happened', () => {
+    const letter = CLEAN_LETTER.replace('Dear Claims Representative:', 'Dear Claims Representative:\n\nThis claim arises from a collision that occurred in San Francisco County, California.')
+    const keys = venued('Telegraph Ave at 40th St, Oakland, CA', 'San Francisco', letter).map((f) => f.key)
+    expect(keys).toEqual(['venue-county:alameda-san francisco', 'letter-place:san francisco'])
+  })
+
+  it('does not treat a venue statement as a statement of where the incident happened', () => {
+    const letter = CLEAN_LETTER.replace('Please respond', 'Venue is proper in San Francisco County. Please respond')
+    expect(venued('Telegraph Ave at 40th St, Oakland, CA', 'Alameda', letter)).toEqual([])
   })
 
   it('flags an amount that traces to nothing on the case', () => {

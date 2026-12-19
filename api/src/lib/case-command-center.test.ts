@@ -8,7 +8,7 @@ vi.mock('./case-insights', () => ({
 
 import { prisma } from './prisma'
 import { resetUniversalPrismaMock } from '../test/universalPrismaMock'
-import { answerCommandCenterCopilot, buildCaseAwareMessageTemplates, buildCaseCommandCenter, recoverableCoverage } from './case-command-center'
+import { answerCommandCenterCopilot, buildCaseAwareMessageTemplates, buildCaseCommandCenter, buildCaseOverview, primaryDefendantPolicy, recoverableCoverage } from './case-command-center'
 import { buildMedicalChronology, computeCasePreparation } from './case-insights'
 
 describe('buildCaseCommandCenter', () => {
@@ -171,12 +171,13 @@ describe('buildCaseCommandCenter', () => {
     } as any)
     // Between-visit gap of 73 days with a recent last visit so days-since-last
     // does not dominate the shared gap reporter.
-    const lastVisit = new Date()
-    lastVisit.setDate(lastVisit.getDate() - 10)
+    // UTC noon: local-day arithmetic across a DST change, read back as UTC dates, can shift a day near midnight UTC.
+    const now = new Date()
+    const lastVisit = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 10, 12))
     const midVisit = new Date(lastVisit)
-    midVisit.setDate(midVisit.getDate() - 73)
+    midVisit.setUTCDate(midVisit.getUTCDate() - 73)
     const firstVisit = new Date(midVisit)
-    firstVisit.setDate(firstVisit.getDate() - 30)
+    firstVisit.setUTCDate(firstVisit.getUTCDate() - 30)
     const iso = (d: Date) => d.toISOString().slice(0, 10)
     vi.mocked(computeCasePreparation).mockResolvedValue({
       missingDocs: [],
@@ -325,5 +326,66 @@ describe('buildCaseCommandCenter', () => {
       'negotiation_status_update',
     ])
     expect(templates[3]?.text).toContain('medical records')
+  })
+})
+
+describe('buildCaseOverview', () => {
+  const policy = (over: Record<string, unknown> = {}) => ({
+    carrierName: 'Pacific Mutual',
+    claimNumber: null as string | null,
+    policyNumber: null as string | null,
+    policyLimit: 100000 as number | null,
+    adjusterName: null as string | null,
+    adjusterEmail: null as string | null,
+    adjusterPhone: null as string | null,
+    insuredParty: 'defendant' as string | null,
+    coverageType: 'liability' as string | null,
+    coverageConfirmed: false,
+    updatedAt: new Date('2026-01-01'),
+    ...over,
+  })
+
+  it('reads carrier, claim, limits and adjuster from the recorded defendant policy, not the intake answers', () => {
+    const overview = buildCaseOverview({
+      policies: [
+        policy({ carrierName: 'Old Draft Carrier', updatedAt: new Date('2026-05-01') }),
+        policy({ carrierName: 'Golden Gate Indemnity', claimNumber: 'GGI-1', coverageConfirmed: true, adjusterName: 'Dana Ruiz', adjusterEmail: 'dana@ggi.test', policyLimit: 250000 }),
+        policy({ carrierName: 'Client UM', insuredParty: 'client', coverageType: 'um' }),
+      ],
+      facts: { insurance: { defendant_carrier: 'Intake Guess Insurance', claim_number: 'INTAKE-9' } },
+      recoverableLimit: 350000,
+      approved: null,
+    })
+    expect(overview).toMatchObject({
+      defendantCarrier: 'Golden Gate Indemnity',
+      claimNumber: 'GGI-1',
+      policyLimit: 350000,
+      policyLimitConfirmed: true,
+      adjuster: { name: 'Dana Ruiz', email: 'dana@ggi.test', phone: null },
+      insuranceSource: 'policy',
+    })
+  })
+
+  it('falls back to the intake carrier, but never to an intake claim number', () => {
+    const overview = buildCaseOverview({ policies: [], facts: { insurance: { carrier: 'Intake Carrier', claim_number: 'INTAKE-9' } }, recoverableLimit: 0, approved: null })
+    expect(overview).toMatchObject({ defendantCarrier: 'Intake Carrier', claimNumber: null, policyLimit: null, insuranceSource: 'intake', adjuster: null })
+  })
+
+  it('reports the attorney-approved demand amount', () => {
+    const at = new Date('2026-09-01T17:00:00Z')
+    const overview = buildCaseOverview({
+      policies: [],
+      facts: {},
+      recoverableLimit: 0,
+      approved: { approvedDemandAmount: 185000, demandAmountApprovedByName: 'Jane Counsel', demandAmountApprovedAt: at, status: 'FINAL' },
+    })
+    expect(overview.approvedDemand).toEqual({ amount: 185000, approvedByName: 'Jane Counsel', approvedAt: at.toISOString(), letterStatus: 'FINAL' })
+  })
+
+  it('prefers a confirmed policy, then one with a claim open, then the most recently edited', () => {
+    const newest = policy({ carrierName: 'Newest', updatedAt: new Date('2026-06-01') })
+    const withClaim = policy({ carrierName: 'With claim', claimNumber: 'C-1' })
+    expect(primaryDefendantPolicy([newest, withClaim])?.carrierName).toBe('With claim')
+    expect(primaryDefendantPolicy([newest, policy()])?.carrierName).toBe('Newest')
   })
 })

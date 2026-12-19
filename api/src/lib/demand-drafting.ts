@@ -6,14 +6,17 @@
  * version snapshot every time the text changes so a letter has a real history
  * of who wrote what.
  */
+import type { Prisma } from '@prisma/client'
 import { prisma } from './prisma'
 import { chargeBreakdown, claimedChargeAmount, medicalMeasureOf, type MedicalSpecialsMeasure } from './damages-ledger'
 import { logger } from './logger'
 import { AI_AUTHOR_NAME } from './ai-author'
 import { listRecordConflicts } from './record-conflicts'
 import { resolveDemandStyle, toneInstruction, type ResolvedDemandStyle } from './demand-style'
+import { recordAiRun } from './ai-run'
 import {
   EMPTY_TREATMENT_LEDGER,
+  NARRATIVE_SECTIONS,
   buildDemandLetterSections,
   describeInjuries,
   narrateDemandLetter,
@@ -39,6 +42,7 @@ import { isHardIdentityMismatch, parseIdentityCheck } from './claimant-identity-
 import { plaintiffNameOf } from './case-name'
 import { approvedImpactStatement } from './impact-statement'
 import { isCustomRequestKey, requestedDocLabel } from './document-request-status'
+import { venueLabel } from './venue-consistency'
 
 export type { TreatmentLedger, TreatmentLedgerEntry }
 
@@ -131,6 +135,9 @@ const EXHIBIT_CATEGORY_LABELS: Record<string, string> = {
   wage_verification: 'Wage-loss documentation',
 }
 
+/** A repair or property estimate filed with the bills is not a medical bill. */
+const PROPERTY_DAMAGE_DOC = /\b(repair|estimate|property|vehicle|auto ?body|collision center)\b|repair[_-]|[_-]repair/i
+
 /**
  * Which letter section cites a file, or null when the file is not something
  * that goes to an adjuster (insurance correspondence, the Dec page, anything
@@ -190,7 +197,9 @@ export function buildDemandExhibits(
   return eligible.map(({ file, section }, index) => {
     const kind = isCustomRequestKey(String(file.subcategory || ''))
       ? requestedDocLabel(String(file.subcategory))
-      : EXHIBIT_CATEGORY_LABELS[String(file.category)] || 'Document'
+      : file.category === 'bills' && PROPERTY_DAMAGE_DOC.test(`${file.subcategory || ''} ${file.originalName}`)
+        ? 'Property damage estimate'
+        : EXHIBIT_CATEGORY_LABELS[String(file.category)] || 'Document'
     return {
       number: index + 1,
       section,
@@ -436,12 +445,13 @@ function sectionsFor(
   const targetAmount =
     options.targetAmount ?? analysis?.expectedSettlementRange?.mid ?? analysis?.estimatedValue?.medium ?? 0
   const recipient = demandRecipientFor(options.recipient, caseRecord.claim)
+  // No `message`: the analysis's liability outline is a model's reading of the
+  // case, not a fact the attorney recorded, so it does not go to the carrier.
   const sections = buildDemandLetterSections({
     assessment,
     facts,
     targetAmount,
     recipient,
-    message: analysis?.demandPackage?.liabilityOutline,
     mode: options.mode ?? 'represented',
     treatmentLedger,
     analysis,
@@ -528,12 +538,32 @@ export async function draftDemandForAssessment(options: {
   const narrated = await narrateDemandLetter(sections, {
     assessmentId: options.assessmentId,
     claimType: assessment.claimType,
-    venue: [assessment.venueCounty, assessment.venueState].filter(Boolean).join(', ') || null,
+    venue: venueLabel(assessment.venueCounty, assessment.venueState),
     injuries: describeInjuries(facts),
     extraGuidance: options.guidance ?? null,
     tone: style ? toneInstruction(style.config.tone) : null,
     houseStyle: style?.config.houseStyle ?? null,
-    keepSections: inputs.caseRecord.impactStatement ? ['painAndSuffering'] : [],
+  })
+  const m = narrated.metrics
+  void recordAiRun({
+    kind: 'demand_draft',
+    assessmentId: options.assessmentId,
+    provider: 'openai',
+    model: m.model,
+    status: m.status,
+    latencyMs: m.latencyMs,
+    tokenUsage: { promptTokens: m.promptTokens, completionTokens: m.completionTokens, totalTokens: m.promptTokens + m.completionTokens },
+    inputSummary: { template: template ?? 'standard', mode, sections: NARRATIVE_SECTIONS.length, impactEvidence: sections.impactEvidence?.length ?? 0 },
+    outputSummary: {
+      source: narrated.source,
+      costUsd: m.costUsd,
+      fallbackUsed: m.fallbackUsed,
+      attempts: m.attempts,
+      accepted: m.accepted,
+      rejected: m.rejected,
+      gaps: (sections.gaps ?? []).map((g) => `${g.tier}:${g.key}`),
+    },
+    error: m.error ?? null,
   })
 
   return {
@@ -568,24 +598,30 @@ const VERSION_CLAIM_ATTEMPTS = 5
  * the loser retries against the new count instead of having its snapshot
  * silently dropped. Losing a snapshot would be the worst outcome here, since
  * the history is the entire point of the feature.
+ *
+ * Inside a caller's transaction (`db`) a failed insert aborts the transaction,
+ * so there is one attempt and a taken number surfaces as an error.
  */
 export async function saveDemandVersion(options: {
   demandLetterId: string
   content: string
   source: 'ai' | 'deterministic' | 'human'
   actor?: DemandAuthor
+  db?: Prisma.TransactionClient
 }): Promise<number> {
   const authorName = demandAuthorName(options.source, options.actor)
+  const db = options.db ?? prisma
+  const attempts = options.db ? 1 : VERSION_CLAIM_ATTEMPTS
 
-  for (let attempt = 0; attempt < VERSION_CLAIM_ATTEMPTS; attempt += 1) {
-    const letter = await prisma.demandLetter.findUnique({
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const letter = await db.demandLetter.findUnique({
       where: { id: options.demandLetterId },
       select: { currentVersion: true },
     })
     const nextVersion = (letter?.currentVersion ?? 0) + 1
 
     try {
-      await prisma.demandLetterVersion.create({
+      await db.demandLetterVersion.create({
         data: {
           demandLetterId: options.demandLetterId,
           version: nextVersion,
@@ -596,7 +632,7 @@ export async function saveDemandVersion(options: {
         },
       })
     } catch (error: any) {
-      if (error?.code === 'P2002') {
+      if (error?.code === 'P2002' && !options.db) {
         logger.info('Demand version number taken; retrying', {
           demandLetterId: options.demandLetterId,
           version: nextVersion,
@@ -606,7 +642,7 @@ export async function saveDemandVersion(options: {
       throw error
     }
 
-    await prisma.demandLetter.update({
+    await db.demandLetter.update({
       where: { id: options.demandLetterId },
       data: {
         content: options.content,

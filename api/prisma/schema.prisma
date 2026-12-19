@@ -2178,6 +2178,9 @@ model DemandAuditResolution {
   actorIsAttorney Boolean      @default(false)
   letterVersion   Int
   auditId         String?
+  // Fingerprint of the case data the finding was judged against; the resolution
+  // carries to a later audit only while it is unchanged.
+  basis           String?
   createdAt       DateTime     @default(now())
 
   @@index([demandLetterId, fingerprint])

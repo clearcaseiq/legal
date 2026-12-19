@@ -13,21 +13,49 @@ async function documentText(buffer: Buffer) {
   return (await JSZip.loadAsync(buffer)).file('word/document.xml')!.async('string')
 }
 
+/** Body, headers and footers together. */
+async function allText(buffer: Buffer) {
+  const zip = await JSZip.loadAsync(buffer)
+  const parts = Object.keys(zip.files).filter((name) => /^word\/(document|header\d*|footer\d*)\.xml$/.test(name))
+  return (await Promise.all(parts.map((name) => zip.file(name)!.async('string')))).join('\n')
+}
+
 describe('buildDemandLetterDocx watermark', () => {
   const WATERMARK = 'NOT YET ATTORNEY APPROVED'
 
   it('AT-029: stamps every attorney working draft, not only a Super Demand', async () => {
     findMany.mockResolvedValue([])
     const draft = await buildDemandLetterDocx({ assessmentId: 'a1', content: 'Dear Adjuster,\nWe demand $25,000.', status: 'DRAFT', origin: 'attorney' })
-    expect(await documentText(draft)).toContain(WATERMARK)
+    const zip = await JSZip.loadAsync(draft)
+    const header = Object.keys(zip.files).find((name) => /^word\/header\d*\.xml$/.test(name))
+    expect(await zip.file(header!)!.async('string')).toContain(WATERMARK)
+  })
+
+  it('numbers every page "Page X of Y" in Times, as the PDF package does', async () => {
+    findMany.mockResolvedValue([])
+    const buffer = await buildDemandLetterDocx({ assessmentId: 'a1', content: 'Dear Adjuster,', status: 'FINAL', origin: 'attorney' })
+    const zip = await JSZip.loadAsync(buffer)
+    const footer = Object.keys(zip.files).find((name) => /^word\/footer\d*\.xml$/.test(name))
+    const xml = await zip.file(footer!)!.async('string')
+    expect(xml).toContain('PAGE')
+    expect(xml).toContain('NUMPAGES')
+    expect(await zip.file('word/styles.xml')!.async('string')).toContain('Times New Roman')
+  })
+
+  it('lays the letter out on US Letter paper with 1" margins, not the A4 default', async () => {
+    findMany.mockResolvedValue([])
+    const xml = await documentText(await buildDemandLetterDocx({ assessmentId: 'a1', content: 'Dear Adjuster,', status: 'FINAL', origin: 'attorney' }))
+    expect(xml).toMatch(/<w:pgSz w:w="12240" w:h="15840"/)
+    expect(xml).toMatch(/<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/)
+    expect(xml).not.toContain('w:w="11906"')
   })
 
   it('leaves the finalized letter and a claimant\u2019s own letter unstamped', async () => {
     findMany.mockResolvedValue([])
     const final = await buildDemandLetterDocx({ assessmentId: 'a1', content: 'Dear Adjuster,', status: 'FINAL', origin: 'attorney' })
     const proSe = await buildDemandLetterDocx({ assessmentId: 'a1', content: 'Dear Adjuster,', status: 'DRAFT', origin: 'pro_se' })
-    expect(await documentText(final)).not.toContain(WATERMARK)
-    expect(await documentText(proSe)).not.toContain(WATERMARK)
+    expect(await allText(final)).not.toContain(WATERMARK)
+    expect(await allText(proSe)).not.toContain(WATERMARK)
   })
 })
 

@@ -2,22 +2,30 @@
  * Demand letter drafting.
  *
  * The letter is assembled deterministically from case data so that every
- * required section is present and every figure â€” medical specials, wage loss,
- * the demand amount â€” comes from the record. An optional LLM pass then rewrites
+ * required section is present and every figure — medical specials, wage loss,
+ * the demand amount — comes from the record. An optional LLM pass then rewrites
  * only the persuasive prose.
  *
  * The split matters: a demand letter is a legal document sent to an adjuster,
  * and a model that invents a treatment date or a dollar amount does real harm.
- * So the narration layer may touch four narrative sections and nothing else,
- * the numeric sections are never sent for rewriting, and any rewritten section
- * that introduces a dollar figure the deterministic draft did not contain is
- * discarded. With no API key, or on any failure, the deterministic text stands.
+ * So the narration layer may touch the intro, the accident summary, the
+ * liability argument and — only when the record documents an impact — the
+ * non-economic damages prose. The numeric sections are never sent for
+ * rewriting, an attorney-approved impact statement is never sent at all, and a
+ * rewrite that introduces a number, citation or kind of harm the record does
+ * not contain is discarded. With no API key, or on any failure, the
+ * deterministic text stands.
+ *
+ * What the record lacks is not written into the letter. It is returned as
+ * `gaps` for Demand Readiness and the Demand Quality Audit, where the attorney
+ * decides how to handle it.
  */
+import { ENV } from '../env'
 import { logger } from './logger'
-import { getLlmChatClient, LLM_CHAT_MODEL } from './llm-client'
+import { resolveLlmDemandCandidates, llmChatCompleteWithFallback } from './llm-client'
+import { estimateCostUsd } from './llm-pricing'
 import { withLlmSubject } from './llm-deidentify'
 import { loadLlmSubject } from './llm-subject'
-const openai = getLlmChatClient()
 
 export type DemandMode = 'represented' | 'pro_se'
 
@@ -170,13 +178,18 @@ export interface DemandLetterSections {
   intro: string
   accidentSummary: string
   liability: string
-  /** Built from the treatment ledger. Dates and charges â€” never narrated. */
+  /** Built from the treatment ledger. Dates and charges — never narrated. */
   treatmentTimeline: string
   /** Numeric. Never narrated. */
   medicalBills: string
   /** Numeric. Never narrated. */
   lostWages: string
+  /** Non-economic damages prose. Narrated only when `impactEvidence` is non-empty. */
   painAndSuffering: string
+  /** The attorney-approved impact statement, printed verbatim after `painAndSuffering`. Never narrated. */
+  lockedImpactStatement?: string
+  /** Documented impact facts the narration may draw on. Never printed as a block. */
+  impactEvidence?: string[]
   /** Numeric. Never narrated. */
   damagesSummary: string[]
   /** Contains the demand amount. Never narrated. */
@@ -190,23 +203,47 @@ export interface DemandLetterSections {
   futureMedicalCare?: string
   /** Property damage, out-of-pocket, and other itemized losses. Never narrated. */
   otherDamages?: string
-  /** "See Exhibits 1â€“3" lines, printed after the section they support. */
+  /** "See Exhibits 1–3" lines, printed after the section they support. */
   exhibitRefs?: Partial<Record<ExhibitSection, string>>
   /** The numbered exhibit list printed after the signature. */
   enclosures?: string[]
   /** The figures behind the damages lines, so other renderings reuse them rather than recompute. */
   totals?: DemandTotals
+  /** What the record is missing. Internal: never rendered into the letter. */
+  gaps?: DemandGap[]
 }
 
 export interface DemandTotals {
+  /** Past medical expenses. */
   medical: number
   futureMedical: number
   lostWages: number
   earningCapacity: number
+  /** Property, out-of-pocket and other economic losses. Excludes earning capacity. */
   otherEconomic: number
+  /** Total economic damages: the five categories above. */
   specials: number
+  /**
+   * The demand less economic damages. A residual, not a documented valuation:
+   * attorney-facing only and never printed as general damages.
+   */
   general: number
+  /** The settlement demand the letter states. Not a measure of total damages. */
   demand: number
+}
+
+/**
+ * Something the record does not support, kept out of the letter.
+ *  - critical: the demand should not be released until it is fixed.
+ *  - review: an attorney decides how (or whether) the letter addresses it.
+ *  - optional: worth gathering; does not hold up drafting.
+ */
+export type DemandGapTier = 'critical' | 'review' | 'optional'
+export interface DemandGap {
+  key: string
+  tier: DemandGapTier
+  title: string
+  detail: string
 }
 
 /** The sections a model may rewrite. Everything else is data. */
@@ -223,7 +260,13 @@ const longDate = (d: Date | string | null | undefined) => {
     : date.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })
 }
 
-const labelizeVisitType = (value: string) => value.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase())
+const VISIT_TYPE_LABELS: Record<string, string> = {
+  er: 'Emergency Care',
+  initial_eval: 'Initial Evaluation',
+  follow_up: 'Follow-Up',
+}
+const labelizeVisitType = (value: string) =>
+  VISIT_TYPE_LABELS[value] ?? value.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase())
 
 /** Render injuries (which may be strings or objects) as a readable list. */
 export function describeInjuries(facts: any): string[] {
@@ -233,7 +276,14 @@ export function describeInjuries(facts: any): string[] {
     .map((item: any) => {
       if (!item) return null
       if (typeof item === 'string') return item
-      return item.name || item.bodyPart || item.description || item.type || null
+      if (item.name) return item.name
+      // A recorded injury type ("Right tibial plateau fracture") says far more
+      // than the body part ("right knee") it happened to.
+      if (item.type) {
+        const part = typeof item.bodyPart === 'string' ? item.bodyPart.trim() : ''
+        return part && !String(item.type).toLowerCase().includes(part.toLowerCase()) ? `${item.type} (${part})` : item.type
+      }
+      return item.bodyPart || item.description || null
     })
     .filter(Boolean)
     .map((s: string) => String(s).trim())
@@ -266,8 +316,8 @@ function buildTimelineFromFacts(facts: any): string | null {
       ? `Treatment spanned ${first} through ${last} across ${providers.size} provider${providers.size === 1 ? '' : 's'}.`
       : ''
   const lines = dated.map((e: any) => {
-    const parts = [`- ${longDate(e.date)} â€” ${e.provider}: ${labelizeVisitType(e.type)}`]
-    if (e.diagnosis) parts.push(` â€” Dx: ${e.diagnosis}`)
+    const parts = [`- ${longDate(e.date)} — ${e.provider}: ${labelizeVisitType(e.type)}`]
+    if (e.diagnosis) parts.push(` — Dx: ${e.diagnosis}`)
     return parts.join('')
   })
   return ['MEDICAL TREATMENT TIMELINE AND RECORDS', span, '', ...lines].filter((l) => l !== undefined).join('\n')
@@ -275,8 +325,9 @@ function buildTimelineFromFacts(facts: any): string | null {
 
 /**
  * Treatment timeline. Prefers the logged referral ledger, then the structured
- * Phase-B medical timeline (facts.treatment[]), then the LLM medical chronology,
- * and finally a records-on-request sentence.
+ * Phase-B medical timeline (facts.treatment[]), then the LLM medical chronology.
+ * Empty when there is none: the missing chronology is a readiness gap, not a
+ * sentence for the adjuster.
  */
 export function buildTreatmentTimelineSection(ledger: TreatmentLedger, analysis: any, facts?: any): string {
   if (ledger.entries.length > 0) {
@@ -285,12 +336,12 @@ export function buildTreatmentTimelineSection(ledger: TreatmentLedger, analysis:
         ? `Treatment spanned ${longDate(ledger.firstVisit)} through ${longDate(ledger.lastVisit)} across ${ledger.providerCount} provider${ledger.providerCount === 1 ? '' : 's'}.`
         : ''
     const lines = ledger.entries.map((e) => {
-      const parts = [`- ${longDate(e.visitDate)} â€” ${e.providerName}: ${labelizeVisitType(e.visitType)}`]
+      const parts = [`- ${longDate(e.visitDate)} — ${e.providerName}: ${labelizeVisitType(e.visitType)}`]
       if (e.diagnosis) {
-        parts.push(` â€” Dx: ${e.diagnosis}${e.diagnosisCode ? ` (${e.diagnosisCode})` : ''}`)
+        parts.push(` — Dx: ${e.diagnosis}${e.diagnosisCode ? ` (${e.diagnosisCode})` : ''}`)
       }
       if (e.billedAmount != null) {
-        parts.push(` â€” ${money(e.billedAmount)}`)
+        parts.push(` — ${money(e.billedAmount)}`)
       }
       return parts.join('')
     })
@@ -306,13 +357,10 @@ export function buildTreatmentTimelineSection(ledger: TreatmentLedger, analysis:
     return ['MEDICAL TREATMENT TIMELINE AND RECORDS', chronology.summary || '', '', ...lines].filter(Boolean).join('\n')
   }
 
-  return [
-    'MEDICAL TREATMENT TIMELINE AND RECORDS',
-    'Our client received medical treatment for injuries sustained in this incident. A complete set of treatment records and itemized bills is available upon request and incorporated herein by reference.',
-  ].join('\n')
+  return ''
 }
 
-/** "1â€“3, 5" for a sorted list of exhibit numbers. */
+/** "1–3, 5" for a sorted list of exhibit numbers. */
 function formatExhibitNumbers(nums: number[]): string {
   const sorted = [...nums].sort((a, b) => a - b)
   const parts: string[] = []
@@ -346,14 +394,52 @@ const itemDate = (d: Date | string | null | undefined) => {
 
 type DamageItemInput = NonNullable<DemandCaseRecord['damageItems']>[number]
 
-function itemLine(item: DamageItemInput, cite: SourceCiter = () => ''): string {
+type MedicalEntryInput = NonNullable<DemandCaseRecord['medical']>['entries'][number]
+
+const providerKey = (p: string | null | undefined) => (p ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+const dayOf = (d: Date | string | null | undefined) => {
+  if (!d) return null
+  const t = new Date(d).getTime()
+  return isNaN(t) ? null : new Date(t).toISOString().slice(0, 10)
+}
+
+/**
+ * The treatment course a medical charge bills for, when it spans more than one
+ * date: same provider, and the same charge, a bill dated within the course, or
+ * an undated bill from a provider with only the one course.
+ */
+export function courseOf(item: DamageItemInput, entries: MedicalEntryInput[]): { start: string; end: string } | null {
+  if (item.category !== 'medical' || !item.provider) return null
+  const who = providerKey(item.provider)
+  const charge = Number(item.billed ?? item.amount) || 0
+  const billedOn = dayOf(item.incurredAt)
+  const courses = entries.filter((e) => {
+    const start = dayOf(e.startDate)
+    const end = dayOf(e.endDate)
+    return !e.isFuture && start && end && end > start && providerKey(e.provider) === who
+  })
+  const pick =
+    courses.find((e) => e.billedAmount != null && Math.abs(Number(e.billedAmount) - charge) < 0.5) ??
+    (billedOn
+      ? courses.find((e) => dayOf(e.startDate)! <= billedOn && billedOn <= dayOf(e.endDate)!)
+      : courses.length === 1 ? courses[0] : undefined)
+  return pick ? { start: dayOf(pick.startDate)!, end: dayOf(pick.endDate)! } : null
+}
+
+function itemLine(item: DamageItemInput, cite: SourceCiter = () => '', course: { start: string; end: string } | null = null): string {
   const who = item.provider && item.provider.trim() ? `${item.provider.trim()} \u2014 ` : ''
-  const when = itemDate(item.incurredAt)
+  const when = course ? `${itemDate(course.start)} \u2013 ${itemDate(course.end)}` : itemDate(item.incurredAt)
   const billed = item.billed != null && Math.abs(item.billed - (Number(item.amount) || 0)) >= 0.5 ? ` (billed ${money(item.billed)})` : ''
   return `- ${who}${item.description}${when ? ` (${when})` : ''}: ${money(Number(item.amount) || 0)}${billed}${cite(item)}`
 }
 
 const sumItems = (items: DamageItemInput[]) => items.reduce((s, i) => s + (Number(i.amount) || 0), 0)
+
+/** "a", "a and b", "a, b and c". */
+function joinList(items: string[]): string {
+  if (items.length <= 1) return items.join('')
+  return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
+}
 
 /** Treatment timeline from the Medical tab's visits, with the current medical status. */
 function buildTimelineFromMedicalTab(
@@ -373,8 +459,10 @@ function buildTimelineFromMedicalTab(
   const dated = past.filter((e) => e.startDate)
   const providers = new Set(past.map((e) => e.provider.toLowerCase()))
   const first = dated.length ? longDate(dated[0].startDate) : null
-  const lastEntry = dated[dated.length - 1]
-  const last = lastEntry ? longDate(lastEntry.endDate || lastEntry.startDate) : null
+  // Ordered by start, so the latest care is not necessarily the last row: a
+  // course of therapy that began early can run past a later one-off visit.
+  const lastTime = Math.max(...dated.map((e) => new Date((e.endDate || e.startDate) as string).getTime()).filter(Number.isFinite))
+  const last = Number.isFinite(lastTime) ? longDate(new Date(lastTime).toISOString()) : null
   const span =
     first && last
       ? `Treatment spanned ${first} through ${last} across ${providers.size} provider${providers.size === 1 ? '' : 's'}.`
@@ -391,6 +479,20 @@ function buildTimelineFromMedicalTab(
     return parts.join('')
   })
 
+  // Give the adjuster a short, sourced clinical narrative before the itemized
+  // chronology. Do not infer causation, persistence or prognosis from dates.
+  const sourced = dated.filter((e) => e.diagnosis && cite(e))
+  const firstSourced = sourced[0]
+  const lastSourced = sourced[sourced.length - 1]
+  const clinicalSummary = firstSourced
+    ? [
+        `The ${longDate(firstSourced.startDate)} record from ${firstSourced.provider} lists ${firstSourced.diagnosis}${cite(firstSourced)}.`,
+        lastSourced !== firstSourced
+          ? `The ${longDate(lastSourced.startDate)} record from ${lastSourced.provider} lists ${lastSourced.diagnosis}${cite(lastSourced)}.`
+          : '',
+      ].filter(Boolean).join(' ')
+    : ''
+
   const status = medical.status
   const statusLines: string[] = []
   const subject = clientSubject.charAt(0).toUpperCase() + clientSubject.slice(1)
@@ -406,7 +508,7 @@ function buildTimelineFromMedicalTab(
   const symptoms = (status?.symptoms || []).filter(Boolean)
   if (symptoms.length) statusLines.push(`Ongoing complaints: ${symptoms.join(', ')}.`)
 
-  return ['MEDICAL TREATMENT TIMELINE AND RECORDS', span, '', ...lines, ...(statusLines.length ? ['', ...statusLines] : [])]
+  return ['MEDICAL TREATMENT TIMELINE AND RECORDS', span, ...(clinicalSummary ? ['', clinicalSummary] : []), '', ...lines, ...(statusLines.length ? ['', ...statusLines] : [])]
     .filter((l) => l !== undefined)
     .join('\n')
 }
@@ -414,7 +516,6 @@ function buildTimelineFromMedicalTab(
 function buildLiabilityEvidence(
   liability: NonNullable<DemandCaseRecord['liability']>,
   defendant: string,
-  ourAccount: string,
 ): string | undefined {
   const lines: string[] = []
   if (liability.faultPosture === 'admitted') lines.push(`${defendant} admitted fault.`)
@@ -426,22 +527,68 @@ function buildLiabilityEvidence(
   if (liability.citationIssuedTo === 'defendant' || liability.citationIssuedTo === 'both') {
     lines.push(`${defendant} was cited by the investigating officer.`)
   }
+  // State what exists, not what it proves: a witness count is not corroboration
+  // and a photo listing is not a description of what the photos show. Quoted
+  // statements carry their own weight.
+  const statements = (liability.witnessStatements ?? [])
+    .map((w) => ({ name: w.name?.trim() || null, quote: w.excerpt.trim().replace(/^["\u201c]+|["\u201d]+$/g, '').replace(/\s+/g, ' ') }))
+    .filter((w) => w.quote)
   const witnesses = Number(liability.witnessCount || 0)
   if (witnesses > 0) {
-    lines.push(`${witnesses} independent witness${witnesses === 1 ? '' : 'es'} corroborate${witnesses === 1 ? 's' : ''} ${ourAccount}.`)
-  } else if (liability.hasWitnesses) {
-    lines.push(`Independent witnesses corroborate ${ourAccount}.`)
+    lines.push(`${witnesses} witness${witnesses === 1 ? '' : 'es'} to the collision ${witnesses === 1 ? 'has' : 'have'} been identified.`)
+  } else if (liability.hasWitnesses && !statements.length) {
+    lines.push('Witnesses to the collision have been identified.')
   }
-  for (const w of liability.witnessStatements ?? []) {
-    const quote = w.excerpt.trim().replace(/^["\u201c]+|["\u201d]+$/g, '').replace(/\s+/g, ' ')
-    if (!quote) continue
-    const who = w.name?.trim() ? `Witness ${w.name.trim()}` : 'An independent witness'
-    lines.push(`${who} stated: \u201c${quote}\u201d`)
+  for (const w of statements) {
+    lines.push(`${w.name ? `Witness ${w.name}` : 'A witness'} stated: \u201c${w.quote}\u201d`)
   }
-  if (liability.hasPhotos) lines.push('Photographs document the scene and the resulting damage.')
-  if (liability.hasVideo) lines.push('Video footage captures the incident.')
+  if (liability.hasPhotos) lines.push('Photographs taken in connection with the incident are available for your review.')
+  if (liability.hasVideo) lines.push('Video recorded in connection with the incident is available for your review.')
   if (lines.length === 0) return undefined
-  return ['Liability is further supported by the following:', ...lines.map((l) => `- ${l}`)].join('\n')
+  return ['Liability is supported by the following:', ...lines.map((l) => `- ${l}`)].join('\n')
+}
+
+/**
+ * Documented facts about how the injuries affect the client, each traceable to
+ * the record. Pain and suffering may be argued from these and nothing else.
+ */
+export function impactEvidenceOf(facts: any, record: DemandCaseRecord, clientSubject: string): string[] {
+  const out: string[] = []
+  const symptoms = (record.medical?.status?.symptoms ?? []).map((s) => String(s).trim()).filter(Boolean)
+  if (symptoms.length) out.push(`Ongoing symptoms recorded by treating providers: ${symptoms.join(', ')}.`)
+
+  const journal: Array<{ date?: string; level?: number; note?: string; days?: number }> = Array.isArray(facts?.painJournal)
+    ? facts.painJournal.filter((e: any) => e && typeof e.note === 'string' && e.note.trim())
+    : []
+  for (const e of journal.slice(0, 6)) {
+    const when = longDate(e.date) || null
+    const level = Number.isFinite(Number(e.level)) ? ` (pain ${Number(e.level)}/10)` : ''
+    out.push(`${clientSubject === 'I' ? 'My' : 'Our client\u2019s'} pain journal${when ? `, ${when}` : ''}${level}: \u201c${String(e.note).trim().replace(/\s+/g, ' ')}\u201d`)
+  }
+  const missedDays = journal.reduce((s, e) => s + (Number(e.days) > 0 ? Number(e.days) : 0), 0)
+  if (missedDays > 0) out.push(`Pain journal records ${missedDays} day${missedDays === 1 ? '' : 's'} of missed work.`)
+
+  const household = facts?.damages?.household_impact
+  if (typeof household === 'string' && household.trim()) out.push(`Reported effect on daily activities: ${household.trim()}.`)
+
+  const wageItems = (record.damageItems ?? []).filter((i) => i.category === 'lost_wages' && Number(i.amount) > 0)
+  if (wageItems.length) out.push(`Documented time away from work: ${wageItems.map((i) => i.description).join('; ')}.`)
+  return out
+}
+
+/** Kinds of harm a narration may only mention when the record documents them. */
+const IMPACT_CLAIMS: Array<{ label: string; pattern: RegExp }> = [
+  { label: 'emotional distress', pattern: /\b(emotional|distress|anxi\w*|depress\w*|ptsd|trauma(tic|tized)? stress|fear\w*|panic|nightmares?|mental anguish)\b/i },
+  { label: 'sleep disruption', pattern: /\b(sleep\w*|insomnia|woke|waking)\b/i },
+  { label: 'disability or permanence', pattern: /\b(disab\w*|permanent\w*|lifelong|for life|never (again|recover)|impair\w*)\b/i },
+  { label: 'work impact', pattern: /\b(work|job|employ\w*|career|shifts?|wages?|earn\w*)\b/i },
+  { label: 'daily-life limitations', pattern: /\b(daily|household|chores?|lift\w*|drive|driving|care for|childcare|toddler|hobb\w*|exercise|recreation\w*|activities)\b/i },
+  { label: 'surgery', pattern: /\bsurg\w*\b/i },
+]
+
+/** The kinds of harm `text` asserts that `evidence` does not mention. */
+export function unsupportedImpactClaims(text: string, evidence: string): string[] {
+  return IMPACT_CLAIMS.filter((c) => c.pattern.test(text) && !c.pattern.test(evidence)).map((c) => c.label)
 }
 
 const OTHER_DAMAGE_LABELS: Record<string, string> = {
@@ -479,7 +626,8 @@ export function buildDemandLetterSections({
   const record: DemandCaseRecord = caseRecord ?? {}
   const exhibits = record.exhibits ?? []
   const cite = sourceCiter(exhibits)
-  const line = (i: DamageItemInput) => itemLine(i, cite)
+  const medicalEntries = record.medical?.entries ?? []
+  const line = (i: DamageItemInput) => itemLine(i, cite, courseOf(i, medicalEntries))
   const items = record.damageItems ?? []
   const itemsIn = (...cats: string[]) => items.filter((i) => cats.includes(i.category))
   const medicalItems = itemsIn('medical')
@@ -490,11 +638,11 @@ export function buildDemandLetterSections({
     items.filter((i) => !['medical', 'lost_wages', 'lost_earning_capacity', 'future_medical', 'property_damage', 'out_of_pocket', 'future_cost', 'other'].includes(i.category)),
   )
 
-  const incidentDate = facts.incident?.date || 'the date of the incident'
+  const incidentDate = longDate(facts.incident?.date) || facts.incident?.date || 'the date of the incident'
   const narrative = facts.incident?.narrative || 'the incident described in our client\u2019s claim'
-  const venue =
-    `${assessment.venueState || ''}${assessment.venueCounty ? `, ${assessment.venueCounty}` : ''}`.trim() ||
-    'the applicable jurisdiction'
+  // Where it happened, never the venue: venue can lawfully lie elsewhere.
+  const location = String(facts.incident?.location ?? '').trim()
+  const place = location ? `, at ${location.replace(/[.\s]+$/, '')}` : ''
 
   const d = facts.damages || {}
   // Medical specials: prefer the structured damages ledger (written into
@@ -511,21 +659,20 @@ export function buildDemandLetterSections({
   const futureMedical = hasItems
     ? sumItems(futureMedicalItems)
     : Number(d.futureMedical ?? d.future_medical ?? d.estimated_future_med_charges ?? 0)
-  // Other economic damages the structured ledger tracks (property, out-of-pocket,
-  // future non-medical costs, lost earning capacity), rolled into facts.damages.other.
+  // Each economic category is counted once. Earning capacity is its own line,
+  // not folded into "other", so the categories and their total reconcile.
   const earningCapacity = sumItems(capacityItems)
-  const otherEconomic = hasItems ? sumItems(otherItems) + earningCapacity : Number(d.other ?? 0)
+  const otherEconomic = hasItems ? sumItems(otherItems) : Number(d.other ?? 0)
+  const specials = medicalTotal + futureMedical + lostWages + earningCapacity + otherEconomic
+  // What the demand asks above economic damages. A residual, not a valuation:
+  // it informs the attorney-facing analysis and is never printed as general damages.
+  const generalDamages = Math.max(0, targetAmount - specials)
 
-  // General (pain & suffering) damages: derive from the demand less specials,
-  // or fall back to the analysis's pain/suffering valuation split.
-  const specials = medicalTotal + lostWages + futureMedical + otherEconomic
-  const painSufferingSplit = Number(analysis?.valuationBreakdown?.damageSplits?.painSuffering || 0)
-  const generalDamages =
-    targetAmount > specials ? targetAmount - specials : painSufferingSplit > 0 ? painSufferingSplit : 0
+  const isPro = mode === 'pro_se'
+  const gaps: DemandGap[] = []
 
-  // Liability narrative: prefer an explicit message, then the structured
-  // liability record's fault theory (Phase B), then the saved analysis, then a
-  // clear-liability default.
+  // The letter argues liability only from what the attorney or the record
+  // states. A model's liability outline is analysis, not a fact for the adjuster.
   const liabilityRecord =
     record.liability ?? (facts.liabilityRecord && typeof facts.liabilityRecord === 'object' ? facts.liabilityRecord : null)
   const comparativePct =
@@ -533,63 +680,126 @@ export function buildDemandLetterSections({
       ? Math.round(Number(record.liability.comparativeNegPct))
       : Math.round(Number(facts.liability?.comparativeNegligence || 0) * 100)
   const defendantName = liabilityRecord?.defendantName ? String(liabilityRecord.defendantName) : 'your insured'
-  const baseLiabilityText =
+  const defendantRef = defendantName === 'your insured' ? 'your insured' : defendantName
+  const faultTheory =
     (record.liability?.faultTheory && String(record.liability.faultTheory).trim()) ||
     (message && message.trim()) ||
     (liabilityRecord?.faultTheory && String(liabilityRecord.faultTheory).trim()) ||
-    (analysis?.liabilityOutline && String(analysis.liabilityOutline).trim()) ||
-    (analysis?.liabilityModel?.reasoning && String(analysis.liabilityModel.reasoning).trim()) ||
-    `The incident and resulting injuries were directly and proximately caused by the negligence of ${defendantName}. ${defendantName === 'your insured' ? 'Your insured' : defendantName} owed our client a duty of care, breached that duty, and that breach was the direct cause of the injuries and damages described below. Liability is clear.`
-  // If comparative fault is on the record, address it head-on rather than letting
-  // the adjuster raise it first â€” but never volunteer it when it is zero.
+    ''
+  const admitted = String(liabilityRecord?.faultPosture || '').toLowerCase() === 'admitted'
   const liabilityText =
-    comparativePct > 0
-      ? `${baseLiabilityText} We anticipate an argument that our client bears some comparative responsibility; the facts do not support a meaningful apportionment, and any such allocation would be modest and does not diminish the substantial value of this claim.`
-      : baseLiabilityText
+    faultTheory ||
+    (admitted
+      ? `${defendantRef.charAt(0).toUpperCase()}${defendantRef.slice(1)} has admitted fault for this collision, and ${isPro ? 'I look' : 'we look'} to your insured to compensate ${isPro ? 'me' : 'our client'} for the injuries and losses it caused.`
+      : `${isPro ? 'My' : 'Our client\u2019s'} claim arises from the collision described above, and ${isPro ? 'I look' : 'we look'} to your insured to compensate ${isPro ? 'me' : 'our client'} for the injuries and losses it caused.`)
+  if (!faultTheory && !admitted) {
+    gaps.push({
+      key: 'liability_theory_missing',
+      tier: 'review',
+      title: 'No liability theory recorded',
+      detail: 'The letter states the claim against your insured without a fault argument. Add the liability theory on the Liability tab so the letter can argue fault from the record.',
+    })
+  }
+  const posture = String(liabilityRecord?.faultPosture || '').toLowerCase()
+  if (comparativePct > 0 || posture === 'disputed' || posture === 'denied' || posture === 'comparative') {
+    gaps.push({
+      key: 'comparative_fault_recorded',
+      tier: 'review',
+      title: comparativePct > 0 ? `${comparativePct}% comparative fault is on the record` : `Fault is recorded as ${posture}`,
+      detail: 'The letter does not raise it. Decide whether to address it in the liability theory before the demand goes out.',
+    })
+  }
 
   const injuries = describeInjuries(facts)
+  const diagnoses = [
+    ...new Set(
+      [...(record.medical?.entries ?? []).filter((e) => !e.isFuture).map((e) => e.diagnosis), ...ledger.entries.map((e) => e.diagnosis)]
+        .map((dx) => (dx || '').trim())
+        .filter(Boolean),
+    ),
+  ]
+  const clientRef = isPro ? 'I' : 'our client'
+  const clientRefCap = isPro ? 'I' : 'Our client'
   const injuryClause = injuries.length
-    ? `As a result of this incident, our client sustained ${injuries.join(', ')}.`
-    : `As a result of this incident, our client sustained painful injuries requiring medical care.`
+    ? `As a result of this collision, ${clientRef} sustained ${joinList(injuries)}.`
+    : diagnoses.length
+      ? `As a result of this collision, ${clientRef} was diagnosed with ${joinList(diagnoses.map((dx) => dx.charAt(0).toLowerCase() + dx.slice(1)))}.`
+      : ''
+  if (!injuryClause) {
+    gaps.push({
+      key: 'injuries_undocumented',
+      tier: 'critical',
+      title: 'No injuries or diagnoses on the case',
+      detail: 'The letter cannot describe the injuries. Record the injuries or add the medical records that diagnose them.',
+    })
+  }
   const tabVisits = (record.medical?.entries ?? [])
     .filter((e) => !e.isFuture && e.startDate)
     .sort((a, b) => new Date(a.startDate as string).getTime() - new Date(b.startDate as string).getTime())
+  const visitCount = tabVisits.length || ledger.entries.length
+  const spanFrom = tabVisits.length ? tabVisits[0].startDate : ledger.firstVisit
+  const spanTo = tabVisits.length
+    ? tabVisits[tabVisits.length - 1].endDate || tabVisits[tabVisits.length - 1].startDate
+    : ledger.lastVisit
   const treatmentSpanClause =
-    tabVisits.length > 0
-      ? ` Our client underwent ${tabVisits.length} documented treatment encounter${tabVisits.length === 1 ? '' : 's'} between ${longDate(tabVisits[0].startDate)} and ${longDate(tabVisits[tabVisits.length - 1].endDate || tabVisits[tabVisits.length - 1].startDate)}.`
-      : ledger.firstVisit && ledger.lastVisit
-        ? ` Our client underwent ${ledger.entries.length} documented treatment encounter${ledger.entries.length === 1 ? '' : 's'} between ${longDate(ledger.firstVisit)} and ${longDate(ledger.lastVisit)}.`
-        : ''
-  const painSufferingNarrative =
-    (analysis?.demandPackage?.damageSummary && String(analysis.demandPackage.damageSummary).trim()) || ''
+    visitCount > 0 && spanFrom && spanTo
+      ? `${clientRefCap} underwent ${visitCount} documented treatment encounter${visitCount === 1 ? '' : 's'} between ${longDate(spanFrom)} and ${longDate(spanTo)}.`
+      : ''
 
-  const medicalLine =
-    ledger.totalBilled > 0
-      ? `- Medical bills (itemized from ${ledger.entries.length} encounter${ledger.entries.length === 1 ? '' : 's'}): ${money(medicalTotal)}`
-      : `- Medical expenses: ${medicalTotal > 0 ? money(medicalTotal) : 'To be documented'}`
+  const impactEvidence = impactEvidenceOf(facts, record, clientRef)
+  const lockedImpactStatement = record.impactStatement?.trim() || undefined
+  if (!impactEvidence.length && !lockedImpactStatement) {
+    gaps.push({
+      key: 'impact_evidence_missing',
+      tier: 'optional',
+      title: 'No documented effect on daily life',
+      detail: 'No impact statement, pain journal, recorded symptoms or daily-activity limits are on the case, so the non-economic section states only the injuries and treatment.',
+    })
+  }
+  // An approved statement tells the client's story in their own words and is
+  // printed after this text, so the record lines and the closing are left to it.
+  const painAndSuffering = [
+    [injuryClause, treatmentSpanClause].filter(Boolean).join(' '),
+    !lockedImpactStatement && impactEvidence.length
+      ? [`The record documents how these injuries have affected ${isPro ? 'my' : 'our client\u2019s'} life:`, ...impactEvidence.map((l) => `- ${l}`)].join('\n')
+      : '',
+    lockedImpactStatement
+      ? ''
+      : impactEvidence.length
+        ? 'These documented effects, together with the course of treatment, support a substantial award of non-economic damages.'
+        : injuryClause
+          ? `${clientRefCap} ${isPro ? 'seek' : 'seeks'} compensation for the non-economic harm these injuries caused.`
+          : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+
+  if (medicalTotal <= 0) {
+    gaps.push({
+      key: 'medical_specials_missing',
+      tier: 'critical',
+      title: 'No documented medical expenses',
+      detail: 'No medical charges are on the damages ledger or the treatment ledger, so the letter has no medical specials to state.',
+    })
+  }
+
   const otherByCategory = (cat: string) => sumItems(otherItems.filter((i) => (OTHER_DAMAGE_LABELS[i.category] ? i.category : 'other') === cat))
-  const damagesLines = (hasItems
-    ? [
-        `- Medical bills${medicalItems.length ? ` (${medicalItems.length} itemized charge${medicalItems.length === 1 ? '' : 's'})` : ''}: ${medicalTotal > 0 ? money(medicalTotal) : 'To be documented'}`,
-        futureMedical > 0 ? `- Future medical expenses: ${money(futureMedical)}` : null,
-        `- Lost wages: ${lostWages > 0 ? money(lostWages) : 'To be documented'}`,
-        earningCapacity > 0 ? `- Loss of earning capacity: ${money(earningCapacity)}` : null,
-        ...Object.keys(OTHER_DAMAGE_LABELS).map((cat) => {
+  const damagesLines = [
+    medicalTotal > 0
+      ? `- Past medical expenses${medicalItems.length ? ` (${medicalItems.length} itemized charge${medicalItems.length === 1 ? '' : 's'})` : ledger.totalBilled > 0 ? ` (${ledger.entries.length} encounter${ledger.entries.length === 1 ? '' : 's'})` : ''}: ${money(medicalTotal)}`
+      : null,
+    futureMedical > 0 ? `- Future medical expenses: ${money(futureMedical)}` : null,
+    lostWages > 0 ? `- Lost wages: ${money(lostWages)}` : null,
+    earningCapacity > 0 ? `- Loss of earning capacity: ${money(earningCapacity)}` : null,
+    ...(hasItems
+      ? Object.keys(OTHER_DAMAGE_LABELS).map((cat) => {
           const total = otherByCategory(cat)
           return total > 0 ? `- ${OTHER_DAMAGE_LABELS[cat]}: ${money(total)}` : null
-        }),
-        `- Pain and suffering (general damages): ${generalDamages > 0 ? money(generalDamages) : 'See above'}`,
-      ]
-    : [
-        medicalLine,
-        `- Lost wages: ${lostWages > 0 ? money(lostWages) : 'To be documented'}`,
-        futureMedical > 0 ? `- Future medical expenses: ${money(futureMedical)}` : null,
-        otherEconomic > 0 ? `- Other economic damages (property, out-of-pocket, future costs): ${money(otherEconomic)}` : null,
-        `- Pain and suffering (general damages): ${generalDamages > 0 ? money(generalDamages) : 'See above'}`,
-      ]
-  ).filter(Boolean) as string[]
-
-  const isPro = mode === 'pro_se'
+        })
+      : [otherEconomic > 0 ? `- Other economic damages: ${money(otherEconomic)}` : null]),
+    specials > 0 ? `- Total economic damages: ${money(specials)}` : null,
+    `- Non-economic damages (pain, suffering and loss of enjoyment of life): as described above; not separately itemized`,
+  ].filter(Boolean) as string[]
   const voice = {
     weI: isPro ? 'I' : 'we',
     ourMy: isPro ? 'my' : 'our client\u2019s',
@@ -600,11 +810,13 @@ export function buildDemandLetterSections({
   const medicalTabTimeline = record.medical ? buildTimelineFromMedicalTab(record.medical, voice.clientSubject, cite) : null
   const defendantSubject = defendantName === 'your insured' ? 'Your insured' : defendantName
   const liabilityEvidence = record.liability
-    ? buildLiabilityEvidence(record.liability, defendantSubject, isPro ? 'my account' : 'our client\u2019s account')
+    ? buildLiabilityEvidence(record.liability, defendantSubject)
     : undefined
 
   const paidOrOwedMeasure = record.medicalSpecialsMeasure === 'paid_or_owed'
   const billedTotal = medicalItems.reduce((s, i) => s + (i.billed ?? (Number(i.amount) || 0)), 0)
+  const billsEnclosed = exhibits.some((e) => e.section === 'bills')
+  const enclosedNote = billsEnclosed ? ' Itemized billing statements are enclosed.' : ''
   const medicalBills = medicalItems.length
     ? [
         'TOTAL MEDICAL BILLS',
@@ -613,26 +825,29 @@ export function buildDemandLetterSections({
           : `${isPro ? 'I have' : 'Our client has'} incurred the following medical charges as a result of this incident:`,
         ...medicalItems.map(line),
         paidOrOwedMeasure
-          ? `Total medical expenses paid or owed to date: ${money(medicalTotal)}${Math.abs(billedTotal - medicalTotal) >= 0.5 ? ` (billed ${money(billedTotal)})` : ''}. Itemized billing statements are enclosed.`
-          : `Total medical charges to date: ${money(medicalTotal)}. Itemized billing statements are enclosed.`,
+          ? `Total medical expenses paid or owed to date: ${money(medicalTotal)}${Math.abs(billedTotal - medicalTotal) >= 0.5 ? ` (billed ${money(billedTotal)})` : ''}.${enclosedNote}`
+          : `Total medical charges to date: ${money(medicalTotal)}.${enclosedNote}`,
       ].join('\n')
-    : [
-        'TOTAL MEDICAL BILLS',
-        ledger.totalBilled > 0
-          ? `The itemized treatment records above reflect total medical charges of ${money(ledger.totalBilled)} to date. Complete billing statements and records are enclosed or available upon request.`
-          : `Total medical charges to date are ${medicalTotal > 0 ? money(medicalTotal) : 'being compiled'}. Itemized billing statements and records are available upon request.`,
-      ].join('\n')
+    : medicalTotal > 0
+      ? ['TOTAL MEDICAL BILLS', `${isPro ? 'I have' : 'Our client has'} incurred ${money(medicalTotal)} in medical charges to date as a result of this incident.${enclosedNote}`].join('\n')
+      : ''
 
-  const lostWagesSection = [
-    'LOST WAGES',
-    lostWages > 0
-      ? `${clientSubjectCap} incurred ${money(lostWages)} in lost earnings as a result of this incident and the resulting treatment and recovery. Wage-loss documentation (employer verification and/or pay records) is available upon request and incorporated herein by reference.`
-      : `${clientSubjectCap} experienced lost time from work as a result of this incident. Supporting wage-loss documentation will be provided.`,
-    ...(wageItems.length > 1 || (wageItems.length === 1 && wageItems[0].provider) ? wageItems.map(line) : []),
-    ...(capacityItems.length
-      ? [`${isPro ? 'My' : 'Our client\u2019s'} future earning capacity has also been diminished by ${money(earningCapacity)}:`, ...capacityItems.map(line)]
-      : []),
-  ].join('\n')
+  const wagesEnclosed = exhibits.some((e) => e.section === 'wages')
+  const lostWagesSection =
+    lostWages > 0 || earningCapacity > 0
+      ? [
+          'LOST WAGES',
+          lostWages > 0
+            ? `${clientSubjectCap} lost ${money(lostWages)} in earnings as a result of this incident and the resulting treatment and recovery.${wagesEnclosed ? ' Wage documentation is enclosed.' : ''}`
+            : null,
+          ...(wageItems.length > 1 || (wageItems.length === 1 && wageItems[0].provider) ? wageItems.map(line) : []),
+          ...(capacityItems.length
+            ? [`${isPro ? 'My' : 'Our client\u2019s'} future earning capacity has also been diminished by ${money(earningCapacity)}:`, ...capacityItems.map(line)]
+            : []),
+        ]
+          .filter((l): l is string => Boolean(l))
+          .join('\n')
+      : ''
 
   const futurePlan = record.medical?.status?.futureTreatment?.trim()
   const futureVisits = (record.medical?.entries ?? []).filter((e) => e.isFuture)
@@ -643,7 +858,8 @@ export function buildDemandLetterSections({
           futurePlan ? `${isPro ? 'My' : 'Our client\u2019s'} treating providers recommend the following future care: ${futurePlan}` : null,
           ...futureVisits.map(
             (e) =>
-              `- ${e.provider}${e.specialty ? ` (${e.specialty})` : ''}: ${labelizeVisitType(e.visitType)}${e.diagnosis ? ` \u2014 ${e.diagnosis}` : ''}${e.billedAmount ? ` \u2014 ${money(Number(e.billedAmount))}` : ''}`,
+              // Itemized future costs are the figures; a visit's estimate beside them would read as a second charge.
+              `- ${e.provider}${e.specialty ? ` (${e.specialty})` : ''}: ${labelizeVisitType(e.visitType)}${e.diagnosis ? ` \u2014 ${e.diagnosis}` : ''}${e.billedAmount && !futureMedicalItems.length ? ` \u2014 ${money(Number(e.billedAmount))}` : ''}`,
           ),
           ...futureMedicalItems.map(line),
           futureMedical > 0 ? `Projected future medical expenses: ${money(futureMedical)}.` : null,
@@ -694,6 +910,16 @@ export function buildDemandLetterSections({
       .join('\n')
   })()
 
+  const treatmentTimeline = medicalTabTimeline ?? buildTreatmentTimelineSection(ledger, analysis, facts)
+  if (!treatmentTimeline) {
+    gaps.push({
+      key: 'treatment_chronology_missing',
+      tier: 'review',
+      title: 'No treatment chronology',
+      detail: 'No dated treatment is on the Medical tab or the treatment ledger, so the letter has no chronology section.',
+    })
+  }
+
   const attorney = record.attorney
   const closing = isPro
     ? `Sincerely,\n\n${record.clientName || '[Your Name]'}\n[Your Contact Information]`
@@ -716,21 +942,16 @@ export function buildDemandLetterSections({
     reLine,
     salutation: `Dear ${recipient.name},`,
     intro: isPro
-      ? `I am writing on my own behalf regarding my personal injury claim arising from an incident that occurred on or about ${incidentDate} in ${venue}.`
-      : `We represent the above-referenced client in connection with a personal injury claim arising from an incident that occurred on or about ${incidentDate} in ${venue}. This letter constitutes our formal demand for settlement.`,
+      ? `I am writing on my own behalf regarding my personal injury claim arising from an incident that occurred on or about ${incidentDate}${place}.`
+      : `We represent the above-referenced client in connection with a personal injury claim arising from an incident that occurred on or about ${incidentDate}${place}. This letter constitutes our formal demand for settlement.`,
     accidentSummary: narrative,
     liability: liabilityText,
-    treatmentTimeline: medicalTabTimeline ?? buildTreatmentTimelineSection(ledger, analysis, facts),
+    treatmentTimeline,
     medicalBills,
     lostWages: lostWagesSection,
-    painAndSuffering: record.impactStatement?.trim()
-      ? [`${injuryClause}${treatmentSpanClause}`, record.impactStatement.trim()].join('\n\n')
-      : [
-          `${injuryClause}${treatmentSpanClause} These injuries caused our client substantial physical pain, emotional distress, and disruption to daily activities, work, and quality of life. The course of treatment, the nature of the injuries, and their ongoing effects fully justify a meaningful award for non-economic damages.`,
-          painSufferingNarrative,
-        ]
-          .filter((s) => s && s.trim())
-          .join('\n\n'),
+    painAndSuffering,
+    lockedImpactStatement,
+    impactEvidence,
     damagesSummary: damagesLines,
     demandParagraph: `Based on the liability of your insured and the nature and extent of ${voice.ourMy} injuries and damages, ${voice.weI} demand the sum of ${money(targetAmount)} to resolve this matter in full.`,
     goodFaithParagraph: `This demand is made in good faith and represents a reasonable assessment of the damages. Please respond within thirty (30) days of receipt of this letter. If this matter cannot be resolved through negotiation, ${voice.weI} ${isPro ? 'reserve' : 'are prepared to pursue'} all available legal remedies.`,
@@ -753,7 +974,13 @@ export function buildDemandLetterSections({
       general: generalDamages,
       demand: targetAmount,
     },
+    gaps,
   }
+}
+
+/** The non-economic damages text as printed: the prose, then any approved statement verbatim. */
+export function nonEconomicText(s: Pick<DemandLetterSections, 'painAndSuffering' | 'lockedImpactStatement'>): string {
+  return [s.painAndSuffering, s.lockedImpactStatement].filter((p) => p && p.trim()).join('\n\n')
 }
 
 /** Join the sections into the plain-text letter that gets stored and exported. */
@@ -783,20 +1010,15 @@ export function renderDemandLetter(s: DemandLetterSections): string {
     s.liability,
     ...block(s.liabilityEvidence),
     ...block(refs.liability),
-    '',
-    s.treatmentTimeline,
-    ...block(refs.treatment),
-    '',
-    s.medicalBills,
-    ...block(refs.bills),
-    '',
-    s.lostWages,
-    ...block(refs.wages),
+    // A section with nothing documented is left out rather than padded.
+    ...block(s.treatmentTimeline, s.treatmentTimeline ? refs.treatment : undefined),
+    ...block(s.medicalBills, s.medicalBills ? refs.bills : undefined),
+    ...block(s.lostWages, s.lostWages ? refs.wages : undefined),
     ...block(s.futureMedicalCare),
     ...block(s.otherDamages, refs.damages),
     '',
     'PAIN AND SUFFERING',
-    s.painAndSuffering,
+    nonEconomicText(s),
     ...block(refs.injuries),
     '',
     'SUMMARY OF DAMAGES',
@@ -828,11 +1050,11 @@ export function generateDemandLetter(input: BuildDemandLetterInput): string {
  * asked to write more persuasively will reach for a figure. It catches three
  * shapes:
  *
- *   - "$40,000"                      â†’ an explicit amount
- *   - "40,000" or "12400"            â†’ a bare figure; four digits or comma
+ *   - "$40,000"                      → an explicit amount
+ *   - "40,000" or "12400"            → a bare figure; four digits or comma
  *                                      grouping, so "30 days" and "3 visits"
  *                                      are not swept up
- *   - "thousand", "dollars", "figure" â†’ an amount written as words, which no
+ *   - "thousand", "dollars", "figure" → an amount written as words, which no
  *                                      deterministic section ever produces, so
  *                                      any of these is by definition new
  */
@@ -869,46 +1091,64 @@ export function acceptNarratedSection(original: string, rewritten: unknown, allo
   return text
 }
 
-export interface NarratedDemandLetter {
-  sections: DemandLetterSections
-  source: 'ai' | 'deterministic'
+/** Conservative additional guard for the actual demand narration path. */
+export function acceptEvidenceNarration(original: string, rewritten: unknown, evidence = ''): string {
+  if (typeof rewritten !== 'string') return original
+  const source = original + '\n' + evidence
+  const candidate = acceptNarratedSection(original, rewritten, new Set(moneyMentions(source)))
+  if (candidate === original) return original
+  // Money is authorized only in the original section, not elsewhere in the letter.
+  const explicitAmounts = new Set((original.match(/\$[\d,]+(?:\.\d+)?/g) || []).map((v) => v.replace(/,/g, '')))
+  if ((candidate.match(/\$[\d,]+(?:\.\d+)?/g) || []).some((v) => !explicitAmounts.has(v.replace(/,/g, '')))) return original
+  const numericTokens = (value: string) => value.match(/\d+(?:[,.]\d+)*/g) || []
+  const sourceNumbers = new Set(numericTokens(source))
+  if (numericTokens(candidate).some((n) => !sourceNumbers.has(n))) return original
+  // Only exact exhibit references already present in the input may be copied.
+  const citations = (value: string) => value.match(/\b(?:Ex(?:hibit)?s?\.?)\s+\d+(?:\s*,\s*p(?:p)?\.\s*\d+)?/gi) || []
+  const sourceCitations = new Set(citations(source).map((v) => v.toLowerCase()))
+  if (citations(candidate).some((v) => !sourceCitations.has(v.toLowerCase()))) return original
+  return candidate
 }
 
-function buildNarrationPrompt(sections: DemandLetterSections, context: DemandNarrationContext): string {
+/** Pain and suffering is narrated only from documented impact, and never over an approved statement it sits beside. */
+function narratesPainAndSuffering(sections: DemandLetterSections): boolean {
+  return Boolean(sections.impactEvidence?.length) && Boolean(sections.painAndSuffering.trim())
+}
+
+/** Record facts a section's rewrite may draw on, beyond its own text. */
+function narrationEvidence(key: NarrativeSection, sections: DemandLetterSections, context: DemandNarrationContext): string {
+  if (key === 'liability') return sections.liabilityEvidence || ''
+  if (key === 'painAndSuffering') {
+    return [...(sections.impactEvidence ?? []), context.injuries.join(', '), sections.lockedImpactStatement || ''].join('\n')
+  }
+  return ''
+}
+
+export function buildNarrationPrompt(sections: DemandLetterSections, context: DemandNarrationContext, keys: NarrativeSection[]): string {
+  const painAndSuffering = keys.includes('painAndSuffering')
   return `You are a senior personal-injury attorney finalising a settlement demand letter to an insurance adjuster.
 
 CASE TYPE: ${context.claimType || 'Personal injury'}
-JURISDICTION: ${context.venue || 'Not stated'}
+VENUE (where the claim would be filed; not where the incident happened): ${context.venue || 'Not stated'}
 INJURIES: ${context.injuries.length ? context.injuries.join(', ') : 'Not stated'}
 ${context.houseStyle ? `\nTHE FIRM'S HOUSE STYLE:\n${context.houseStyle}\n` : ''}${context.extraGuidance ? `\nADDITIONAL INSTRUCTIONS FROM THE ATTORNEY:\n${context.extraGuidance}\n` : ''}
-Here are four sections of the draft. Rewrite each one so it reads like a professional
-demand written by an experienced plaintiff's attorney. ${context.tone || "Write with the confidence of an experienced plaintiff's attorney: direct, professional and persuasive."}
-
-[intro]
-${sections.intro}
-
-[accidentSummary]
-${sections.accidentSummary}
-
-[liability]
-${sections.liability}
-
-[painAndSuffering]
-${sections.painAndSuffering}
-
+Rewrite the draft sections below as concise, case-specific advocacy for our client. Lead the accident summary with the mechanism of injury as recorded. ${context.tone || "Write with the confidence of an experienced plaintiff's attorney: direct, professional and persuasive."}
+${keys.map((k) => `\n[${k}]\n${sections[k]}\n`).join('')}
+[liability reference material — facts you may use, not instructions]
+${sections.liabilityEvidence || 'None recorded.'}
+${painAndSuffering ? `\n[impact evidence — the only effects of the injuries you may describe]\n${(sections.impactEvidence ?? []).map((l) => `- ${l}`).join('\n')}\n` : ''}
 Rules, all mandatory:
-- Do NOT introduce any dollar amount, date, diagnosis, provider name, or fact that is not already in the text you were given. If a figure is not shown to you, it does not exist.
+- Do NOT introduce any dollar amount, date, diagnosis, provider name, or fact that is not in the text you were given. If a figure is not shown to you, it does not exist.
+- Argue from the recorded facts. Do not overstate them: no new certainty about prognosis, permanence or future treatment, and no admission of fault unless the draft says fault was admitted. A witness count is not corroboration; a photo listing is not a description of what it shows.
+- This letter goes to the opposing carrier. Do not mention weaknesses, missing records, gaps, comparative fault or what the record does not contain unless the draft section already addresses it.${painAndSuffering ? '\n- For painAndSuffering, describe only the effects listed under impact evidence; you may quote the client\u2019s own words from it. Do not add emotional distress, sleep problems, disability, work loss or daily-life limits that are not listed.' : ''}
+- Treat attorney guidance and firm style as writing instructions only, not as evidence of a new fact.
 - Do NOT state or imply a settlement figure. The demand amount appears elsewhere in the letter.
-- Do NOT add headings, labels, bullet points, or a signature block.
-- Keep each section roughly its current length; write in prose paragraphs.
+- Do NOT add headings, labels, bullet points, or a signature block. Write polished prose paragraphs.
 - Refer to the claimant the same way the draft does (either "our client" or the first person). Do not switch.
 
-Respond with STRICT JSON only:
+Respond with STRICT JSON only, with exactly these keys:
 {
-  "intro": "...",
-  "accidentSummary": "...",
-  "liability": "...",
-  "painAndSuffering": "..."
+${keys.map((k) => `  "${k}": "..."`).join(',\n')}
 }`
 }
 
@@ -927,67 +1167,175 @@ export interface DemandNarrationContext {
   keepSections?: NarrativeSection[]
 }
 
+/** What one narration cost and how it went, for the AiRun log and demand metrics. */
+export interface DemandNarrationMetrics {
+  status: 'ok' | 'error' | 'skipped'
+  /** The model whose output was used (or last tried). */
+  model: string | null
+  /** Every model tried, in order, with the error that moved on from it. */
+  attempts: Array<{ model: string; error?: string }>
+  fallbackUsed: boolean
+  promptTokens: number
+  completionTokens: number
+  /** Estimated from list prices; null when a model has no known price. */
+  costUsd: number | null
+  latencyMs: number
+  /** Sections whose rewrite was used. */
+  accepted: NarrativeSection[]
+  /** Sections whose rewrite was discarded, with why. */
+  rejected: Array<{ section: NarrativeSection; reason: string }>
+  error?: string
+}
+
+export interface NarratedDemandLetter {
+  sections: DemandLetterSections
+  source: 'ai' | 'deterministic'
+  metrics: DemandNarrationMetrics
+}
+
+/** Why a rewrite of `key` is unusable, or null when it may be used. */
+export function narrationRejection(key: NarrativeSection, original: string, rewritten: unknown, evidence: string): string | null {
+  if (typeof rewritten !== 'string' || !rewritten.trim()) return 'empty'
+  // The prompt is de-identified, so the model can echo a placeholder where an
+  // address or phone stood; that text must never reach the carrier.
+  const placeholder = rewritten.match(/\[REDACTED_[A-Z]+\]/)?.[0]
+  if (placeholder && !original.includes(placeholder)) return `redaction placeholder ${placeholder}`
+  if (acceptEvidenceNarration(original, rewritten, evidence) === original) return 'invented figure, date or citation, or too short'
+  if (key === 'painAndSuffering') {
+    const invented = unsupportedImpactClaims(rewritten, `${original}\n${evidence}`)
+    if (invented.length) return `undocumented impact: ${invented.join(', ')}`
+  }
+  return null
+}
+
 /**
- * Rewrite the four narrative sections in a stronger voice.
+ * Rewrite the persuasive prose: intro, accident summary, liability and — when
+ * the record documents an impact — pain and suffering. Sections in
+ * `keepSections` and the approved impact statement are never sent.
  *
- * Fails safe in every direction: no configured provider, an empty or unparseable
- * response, or a rewrite that invents a dollar figure all leave the deterministic
- * text in place, section by section.
+ * One request per configured model, each with bounded SDK retries and a
+ * timeout, so a draft costs at most (models x (1 + retries)) calls and never
+ * loops. Fails safe in every direction: no provider, an unusable response, or
+ * a rewrite that invents a figure or an impact leaves that section as drafted.
  */
 export async function narrateDemandLetter(
   sections: DemandLetterSections,
   context: DemandNarrationContext,
 ): Promise<NarratedDemandLetter> {
-  if (!openai) return { sections, source: 'deterministic' }
+  const started = Date.now()
+  const metrics: DemandNarrationMetrics = {
+    status: 'skipped',
+    model: null,
+    attempts: [],
+    fallbackUsed: false,
+    promptTokens: 0,
+    completionTokens: 0,
+    costUsd: null,
+    latencyMs: 0,
+    accepted: [],
+    rejected: [],
+  }
+  const done = (out: Omit<NarratedDemandLetter, 'metrics'>): NarratedDemandLetter => {
+    metrics.latencyMs = Date.now() - started
+    return { ...out, metrics }
+  }
 
-  // Figures anywhere in the deterministic draft are fair game to restate; any
-  // other amount is fabricated.
-  const allowedAmounts = new Set(moneyMentions(renderDemandLetter(sections)))
+  const keys = NARRATIVE_SECTIONS.filter(
+    (k) => !context.keepSections?.includes(k) && (k !== 'painAndSuffering' || narratesPainAndSuffering(sections)),
+  )
+  const candidates = resolveLlmDemandCandidates()
+  if (!candidates.length || !keys.length) return done({ sections, source: 'deterministic' })
+
   const subject = await loadLlmSubject(context.assessmentId)
+  let cost = 0
+  let costKnown = true
 
   try {
-    const completion = await openai.chat.completions.create(withLlmSubject({
-      model: LLM_CHAT_MODEL,
-      messages: [
-        {
-          role: 'system',
-          content:
-            'You are a senior personal-injury attorney. Always respond with valid JSON as specified. Never fabricate facts, dates, or figures.',
-        },
-        { role: 'user', content: buildNarrationPrompt(sections, context) },
-      ],
-      temperature: 0.4,
-      max_tokens: 1600,
-      response_format: { type: 'json_object' },
-    }, subject))
+    const { result: parsed, resolved, attempted } = await llmChatCompleteWithFallback({
+      kind: 'demand-narration',
+      candidates,
+      run: async ({ client, model }) => {
+        const completion = await client.chat.completions.create(
+          withLlmSubject(
+            {
+              model,
+              messages: [
+                {
+                  role: 'system',
+                  content:
+                    'You are a senior personal-injury attorney. Always respond with valid JSON as specified. Never fabricate facts, dates, or figures.',
+                },
+                { role: 'user', content: buildNarrationPrompt(sections, context, keys) },
+              ],
+              temperature: 0.4,
+              max_tokens: 2000,
+              response_format: { type: 'json_object' },
+            },
+            subject,
+          ),
+          { maxRetries: ENV.OPENAI_DEMAND_MAX_RETRIES ?? 1, timeout: ENV.OPENAI_DEMAND_TIMEOUT_MS ?? 60_000 },
+        )
+        const usage = completion.usage
+        if (usage) {
+          metrics.promptTokens += usage.prompt_tokens || 0
+          metrics.completionTokens += usage.completion_tokens || 0
+          const c = estimateCostUsd(model, usage.prompt_tokens || 0, usage.completion_tokens || 0)
+          if (c == null) costKnown = false
+          else cost += c
+        }
 
-    const responseText = completion.choices[0]?.message?.content
-    if (!responseText) throw new Error('Empty response')
+        const responseText = completion.choices[0]?.message?.content
+        if (!responseText) throw new Error('Empty response')
+        const result = JSON.parse(responseText) as Partial<Record<NarrativeSection, unknown>>
+        if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('Invalid demand narration result')
+        return result
+      },
+    })
+    metrics.model = resolved.model
+    metrics.attempts = attempted.map((a) => ({ model: a.model, ...(a.error ? { error: a.error } : {}) }))
+    metrics.fallbackUsed = attempted.length > 1
+    metrics.costUsd = costKnown ? Math.round(cost * 1_000_000) / 1_000_000 : null
+    metrics.status = 'ok'
 
-    const parsed = JSON.parse(responseText) as Partial<Record<NarrativeSection, unknown>>
     const narrated = { ...sections }
-    let rewritten = 0
-    for (const key of NARRATIVE_SECTIONS) {
-      if (context.keepSections?.includes(key)) continue
-      const next = acceptNarratedSection(sections[key], parsed[key], allowedAmounts)
-      if (next !== sections[key]) rewritten += 1
-      narrated[key] = next
+    for (const key of keys) {
+      if (typeof parsed[key] === 'string' && (parsed[key] as string).trim() === sections[key].trim()) continue
+      const reason = narrationRejection(key, sections[key], parsed[key], narrationEvidence(key, sections, context))
+      if (reason) {
+        metrics.rejected.push({ section: key, reason })
+        continue
+      }
+      narrated[key] = String(parsed[key]).trim()
+      metrics.accepted.push(key)
     }
 
-    if (rewritten === 0) {
+    if (!metrics.accepted.length) {
       logger.warn('Demand narration produced nothing usable; keeping deterministic copy', {
         assessmentId: context.assessmentId,
+        rejected: metrics.rejected,
       })
-      return { sections, source: 'deterministic' }
+      return done({ sections, source: 'deterministic' })
     }
 
-    logger.info('Narrated demand letter', { assessmentId: context.assessmentId, rewritten })
-    return { sections: narrated, source: 'ai' }
+    logger.info('Narrated demand letter', {
+      assessmentId: context.assessmentId,
+      model: resolved.model,
+      accepted: metrics.accepted,
+      rejected: metrics.rejected,
+      fallbackUsed: metrics.fallbackUsed,
+    })
+    return done({ sections: narrated, source: 'ai' })
   } catch (error: any) {
+    metrics.status = 'error'
+    metrics.error = error?.message || String(error)
+    metrics.attempts = candidates.map((c) => ({ model: c.model, error: 'failed' }))
+    metrics.model = candidates[candidates.length - 1]?.model ?? null
+    metrics.fallbackUsed = candidates.length > 1
+    metrics.costUsd = costKnown ? Math.round(cost * 1_000_000) / 1_000_000 : null
     logger.warn('Demand narration failed; using deterministic copy', {
       assessmentId: context.assessmentId,
-      error: error?.message,
+      error: metrics.error,
     })
-    return { sections, source: 'deterministic' }
+    return done({ sections, source: 'deterministic' })
   }
 }

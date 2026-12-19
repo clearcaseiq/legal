@@ -8,7 +8,7 @@
  *  - 'reviewer': any case-team member may close it with documented reasoning.
  *  - 'acknowledge': any case-team member may acknowledge it.
  */
-export const DQA_RULE_VERSION = 'dqa-1.0.0'
+export const DQA_RULE_VERSION = 'dqa-1.2.0'
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low'
 export type ResolvePolicy = 'fix' | 'attorney' | 'reviewer' | 'acknowledge'
@@ -59,6 +59,8 @@ export const DQA_RULES: Record<string, DqaRule> = Object.fromEntries(
     rule('DQA-106', 'Mischaracterized incident severity', 'critical', 'liability'),
     rule('DQA-107', 'Material claim without provenance', 'high', 'liability'),
     rule('DQA-108', 'Unresolved contradictory evidence', 'critical', 'liability'),
+    // The letter states the claim without a fault argument rather than inventing one.
+    rule('DQA-109', 'Liability theory not recorded', 'high', 'liability'),
 
     rule('DQA-201', 'Diagnosis inconsistent with records', 'critical', 'medical'),
     rule('DQA-202', 'Material encounters missing', 'high', 'medical'),
@@ -69,6 +71,12 @@ export const DQA_RULES: Record<string, DqaRule> = Object.fromEntries(
     rule('DQA-207', 'Scheduled versus completed confusion', 'critical', 'medical'),
     rule('DQA-209', 'Material treatment gap omitted', 'medium', 'medical'),
     rule('DQA-210', 'Material symptoms or diagnoses omitted', 'high', 'medical'),
+    rule('DQA-211', 'Injuries not documented', 'critical', 'medical'),
+    rule('DQA-212', 'No treatment chronology', 'high', 'medical'),
+    // Optional: the non-economic section is drafted from injuries and treatment alone.
+    rule('DQA-213', 'Non-economic impact undocumented', 'low', 'medical'),
+    // Which record governs MMI is a medical-legal judgment: an attorney must state it in writing.
+    rule('DQA-214', 'MMI conflicts with the medical record', 'critical', 'medical', 'attorney'),
 
     rule('DQA-301', 'Incorrect line-item sums', 'critical', 'damages'),
     rule('DQA-302', 'Material medical charges omitted', 'high', 'damages'),
@@ -79,6 +87,9 @@ export const DQA_RULES: Record<string, DqaRule> = Object.fromEntries(
     rule('DQA-307', 'Unsupported future loss', 'critical', 'damages'),
     rule('DQA-308', 'Duplicate charges', 'critical', 'damages'),
     rule('DQA-309', 'Untraceable monetary amount', 'high', 'damages'),
+    rule('DQA-310', 'No documented medical expenses', 'critical', 'damages'),
+    // Blocks release until the ledger line is sourced, or an attorney approves the exact figure in writing.
+    rule('DQA-311', 'Unsupported lost earning capacity', 'critical', 'damages', 'attorney'),
 
     rule('DQA-401', 'Irrelevant exhibit', 'high', 'exhibits'),
     rule('DQA-402', 'Missing cited exhibit', 'high', 'exhibits'),
@@ -97,6 +108,39 @@ export const DQA_RULES: Record<string, DqaRule> = Object.fromEntries(
 
 export const SEVERITY_ORDER: Severity[] = ['critical', 'high', 'medium', 'low']
 
+/** How the attorney reads the audit: five questions, each answered by a set of rules. */
+export type AuditCategory = 'evidence' | 'medical' | 'financial' | 'liability' | 'release'
+
+export const AUDIT_CATEGORIES: Array<{ key: AuditCategory; label: string }> = [
+  { key: 'evidence', label: 'Evidence integrity' },
+  { key: 'medical', label: 'Medical accuracy' },
+  { key: 'financial', label: 'Financial accuracy' },
+  { key: 'liability', label: 'Liability and legal assertions' },
+  { key: 'release', label: 'Release readiness' },
+]
+
+const LEGAL_ASSERTIONS = new Set(['DQA-006', 'DQA-008', 'DQA-009', 'DQA-405', 'DQA-406'])
+const RELEASE_RULES = new Set(['DQA-306', 'DQA-408', 'DQA-900'])
+
+export function auditCategoryOf(ruleId: string): AuditCategory {
+  if (RELEASE_RULES.has(ruleId)) return 'release'
+  if (LEGAL_ASSERTIONS.has(ruleId)) return 'liability'
+  // A statement resting on the record rather than a document is a provenance question.
+  if (ruleId === 'DQA-107') return 'evidence'
+  switch (DQA_RULES[ruleId]?.group) {
+    case 'liability':
+      return 'liability'
+    case 'medical':
+      return 'medical'
+    case 'damages':
+      return 'financial'
+    case 'process':
+      return 'release'
+    default:
+      return 'evidence'
+  }
+}
+
 export const DISPOSITIONS = ['attorney_judgment', 'verified_authority', 'manual_verification', 'not_applicable', 'acknowledged'] as const
 export type Disposition = (typeof DISPOSITIONS)[number]
 
@@ -105,6 +149,11 @@ export const MIN_REASON_CHARS = 20
 
 export interface AuditEvidence {
   role: 'support' | 'conflict'
+  /**
+   * Where the support comes from. Absent means a case document. A record entry
+   * (`attorney_record`, `plaintiff_reported`) or a `computed` total is not a document.
+   */
+  provenance?: 'document' | 'attorney_record' | 'plaintiff_reported' | 'computed'
   fileId: string | null
   fileName: string | null
   exhibit: number | null
@@ -123,6 +172,8 @@ export interface DraftFinding {
   /** What makes this finding the same finding on the next run. */
   key: string
   source: 'deterministic' | 'ai'
+  /** Set when the finding is carried from an earlier audit's stored row. */
+  fingerprint?: string
 }
 
 export function severityOf(ruleId: string): Severity {
@@ -148,6 +199,12 @@ export function resolutionRefusal(
       : 'This finding cannot be dismissed. Correct the letter or the record, then rerun the audit.'
   }
   if (r.resolve === 'attorney' && !actor.isAttorney) return 'Only an attorney can resolve this finding.'
+  if (r.id === 'DQA-311' && disposition !== 'attorney_judgment') {
+    return 'Link the supporting record to the ledger line, or approve the figure as attorney judgment with your reasoning.'
+  }
+  if (r.id === 'DQA-214' && disposition !== 'attorney_judgment') {
+    return 'Correct the MMI status, or confirm it as attorney judgment, naming the record that establishes MMI.'
+  }
   if (r.resolve === 'acknowledge') return null
   if (disposition === 'acknowledged') return 'This finding needs documented reasoning, not just an acknowledgement.'
   if (disposition === 'verified_authority' && r.id !== 'DQA-405') return 'That disposition only applies to legal authority.'

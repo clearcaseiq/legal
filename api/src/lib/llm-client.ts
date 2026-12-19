@@ -166,6 +166,18 @@ export function resolveLlmWritingCandidates(): LlmChatResolved[] {
   return candidatesFor([ENV.OPENAI_WRITING_MODEL, ENV.OPENAI_ANALYSIS_MODEL])
 }
 
+/**
+ * Demand narration, strongest first: OPENAI_DEMAND_MODEL, else the writing
+ * model, else the planning model; then OPENAI_DEMAND_FALLBACK_MODEL, else the
+ * analysis model. Routine writing paths are unaffected.
+ */
+export function resolveLlmDemandCandidates(): LlmChatResolved[] {
+  return candidatesFor([
+    ENV.OPENAI_DEMAND_MODEL || ENV.OPENAI_WRITING_MODEL || ENV.OPENAI_PLANNING_MODEL,
+    ENV.OPENAI_DEMAND_FALLBACK_MODEL || ENV.OPENAI_ANALYSIS_MODEL,
+  ])
+}
+
 export function resolveLlmWriting(): LlmChatResolved | null {
   return resolveLlmWritingCandidates()[0] ?? null
 }

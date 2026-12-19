@@ -8,10 +8,10 @@
  * supported without a passage that is really on the page is unverifiable, not
  * supported: nothing passes on the model's word alone.
  */
-import type { AuditEvidence, DraftFinding, SupportStatus } from './rules'
-import { norm } from './text'
+import { SEVERITY_ORDER, severityOf, type AuditEvidence, type DraftFinding, type SupportStatus } from './rules'
+import { datesIn, dollarsIn, norm } from './text'
 
-export const CLAIMS_PROMPT_VERSION = 'dqa-claims-1'
+export const CLAIMS_PROMPT_VERSION = 'dqa-claims-3'
 
 export interface SourcePage {
   fileId: string
@@ -19,6 +19,8 @@ export interface SourcePage {
   exhibit: number | null
   page: number | null
   text: string
+  /** The file's document classification, e.g. police_report. */
+  category?: string | null
 }
 
 export interface ExhibitDigest {
@@ -67,6 +69,8 @@ export interface VerifiedClaim extends AtomicClaim {
   evidence: AuditEvidence[]
   explanation: string
   correction: string | null
+  /** Set when no document carries the claim but a record entry restates it. */
+  provenance?: 'attorney_record' | 'plaintiff_reported'
 }
 
 export interface ClaimRunResult {
@@ -202,8 +206,12 @@ function decomposePrompt(letter: string, today: string): string {
   ].join('\n')
 }
 
-function verifyPrompt(batch: AtomicClaim[], sources: Array<{ id: string; page: SourcePage }>, today: string): string {
+const REQUOTE =
+  'Your previous answer for these claims quoted words that are not printed in the source passage it named, often the letter\u2019s own wording. Answer again, copying every quote from the SOURCES text, never from the claim or the letter.'
+
+function verifyPrompt(batch: AtomicClaim[], sources: Array<{ id: string; page: SourcePage }>, today: string, note?: string): string {
   return [
+    ...(note ? [note, ''] : []),
     `Today is ${today}. Check each claim from a demand letter against the source passages. Use only these passages.`,
     'For each claim return:',
     '- "status": "supported" (a passage states it), "partially_supported" (part is stated, part is not), "contradicted" (a passage states otherwise), "unsupported" (the passages are silent), "unverifiable" (the passages are unreadable or ambiguous), or "not_applicable" (argument, not fact).',
@@ -211,8 +219,9 @@ function verifyPrompt(batch: AtomicClaim[], sources: Array<{ id: string; page: S
     '- "conflict": [{"source": "S2", "quote": "exact words copied from that passage"}],',
     '- "explanation": one sentence,',
     '- "correction": how the letter should read instead, or null.',
-    'Quotes must be copied character for character from the passage; a paraphrase will be discarded.',
+    'Quotes must be copied character for character from the passage; a paraphrase, or the claim\u2019s own words, will be discarded.',
     'A scheduled or future appointment described as completed is "contradicted". A billed charge described as paid is "contradicted".',
+    'Residual symptoms do not contradict maximum medical improvement; only a passage stating it was not reached, or care continuing or planned after that date, does.',
     'Return {"results": [{"id": "C1", ...}]}.',
     '',
     'SOURCES:',
@@ -225,10 +234,13 @@ function verifyPrompt(batch: AtomicClaim[], sources: Array<{ id: string; page: S
   ].join('\n')
 }
 
-function relevancePrompt(exhibits: ExhibitDigest[]): string {
+function relevancePrompt(exhibits: ExhibitDigest[], matter?: string): string {
   return [
     'These are the exhibits enclosed with a personal-injury demand letter. Identify any that do not belong in the demand:',
     'advertising or promotional material, a law-firm logo or marketing image, unrelated people or events, blank or duplicate pages, internal notes.',
+    ...(matter
+      ? [`The demand concerns: ${matter}. An exhibit whose text or label shows a different kind of incident, a different incident date or place, or a different person does not belong.`]
+      : []),
     'Only flag an exhibit when its own text or label shows it is irrelevant. Return {"irrelevant": [{"exhibit": 2, "reason": "one sentence"}]}.',
     '',
     ...exhibits.map((e) => `Exhibit ${e.number} \u2014 ${e.label} [${e.category}]\n${e.text.slice(0, 700) || '(no readable text)'}`),
@@ -257,8 +269,18 @@ function toClaims(raw: any, letter: string): AtomicClaim[] {
 function evidenceOf(items: unknown, role: AuditEvidence['role'], sources: Map<string, SourcePage>): AuditEvidence[] {
   const out: AuditEvidence[] = []
   for (const item of Array.isArray(items) ? items : []) {
-    const page = sources.get(String((item as any)?.source || ''))
-    const quote = quoteOnPage((item as any)?.quote, page)
+    let page = sources.get(String((item as any)?.source || ''))
+    let quote = quoteOnPage((item as any)?.quote, page)
+    // Models mislabel which source a quote came from; the words must still be printed on a page shown to it.
+    if (!quote) {
+      for (const other of sources.values()) {
+        quote = quoteOnPage((item as any)?.quote, other)
+        if (quote) {
+          page = other
+          break
+        }
+      }
+    }
     if (!page || !quote) continue
     out.push({ role, fileId: page.fileId, fileName: page.fileName, exhibit: page.exhibit, page: page.page, quote })
   }
@@ -285,6 +307,91 @@ export function settleStatus(claimed: unknown, evidence: AuditEvidence[]): Suppo
   }
 }
 
+/** A model reasoning that a date has not come yet; "future care" and "future damages" are subjects, not reasoning. */
+const CLOCK_REASONING =
+  /\b(future(?!\s+(?:medical|care|treatment|surgery|surgeries|procedures?|expenses?|costs?|damages|earnings?|wages?|losses?|earning))|not yet (?:occurred|happened|taken place)|has not (?:yet )?occurred|yet to (?:occur|happen)|upcoming)\b/i
+const MMI_CLAIM = /\bmaximum medical improvement\b|\bMMI\b/i
+/** What a record must say to contradict MMI: it was not reached, the condition is still changing, or care goes on. */
+const NOT_AT_MMI =
+  /\b(not (?:yet )?(?:at|reached|achieved)|has not (?:yet )?reached|resolving|improving|continu\w*|ongoing|further (?:treatment|care|therapy)|schedul\w*|plann?ed|recommend\w*|refer\w*|follow[- ]?up in|return in)\b/i
+
+const ONGOING_CARE_CLAIM = /\b(continues? to (?:treat|receive (?:treatment|care))|still (?:treating|in treatment|receiving (?:treatment|care))|ongoing (?:treatment|care))\b/i
+/** What a record must say to contradict ongoing care: it ended. */
+const CARE_ENDED = /\b(discharg\w*|released|completed|concluded|ended|final (?:visit|appointment)|no further|maximum medical improvement|MMI)\b/i
+
+/** Whether a passage cited against an MMI claim shows care past the MMI date or MMI not reached. */
+function contradictsMmi(quote: string, text: string): boolean {
+  if (NOT_AT_MMI.test(quote)) return true
+  const mmi = datesIn(text).map((d) => d.iso).sort().pop()
+  return !!mmi && datesIn(quote).some((d) => d.iso > mmi)
+}
+const GENERIC = new Set(['assessment', 'page', 'patient', 'record', 'records', 'date', 'visit', 'charges', 'charge'])
+
+/** A passage that states the claim's own dates and amounts in mostly its own words says what the claim says. */
+export function restatesClaim(quote: string, claim: string): boolean {
+  const claimDates = new Set(datesIn(claim).map((d) => d.iso))
+  const claimAmounts = new Set(dollarsIn(claim).map((a) => a.value))
+  const quoteDates = datesIn(quote).map((d) => d.iso)
+  const quoteAmounts = dollarsIn(quote).map((a) => a.value)
+  if (quoteDates.some((d) => !claimDates.has(d)) || quoteAmounts.some((a) => !claimAmounts.has(a))) return false
+  const have = new Set(tokens(claim))
+  const want = tokens(quote.replace(/\d{4}-\d{2}-\d{2}|\$[\d,.]+/g, ' ')).filter((t) => !GENERIC.has(t) && !/^\d+$/.test(t))
+  if (!want.length) return quoteDates.length + quoteAmounts.length > 0
+  const share = want.filter((t) => have.has(t)).length / want.length
+  return share >= (quoteDates.length || quoteAmounts.length ? 0.5 : 0.8)
+}
+
+/**
+ * Hold a contradiction to what its passages show. Models misjudge dates
+ * against today, and cite a passage that agrees with the claim as the
+ * conflict. Neither counts: a "future" objection is dropped when no date
+ * involved is after today, and an agreeing passage is support.
+ */
+export function checkContradiction(
+  claim: Pick<AtomicClaim, 'claim' | 'sentence'>,
+  verdict: { status: SupportStatus; evidence: AuditEvidence[]; explanation: string },
+  today: string,
+): { status: SupportStatus; evidence: AuditEvidence[]; explanation: string } {
+  if (verdict.status !== 'contradicted') return verdict
+  const text = `${claim.claim} ${claim.sentence}`
+  let evidence = verdict.evidence
+  let explanation = verdict.explanation
+  if (CLOCK_REASONING.test(explanation)) {
+    const dates = [...datesIn(text), ...evidence.flatMap((e) => datesIn(e.quote))].map((d) => d.iso)
+    if (dates.length && dates.every((d) => d <= today)) {
+      evidence = evidence.filter((e) => e.role !== 'conflict')
+      explanation = `Set aside: the model treated a date on or before ${today} as a future date.`
+    }
+  }
+  evidence = evidence.map((e) => (e.role === 'conflict' && restatesClaim(e.quote, text) ? { ...e, role: 'support' as const } : e))
+  // A billed figure can only be contradicted by a passage stating an amount or a date.
+  if (dollarsIn(text).length && evidence.some((e) => e.role === 'conflict')) {
+    const kept = evidence.filter((e) => e.role !== 'conflict' || dollarsIn(e.quote).length > 0 || datesIn(e.quote).length > 0)
+    if (!kept.some((e) => e.role === 'conflict')) {
+      evidence = kept
+      explanation = 'Set aside: the passage cited as a conflict states no amount or date, so it cannot contradict the figure.'
+    }
+  }
+  if (MMI_CLAIM.test(text) && evidence.some((e) => e.role === 'conflict')) {
+    const kept = evidence.filter((e) => e.role !== 'conflict' || contradictsMmi(e.quote, text))
+    if (!kept.some((e) => e.role === 'conflict')) {
+      evidence = kept
+      explanation = 'Set aside: residual symptoms are consistent with maximum medical improvement, and the passage shows no care after that date.'
+    }
+  }
+  if (ONGOING_CARE_CLAIM.test(text) && evidence.some((e) => e.role === 'conflict') && !evidence.some((e) => e.role === 'conflict' && CARE_ENDED.test(e.quote))) {
+    evidence = evidence.filter((e) => e.role !== 'conflict')
+    explanation = 'Set aside: the passage does not say that treatment ended.'
+  }
+  if (evidence.some((e) => e.role === 'conflict')) return { status: 'contradicted', evidence, explanation }
+  const supported = evidence.some((e) => e.role === 'support')
+  return {
+    status: supported ? 'partially_supported' : 'unverifiable',
+    evidence,
+    explanation: supported && explanation === verdict.explanation ? 'The passage cited as a conflict states what the claim states.' : explanation,
+  }
+}
+
 const STATUS_WORDS: Record<SupportStatus, string> = {
   supported: 'supported',
   partially_supported: 'only partly supported',
@@ -294,36 +401,79 @@ const STATUS_WORDS: Record<SupportStatus, string> = {
   not_applicable: 'not a factual claim',
 }
 
+const STATUS_RANK: Record<SupportStatus, number> = {
+  contradicted: 4,
+  unsupported: 3,
+  unverifiable: 2,
+  partially_supported: 1,
+  supported: 0,
+  not_applicable: 0,
+}
+
+/** Whether `a` is the more serious finding about a sentence than `b`. */
+function outranks(a: DraftFinding, b: DraftFinding): boolean {
+  const bySeverity = SEVERITY_ORDER.indexOf(severityOf(a.ruleId)) - SEVERITY_ORDER.indexOf(severityOf(b.ruleId))
+  if (bySeverity !== 0) return bySeverity < 0
+  return STATUS_RANK[a.support ?? 'unverifiable'] > STATUS_RANK[b.support ?? 'unverifiable']
+}
+
+function claimFinding(c: VerifiedClaim, key: string): DraftFinding {
+  if (c.provenance && c.status !== 'contradicted') {
+    const attorney = c.provenance === 'attorney_record'
+    const entry = c.evidence.find((e) => e.provenance === c.provenance)
+    return {
+      ruleId: 'DQA-107',
+      key,
+      source: 'ai',
+      title: `"${c.claim}" rests on ${attorney ? 'the attorney-entered record' : 'the client\u2019s own account'}, not a case document`,
+      detail: `${entry ? `Recorded under ${entry.fileName}.` : ''} No enclosed document states it${c.status === 'partially_supported' ? ' in full' : ''}.`.trim(),
+      claim: c.sentence,
+      support: c.status,
+      evidence: c.evidence,
+      recommendation: attorney
+        ? 'Enclose the document the entry came from, or confirm the fact and resolve this finding with how it was verified.'
+        : 'Attribute it to the client in the letter ("she reports\u2026"), enclose support, or resolve this finding with your judgment.',
+    }
+  }
+  const ruleId =
+    c.status === 'contradicted' ? CONTRADICTED_RULE[c.type] : c.status === 'partially_supported' ? 'DQA-107' : UNSUPPORTED_RULE[c.type]
+  return {
+    ruleId,
+    key,
+    source: 'ai',
+    title: `"${c.claim}" is ${STATUS_WORDS[c.status]}`,
+    detail: c.explanation || `The claim is ${STATUS_WORDS[c.status]}.`,
+    claim: c.sentence,
+    support: c.status,
+    evidence: c.evidence,
+    recommendation: c.correction || (c.status === 'contradicted' ? 'Correct the sentence to match the record.' : 'Cite the record that proves it, or remove it.'),
+  }
+}
+
+/**
+ * One finding per letter sentence, carrying its most serious verdict. The key
+ * is the sentence alone, so a finding keeps its identity when a rerun files the
+ * same problem under a neighbouring rule.
+ */
 export function findingsForClaims(claims: VerifiedClaim[]): DraftFinding[] {
   const byKey = new Map<string, DraftFinding>()
   for (const c of claims) {
     if (NOT_VERIFIED_HERE.has(c.type)) continue
     if (c.status === 'supported' || c.status === 'not_applicable') continue
     if (!c.material && c.status !== 'contradicted') continue
-    const ruleId =
-      c.status === 'contradicted'
-        ? CONTRADICTED_RULE[c.type]
-        : c.status === 'partially_supported'
-          ? 'DQA-107'
-          : UNSUPPORTED_RULE[c.type]
-    const key = `ai:${ruleId}:${norm(c.sentence).slice(0, 200)}`
+    // A damages line that states no figure ("not separately itemized") has no amount to trace.
+    if (c.type === 'damages_amount' && c.status !== 'contradicted' && !dollarsIn(c.sentence).length) continue
+    const key = `ai:claim:${norm(c.sentence).slice(0, 200)}`
+    const next = claimFinding(c, key)
     const existing = byKey.get(key)
-    if (existing) {
-      existing.detail += ` Also: "${c.claim}" is ${STATUS_WORDS[c.status]}.`
-      existing.evidence = [...(existing.evidence ?? []), ...c.evidence]
+    if (!existing) {
+      byKey.set(key, next)
       continue
     }
-    byKey.set(key, {
-      ruleId,
-      key,
-      source: 'ai',
-      title: `"${c.claim}" is ${STATUS_WORDS[c.status]}`,
-      detail: c.explanation || `The claim is ${STATUS_WORDS[c.status]}.`,
-      claim: c.sentence,
-      support: c.status,
-      evidence: c.evidence,
-      recommendation: c.correction || (c.status === 'contradicted' ? 'Correct the sentence to match the record.' : 'Cite the record that proves it, or remove it.'),
-    })
+    const [kept, merged] = outranks(next, existing) ? [next, existing] : [existing, next]
+    kept.detail += ` Also: ${merged.title}.`
+    kept.evidence = [...(kept.evidence ?? []), ...(merged.evidence ?? [])]
+    byKey.set(key, kept)
   }
   return [...byKey.values()]
 }
@@ -337,8 +487,13 @@ export async function verifyDemandClaims(args: {
   today: string
   complete: Complete
   budgetMs: number
+  /** Settles or annotates a verdict from the case record; see provenance.ts. */
+  attribute?: (claim: VerifiedClaim) => VerifiedClaim
+  /** What the case is, e.g. "auto claim; incident on 2026-03-02 at Telegraph Ave, Oakland, CA", so an exhibit from another matter stands out. */
+  matter?: string
 }): Promise<ClaimRunResult> {
   const deadline = Date.now() + args.budgetMs
+  const attribute = args.attribute ?? ((c: VerifiedClaim) => c)
   const call = async (user: string) => {
     const left = deadline - Date.now()
     if (left <= 0) throw new Timeout('Claim verification ran out of time')
@@ -383,27 +538,54 @@ export async function verifyDemandClaims(args: {
       const sources = new Map(pageIdx.map((p, n) => [`S${n + 1}`, args.pages[p]]))
       if (!sources.size) {
         for (const c of batch) {
-          verified.push({ ...c, status: 'unsupported', evidence: [], explanation: 'No case document mentions this.', correction: null })
+          verified.push(attribute({ ...c, status: 'unsupported', evidence: [], explanation: 'No case document mentions this.', correction: null }))
         }
         continue
       }
-      const parsed = parseJson(await call(verifyPrompt(batch, [...sources].map(([id, page]) => ({ id, page })), args.today)))
-      const results = new Map<string, any>((Array.isArray(parsed?.results) ? parsed.results : []).map((r: any) => [String(r?.id), r]))
+      const listed = [...sources].map(([id, page]) => ({ id, page }))
+      const judge = async (claims: AtomicClaim[], note?: string) => {
+        const parsed = parseJson(await call(verifyPrompt(claims, listed, args.today, note)))
+        return new Map<string, any>((Array.isArray(parsed?.results) ? parsed.results : []).map((r: any) => [String(r?.id), r]))
+      }
+      const quotesOf = (r: any) => [...evidenceOf(r?.support, 'support', sources), ...evidenceOf(r?.conflict, 'conflict', sources)]
+      const unquoted = (r: any) => r && r.status !== 'unverifiable' && settleStatus(r.status, quotesOf(r)) !== r.status
+      const results = await judge(batch)
+      const requote = batch.filter((c) => unquoted(results.get(c.id)))
+      if (requote.length) {
+        try {
+          const again = await judge(requote, REQUOTE)
+          for (const c of requote) {
+            const r = again.get(c.id)
+            if (r && !unquoted(r)) results.set(c.id, r)
+          }
+        } catch (error) {
+          if (!(error instanceof Timeout)) throw error
+        }
+      }
       for (const c of batch) {
         const r = results.get(c.id)
-        const evidence = [...evidenceOf(r?.support, 'support', sources), ...evidenceOf(r?.conflict, 'conflict', sources)]
-        verified.push({
-          ...c,
-          status: r ? settleStatus(r.status, evidence) : 'unverifiable',
-          evidence,
-          explanation: String(r?.explanation || (r ? '' : 'The model returned no verdict for this claim.')).slice(0, 600),
-          correction: r?.correction ? String(r.correction).slice(0, 600) : null,
-        })
+        const quoted = quotesOf(r)
+        const checked = checkContradiction(
+          c,
+          {
+            status: r ? settleStatus(r.status, quoted) : 'unverifiable',
+            evidence: quoted,
+            explanation: String(r?.explanation || (r ? '' : 'The model returned no verdict for this claim.')).slice(0, 600),
+          },
+          args.today,
+        )
+        verified.push(
+          attribute({
+            ...c,
+            ...checked,
+            correction: checked.status === 'contradicted' && r?.correction ? String(r.correction).slice(0, 600) : null,
+          }),
+        )
       }
     }
 
     if (args.exhibits.length) {
-      const parsed = parseJson(await call(relevancePrompt(args.exhibits)))
+      const parsed = parseJson(await call(relevancePrompt(args.exhibits, args.matter)))
       const known = new Map(args.exhibits.map((e) => [e.number, e]))
       for (const item of Array.isArray(parsed?.irrelevant) ? parsed.irrelevant : []) {
         const ex = known.get(Number(item?.exhibit))

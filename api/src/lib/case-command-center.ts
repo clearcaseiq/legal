@@ -69,6 +69,12 @@ export type CaseCommandCenter = {
     detail: string
     policyLimit: number | null
   }
+  /**
+   * What the case header shows, read from the records the attorney maintains
+   * (the defendant's insurance policy, the attorney-approved demand) rather
+   * than from the intake answers.
+   */
+  caseOverview: CaseOverview
   negotiationSummary: {
     eventCount: number
     latestEventType: string | null
@@ -574,6 +580,80 @@ function policyLimitFromFacts(facts: Record<string, any>): number | null {
  * recovery, so they stay out. A record with no party set is read as the
  * defendant's, as demand drafting does.
  */
+export type CaseOverview = {
+  defendantCarrier: string | null
+  claimNumber: string | null
+  policyNumber: string | null
+  policyLimit: number | null
+  policyLimitConfirmed: boolean
+  adjuster: { name: string | null; email: string | null; phone: string | null } | null
+  /** Where the carrier fields came from: a recorded policy, or only the intake answers. */
+  insuranceSource: 'policy' | 'intake' | null
+  approvedDemand: { amount: number; approvedByName: string | null; approvedAt: string | null; letterStatus: string } | null
+}
+
+type OverviewPolicy = {
+  carrierName: string
+  claimNumber: string | null
+  policyNumber: string | null
+  policyLimit: number | null
+  adjusterName: string | null
+  adjusterEmail: string | null
+  adjusterPhone: string | null
+  insuredParty: string | null
+  coverageType: string | null
+  coverageConfirmed: boolean
+  updatedAt: Date
+}
+
+/**
+ * The defendant's liability policy the header describes: a confirmed policy
+ * first, then one with a claim open, then the most recently edited.
+ */
+export function primaryDefendantPolicy<T extends OverviewPolicy>(policies: T[]): T | null {
+  const liability = policies.filter((p) => {
+    const party = String(p.insuredParty ?? '').toLowerCase()
+    const type = String(p.coverageType ?? '').toLowerCase()
+    return party !== 'client' && (type === '' || type === 'liability')
+  })
+  const rank = (p: T) => (p.coverageConfirmed ? 2 : 0) + (p.claimNumber ? 1 : 0)
+  const edited = (p: T) => (p.updatedAt ? new Date(p.updatedAt).getTime() : 0)
+  return [...liability].sort((a, b) => rank(b) - rank(a) || edited(b) - edited(a))[0] ?? null
+}
+
+export function buildCaseOverview(args: {
+  policies: OverviewPolicy[]
+  facts: Record<string, any>
+  recoverableLimit: number
+  approved: { approvedDemandAmount: number | null; demandAmountApprovedByName: string | null; demandAmountApprovedAt: Date | null; status: string } | null
+}): CaseOverview {
+  const policy = primaryDefendantPolicy(args.policies)
+  const intake = args.facts?.insurance ?? {}
+  const intakeCarrier = intake.defendant_carrier || intake.carrier || null
+  const adjuster = policy && (policy.adjusterName || policy.adjusterEmail || policy.adjusterPhone)
+    ? { name: policy.adjusterName, email: policy.adjusterEmail, phone: policy.adjusterPhone }
+    : null
+  return {
+    defendantCarrier: policy?.carrierName || intakeCarrier,
+    // Identifiers are only shown from a recorded policy: an intake guess is not a claim number.
+    claimNumber: policy?.claimNumber ?? null,
+    policyNumber: policy?.policyNumber ?? null,
+    policyLimit: args.recoverableLimit > 0 ? args.recoverableLimit : policy?.policyLimit ?? null,
+    policyLimitConfirmed: Boolean(policy?.coverageConfirmed),
+    adjuster,
+    insuranceSource: policy ? 'policy' : intakeCarrier ? 'intake' : null,
+    approvedDemand:
+      args.approved?.approvedDemandAmount != null
+        ? {
+            amount: args.approved.approvedDemandAmount,
+            approvedByName: args.approved.demandAmountApprovedByName,
+            approvedAt: args.approved.demandAmountApprovedAt?.toISOString() ?? null,
+            letterStatus: args.approved.status,
+          }
+        : null,
+  }
+}
+
 export function recoverableCoverage(
   details: Array<{ policyLimit?: number | null; insuredParty?: string | null; coverageType?: string | null; coverageConfirmed?: boolean | null }>,
 ): number {
@@ -657,7 +737,19 @@ export async function buildCaseCommandCenter(params: {
     }),
     prisma.insuranceDetail.findMany({
       where: { assessmentId: assessment.id, archivedAt: null },
-      select: { policyLimit: true, insuredParty: true, coverageType: true, coverageConfirmed: true },
+      select: {
+        policyLimit: true,
+        insuredParty: true,
+        coverageType: true,
+        coverageConfirmed: true,
+        carrierName: true,
+        claimNumber: true,
+        policyNumber: true,
+        adjusterName: true,
+        adjusterEmail: true,
+        adjusterPhone: true,
+        updatedAt: true,
+      },
     }),
     prisma.negotiationEvent.findMany({
       where: { assessmentId: assessment.id },
@@ -732,6 +824,20 @@ export async function buildCaseCommandCenter(params: {
   })
   const liabilityStory = buildLiabilityStory(liabilityScore, facts)
   const coverageStory = buildCoverageStory(policyLimit, insuranceDetails.length > 0, latestDemand)
+  // The latest letter an attorney approved a figure on; a sent letter's figure stays authoritative over a newer draft's.
+  const approvedLetter = await prisma.demandLetter
+    .findFirst({
+      where: { assessmentId: assessment.id, approvedDemandAmount: { not: null }, demandAmountApprovedAt: { not: null } },
+      orderBy: [{ demandAmountApprovedAt: 'desc' }],
+      select: { approvedDemandAmount: true, demandAmountApprovedByName: true, demandAmountApprovedAt: true, status: true },
+    })
+    .catch(() => null)
+  const caseOverview = buildCaseOverview({
+    policies: insuranceDetails,
+    facts,
+    recoverableLimit: documentedCoverage,
+    approved: approvedLetter,
+  })
   const negotiationSummary = buildNegotiationSummary({ negotiationEvents, policyLimit })
   const treatmentPosture = deriveTreatmentPosture({
     facts,
@@ -759,6 +865,10 @@ export async function buildCaseCommandCenter(params: {
     posture: treatmentPosture.posture,
     postureDetail: treatmentPosture.detail,
   }
+  const impactStatementApproved = await prisma.impactStatement
+    .findUnique({ where: { assessmentId: assessment.id }, select: { status: true } })
+    .then((row) => row?.status === 'approved')
+    .catch(() => false)
   const demandGate = evaluateDemandGate({
     treatment: treatmentPosture,
     documentedMedicalBills: (facts?.damages?.med_charges as number | undefined) ?? null,
@@ -766,9 +876,22 @@ export async function buildCaseCommandCenter(params: {
       ['medical_records', 'medical', 'bills', 'medical_bills'].includes(String(file.category || '')),
     ),
     liability: facts?.liabilityRecord
-      ? { posture: facts.liabilityRecord.faultPosture, strength: facts.liabilityRecord.strength }
+      ? {
+          posture: facts.liabilityRecord.faultPosture,
+          strength: facts.liabilityRecord.strength,
+          faultTheory: facts.liabilityRecord.faultTheory,
+          comparativeNegPct: facts.liabilityRecord.comparativeNegPct,
+        }
       : null,
+    impactDocumented:
+      impactStatementApproved ||
+      (Array.isArray(facts?.painJournal) && facts.painJournal.length > 0) ||
+      Boolean(String(facts?.damages?.household_impact || '').trim()),
   })
+  const advisoryNote = (tier: 'review' | 'optional', label: string) => {
+    const titles = demandGate.advisories.filter((a) => a.tier === tier).map((a) => a.title)
+    return titles.length ? ` ${label}: ${titles.join('; ')}.` : ''
+  }
   const medicalCostBenchmark = buildMedicalCostBenchmarkSummary({
     chronology,
     medCharges: facts?.damages?.med_charges as number | undefined,
@@ -933,7 +1056,7 @@ export async function buildCaseCommandCenter(params: {
     },
     {
       label: 'Demand gate',
-      detail: demandGate.detail,
+      detail: `${demandGate.detail}${advisoryNote('review', 'Attorney review')}${advisoryNote('optional', 'Optional')}`,
     },
     {
       label: 'Medical cost benchmark',
@@ -963,6 +1086,7 @@ export async function buildCaseCommandCenter(params: {
     },
     liabilityStory,
     coverageStory,
+    caseOverview,
     negotiationSummary,
     treatmentMonitor,
     demandGate,

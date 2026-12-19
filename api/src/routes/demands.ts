@@ -11,6 +11,7 @@ import { analyzeCaseWithChatGPT, CaseAnalysisRequest } from '../services/chatgpt
 import { generateDemandLetter } from '../lib/demand-letter'
 import { extractAnalysisPayload, loadTreatmentLedger, parseAssessmentFacts } from '../lib/demand-drafting'
 import { enforceAssessmentReadAccess } from '../lib/assessment-access'
+import { getAuthorizedLead } from './attorney-dashboard'
 
 const router = Router()
 
@@ -46,14 +47,19 @@ async function isFirmMemberOnAssessment(assessmentId: string, userId?: string) {
   return sameFirm || assignedStep
 }
 
-async function canAccessAssessment(assessmentId: string, userId?: string, userEmail?: string) {
+async function canAccessAssessment(
+  assessmentId: string,
+  userId?: string,
+  userEmail?: string,
+  { includeOwner = true }: { includeOwner?: boolean } = {},
+) {
   if (!userId) return false
   const assessment = await prisma.assessment.findUnique({
     where: { id: assessmentId },
     select: { userId: true }
   })
   if (!assessment) return false
-  if (!assessment.userId || assessment.userId === userId) return true
+  if (includeOwner && (!assessment.userId || assessment.userId === userId)) return true
 
   const attorney = userEmail ? await prisma.attorney.findFirst({ where: { email: userEmail } }) : null
   if (!attorney) return isFirmMemberOnAssessment(assessmentId, userId)
@@ -79,6 +85,18 @@ async function canAccessAssessment(assessmentId: string, userId?: string, userEm
   if (lead) return true
 
   return isFirmMemberOnAssessment(assessmentId, userId)
+}
+
+/**
+ * Whether the caller may open a letter the firm drafted. That is attorney work
+ * product: the case team (attorneys and firm staff, on the same terms as the
+ * case workspace, ethical walls included) may open it; the client may not.
+ */
+async function canOpenFirmDemand(req: AuthRequest, assessmentId: string) {
+  if (!req.user?.id) return false
+  const lead = await prisma.leadSubmission.findFirst({ where: { assessmentId }, select: { id: true } })
+  if (lead) return !(await getAuthorizedLead(req, lead.id, { allowFirmMember: true, caseInHand: true })).error
+  return canAccessAssessment(assessmentId, req.user.id, req.user.email, { includeOwner: false })
 }
 
 // Draft demand letter from stored LLM analysis
@@ -375,8 +393,7 @@ router.get('/:demandId/docx', optionalAuthMiddleware, async (req: AuthRequest, r
     }
 
     if (demand.origin !== 'pro_se') {
-      const allowed = await canAccessAssessment(demand.assessmentId, req.user?.id, req.user?.email)
-      if (!allowed) {
+      if (!(await canOpenFirmDemand(req, demand.assessmentId))) {
         return res.status(403).json({ error: 'Not authorized to download this demand letter' })
       }
     }
@@ -435,8 +452,7 @@ router.get('/:demandId', optionalAuthMiddleware, async (req: AuthRequest, res) =
     // Same carve-out as the DOCX route: a logged-out claimant can read back the
     // self-help letter they just generated, but nothing else.
     if (demand.origin !== 'pro_se') {
-      const allowed = await canAccessAssessment(demand.assessmentId, req.user?.id, req.user?.email)
-      if (!allowed) {
+      if (!(await canOpenFirmDemand(req, demand.assessmentId))) {
         return res.status(403).json({ error: 'Not authorized to view this demand letter' })
       }
     }

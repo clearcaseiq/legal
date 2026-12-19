@@ -128,6 +128,7 @@ import PartiesPanel from './PartiesPanel'
 import type { ClaimantContact } from '../../lib/api'
 import { useCaseChanged, useRealtimeEvent } from '../../lib/realtime'
 import { createEchoSafeRefetch } from '../../lib/echoSafeRefetch'
+import { createCoalescedRefresh, type CoalescedRefresh, type CoalescedRefreshOptions } from '../../lib/coalescedRefresh'
 import { markCaseLoad } from '../../lib/caseLoadTiming'
 import { useVisibilityPoll } from '../../hooks/useVisibilityPoll'
 import { joinClaimantName, resolveClaimantContact } from '../../lib/claimantContact'
@@ -427,9 +428,14 @@ interface CaseDetailVM {
   stage: string
   caseValue: number
   policyLimit: number | null
+  /** Coverage confirmed by a declarations page. */
+  policyLimitConfirmed: boolean
+  /** The latest attorney-approved demand, else the last demand sent. */
   demand: number | null
+  demandLabel: string
   daysOpen: string
   adjuster: string
+  adjusterContact: string | null
   defendant: string
   defendantCarrier: string
   claimNumber: string
@@ -469,6 +475,8 @@ export default function CaseWorkspacePage() {
           : { to: '/attorney-dashboard/cases/active', label: 'Active cases' }
   const visibleTabs = isStaff ? TABS.filter((t) => !STAFF_HIDDEN_TABS.has(t)) : TABS
 
+  const activeCaseId = useRef(leadId)
+  activeCaseId.current = leadId
   const [lead, setLead] = useState<any | null>(null)
   const [cc, setCc] = useState<CaseCommandCenter | null>(null)
   // Applied over the fetched case so a contact edit shows immediately, rather
@@ -513,10 +521,11 @@ export default function CaseWorkspacePage() {
     if (!leadId) return
     try {
       const data = await getLeadTasks(leadId, { retries: 0 })
+      if (activeCaseId.current !== leadId) return
       setTasks((Array.isArray(data) ? data : []) as TaskRow[])
       setTasksError(null)
     } catch (err: any) {
-      setTasksError(err?.response?.data?.error || err?.message || 'Could not load tasks')
+      if (activeCaseId.current === leadId) setTasksError(err?.response?.data?.error || err?.message || 'Could not load tasks')
     }
   }, [leadId])
   const reloadTasks = useMemo(() => createEchoSafeRefetch(reloadTasksNow, 1500), [reloadTasksNow])
@@ -532,7 +541,7 @@ export default function CaseWorkspacePage() {
   const reloadContact = useCallback(() => {
     if (!leadId) return
     getClaimantContact(leadId)
-      .then(setContactOverride)
+      .then((contact) => { if (activeCaseId.current === leadId) setContactOverride(contact) })
       .catch(() => {
         /* keep the details already shown */
       })
@@ -546,11 +555,31 @@ export default function CaseWorkspacePage() {
     reloadContact,
   )
 
-  const reloadCc = useCallback(async (signal?: AbortSignal) => {
+  // The initial load, tab changes, polling, realtime pushes and saves all read
+  // the command center and often overlap. They share one request per case; a
+  // save asks for `fresh` data so it is never handed a read that started before
+  // its write. Created per case and disposed on switch/unmount, which aborts the
+  // old case's request and drops its late response.
+  const ccRefreshRef = useRef<CoalescedRefresh<CaseCommandCenter> | null>(null)
+  useEffect(() => {
     if (!leadId) return
+    const refresh = createCoalescedRefresh<CaseCommandCenter>((signal) =>
+      getLeadCommandCenter(leadId, { retries: 0, signal }),
+    )
+    ccRefreshRef.current = refresh
+    return () => {
+      refresh.dispose()
+      if (ccRefreshRef.current === refresh) ccRefreshRef.current = null
+    }
+  }, [leadId])
+
+  /** Defaults to `fresh`: callers after a save need data read after the write. */
+  const reloadCc = useCallback(async (opts: CoalescedRefreshOptions = { fresh: true }) => {
+    const refresh = ccRefreshRef.current
+    if (!leadId || !refresh) return
     try {
-      const center = await getLeadCommandCenter(leadId, { retries: 0, signal })
-      if (signal?.aborted) return
+      const center = await refresh.request(opts)
+      if (!center || activeCaseId.current !== leadId) return
       setCc(center)
     } catch {
       /* command center optional */
@@ -561,14 +590,14 @@ export default function CaseWorkspacePage() {
   // the inputs (insurance, damages, uploads) while this page is open.
   useEffect(() => {
     if (!leadId || loading) return
-    void reloadCc()
+    void reloadCc({ fresh: false })
   }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // One refresh while the tab is visible. Focus and visibility used to each
   // fire their own request on top of this interval. Tasks ride the same tick
   // so a dropped live update shows up without a request per socket event.
   useVisibilityPoll((signal) => {
-    void reloadCc(signal)
+    void reloadCc({ signal, fresh: false })
     void reloadTasks()
   }, 30_000, { immediate: false })
 
@@ -580,6 +609,11 @@ export default function CaseWorkspacePage() {
     setLoading(true)
     setNotFound(false)
     setError(null)
+    setCc(null)
+    setLead(null)
+    setContactOverride(null)
+    setTasks([])
+    setTasksError(null)
     const mark = (label: string) => markCaseLoad(leadId, label)
     mark('start')
 
@@ -596,9 +630,10 @@ export default function CaseWorkspacePage() {
       .catch((err: any) => {
         if (!cancelled) setTasksError(err?.response?.data?.error || err?.message || 'Could not load tasks')
       })
-    getLeadCommandCenter(leadId, { retries: 0 })
+    ccRefreshRef.current
+      ?.request()
       .then((center) => {
-        if (cancelled) return
+        if (!center || cancelled || activeCaseId.current !== leadId) return
         setCc(center)
         mark('command-center')
       })
@@ -629,7 +664,10 @@ export default function CaseWorkspacePage() {
 
     ;(async () => {
       try {
-        const found = (await fromDashboard) || (await getLead(leadId, { retries: 0 }).catch(() => null as any))
+        const found = (await fromDashboard) || (await getLead(leadId, { retries: 0 }).catch((err) => {
+          if (err?.response?.status === 404) return null
+          throw err
+        }))
         if (cancelled) return
         setLead(found)
         if (!found) setNotFound(true)
@@ -676,6 +714,11 @@ export default function CaseWorkspacePage() {
     } catch {
       facts = {}
     }
+    // The command center's overview reads the current insurance policy and the
+    // attorney-approved demand, and refreshes after every save. The lead payload
+    // was loaded once (often from the dashboard list), so it only fills in until
+    // the overview arrives.
+    const overview = cc?.caseOverview
     const insuranceRows = Array.isArray(a.insuranceDetails) ? a.insuranceDetails : []
     const defendant =
       facts?.defendant?.name ||
@@ -688,21 +731,17 @@ export default function CaseWorkspacePage() {
       facts?.product?.brand ||
       insuranceRows.find((d: any) => String(d?.insuredParty || '').toLowerCase() === 'defendant')?.insuredName ||
       null
-    const defendantCarrier =
-      insuranceRows.find((d: any) => String(d?.insuredParty || '').toLowerCase() === 'defendant')?.carrierName ||
-      facts?.insurance?.defendant_carrier ||
-      facts?.insurance?.carrier ||
-      null
-    const claimNumber =
-      insuranceRows.find((d: any) => d?.claimNumber)?.claimNumber ||
-      facts?.insurance?.claim_number ||
-      facts?.insurance?.claimNumber ||
-      null
-    const adjusterName =
-      insuranceRows.find((d: any) => d?.adjusterName)?.adjusterName ||
-      facts?.insurance?.adjuster_name ||
-      facts?.insurance?.adjusterName ||
-      null
+    const leadPolicy =
+      insuranceRows.find((d: any) => !d?.archivedAt && String(d?.insuredParty || '').toLowerCase() === 'defendant') ||
+      insuranceRows.find((d: any) => !d?.archivedAt && String(d?.insuredParty || '').toLowerCase() !== 'client')
+    const defendantCarrier = overview
+      ? overview.defendantCarrier
+      : leadPolicy?.carrierName || facts?.insurance?.defendant_carrier || facts?.insurance?.carrier || null
+    const claimNumber = overview ? overview.claimNumber : leadPolicy?.claimNumber || null
+    const adjusterName = overview ? overview.adjuster?.name ?? null : leadPolicy?.adjusterName || null
+    const adjusterContact = overview?.adjuster ? [overview.adjuster.email, overview.adjuster.phone].filter(Boolean).join(' · ') || null : null
+    const approvedDemand = overview?.approvedDemand ?? null
+    const sentDemand = cc?.negotiationSummary?.latestDemand ?? null
     return {
       assessmentId: lead.assessmentId || a.id || null,
       caseName: resolveCaseName(a, 'Client'),
@@ -721,10 +760,13 @@ export default function CaseWorkspacePage() {
       venue: [a.venueCounty, a.venueState].filter(Boolean).join(', ') || '—',
       stage: cc?.stage?.title || STATUS_LABEL[lead.status] || lead.status,
       caseValue,
-      policyLimit: cc?.coverageStory?.policyLimit ?? null,
-      demand: cc?.negotiationSummary?.latestDemand ?? null,
+      policyLimit: overview ? overview.policyLimit : cc?.coverageStory?.policyLimit ?? null,
+      policyLimitConfirmed: Boolean(overview?.policyLimitConfirmed),
+      demand: approvedDemand?.amount ?? sentDemand,
+      demandLabel: approvedDemand ? 'Approved demand' : sentDemand != null ? 'Demand sent' : 'Demand',
       daysOpen: daysOpen(lead.submittedAt || a.createdAt),
-      adjuster: adjusterName || cc?.coverageStory?.label || 'Not yet assigned',
+      adjuster: adjusterName || 'Not yet assigned',
+      adjusterContact,
       defendant: defendant || 'Not yet identified',
       defendantCarrier: defendantCarrier || 'Unknown',
       claimNumber: claimNumber || 'Not yet identified',
@@ -888,8 +930,11 @@ export default function CaseWorkspacePage() {
 
             <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
               <Metric label="Case value (median)" value={detail.caseValue ? money(detail.caseValue) : 'Pending valuation'} accent />
-              <Metric label="Policy limit" value={money(detail.policyLimit)} />
-              <Metric label="Demand" value={money(detail.demand)} />
+              <Metric
+                label={detail.policyLimit != null && !detail.policyLimitConfirmed ? 'Policy limit (unconfirmed)' : 'Policy limit'}
+                value={money(detail.policyLimit)}
+              />
+              <Metric label={detail.demandLabel} value={money(detail.demand)} />
               <Metric label="Days open" value={detail.daysOpen} />
             </div>
 
@@ -924,6 +969,7 @@ export default function CaseWorkspacePage() {
               </span>
               <span>
                 Adjuster: <span className="text-slate-700">{detail.adjuster}</span>
+                {detail.adjusterContact ? <span className="text-slate-400"> · {detail.adjusterContact}</span> : null}
               </span>
             </div>
             {contactNote ? (
@@ -1408,12 +1454,12 @@ function WorkstreamPanel({
           </div>
           <div className="min-w-0">
             <p className={`text-sm font-semibold ${demandReady ? 'text-emerald-800' : 'text-amber-800'}`}>
-              {demandReady ? 'Case is demand-ready' : 'Not demand-ready yet'}
+              {demandReady ? 'Prepared for demand drafting' : 'Not yet prepared for a demand'}
             </p>
             <p className="mt-0.5 text-sm text-slate-600">
               {demandReady
-                ? 'Readiness clears the bar. Assemble specials, liability, and the damages narrative into the package.'
-                : `Readiness is ${readinessScore}%. Close the ${blockers.length} item${blockers.length === 1 ? '' : 's'} below to strengthen the file before sending.`}
+                ? `Case preparation is ${readinessScore}%. Draft the package; release still requires a passing audit and attorney approval.`
+                : `Case preparation is ${readinessScore}%. Close the ${blockers.length} item${blockers.length === 1 ? '' : 's'} below to strengthen the file before drafting.`}
             </p>
           </div>
         </div>
@@ -1424,7 +1470,7 @@ function WorkstreamPanel({
 
         {cc?.readiness ? (
           <MeterCard
-            label="Demand readiness"
+            label="Case preparation"
             percent={readinessScore}
             caption={cc.readiness.label}
             barClass={readinessBar(readinessScore)}
