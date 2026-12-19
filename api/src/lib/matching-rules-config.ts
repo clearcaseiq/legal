@@ -4,6 +4,7 @@
  */
 
 import { prisma } from './prisma'
+import { logger } from './logger'
 
 const CONFIG_KEY = 'matching_rules'
 
@@ -221,9 +222,28 @@ export const DEFAULT_MATCHING_RULES: MatchingRulesConfig = {
   qualityGateMaxCherryPickingScore: 0.3,
 }
 
+/**
+ * The admin's routing pause fails closed. getMatchingRules() answers a read
+ * error with the defaults, and the default is routing on, so a failed read used
+ * to lift a pause nobody had lifted: cases went to firms while an admin had
+ * stopped routing. When the switch cannot be read, nothing routes; the engine
+ * would have needed the same database a moment later anyway.
+ */
 export async function isRoutingEnabled(): Promise<boolean> {
-  const config = await getMatchingRules()
-  return config.routingEnabled !== false
+  let row: { value: string | null } | null
+  try {
+    row = await prisma.routingConfig.findUnique({ where: { key: CONFIG_KEY } })
+  } catch (err: any) {
+    logger.error('Routing pause could not be read; treating routing as paused', { error: err?.message })
+    return false
+  }
+  if (!row?.value) return DEFAULT_MATCHING_RULES.routingEnabled !== false
+  try {
+    return (JSON.parse(row.value) as Partial<MatchingRulesConfig>).routingEnabled !== false
+  } catch {
+    logger.error('Routing config is not valid JSON; treating routing as paused')
+    return false
+  }
 }
 
 export async function getMatchingRules(): Promise<MatchingRulesConfig> {
