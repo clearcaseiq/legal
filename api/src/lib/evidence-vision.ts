@@ -6,7 +6,7 @@ import sharp from 'sharp'
 import { DetectLabelsCommand, RekognitionClient } from '@aws-sdk/client-rekognition'
 import { DetectDocumentTextCommand, TextractClient } from '@aws-sdk/client-textract'
 import { logger } from './logger'
-import { loadPDFParse, type PDFParseInstance } from './pdf-parse-client'
+import { pdfPageImages, pdfText } from './pdf-worker'
 
 /**
  * AWS Rekognition based relevance validation for uploaded evidence images.
@@ -856,70 +856,36 @@ async function extractPdfText(buffer: Buffer): Promise<string> {
 
   // 1) Embedded (digital) text.
   let embedded = ''
-  let parser: PDFParseInstance | null = null
   try {
-    const PDFParse = await loadPDFParse()
-    parser = new PDFParse({ data: buffer })
-    const result = await parser.getText()
-    embedded = (typeof result?.text === 'string' ? result.text : '')
-      .replace(/\u0000/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
+    const result = await pdfText(buffer)
+    embedded = result.text.replace(/\u0000/g, ' ').replace(/\s+/g, ' ').trim()
   } catch (error: any) {
     logger.warn('Vision: PDF embedded text extraction failed', { error: error?.message || String(error) })
-  } finally {
-    try {
-      await parser?.destroy?.()
-    } catch {
-      /* ignore */
-    }
   }
   if (strength(embedded) >= PDF_MIN_TEXT_CHARS) return embedded
 
   // 2) Scanned PDF: render the first page to an image and OCR it with Textract.
-  let renderParser: PDFParseInstance | null = null
   try {
-    const PDFParse = await loadPDFParse()
-    renderParser = new PDFParse({ data: buffer })
-    const shot = await renderParser.getScreenshot({ scale: 1.75, first: 1 })
-    const raw = shot.pages?.[0]?.data
-    if (raw) {
-      const pageBuf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as Uint8Array)
-      const jpeg = await toRekognitionJpeg(pageBuf)
+    const page = await renderPdfFirstPage(buffer)
+    if (page) {
+      const jpeg = await toRekognitionJpeg(page)
       const ocr = jpeg ? await detectDocumentText(jpeg) : ''
       if (strength(ocr) > strength(embedded)) return ocr
     }
   } catch (error: any) {
     logger.warn('Vision: PDF render + OCR failed', { error: error?.message || String(error) })
-  } finally {
-    try {
-      await renderParser?.destroy?.()
-    } catch {
-      /* ignore */
-    }
   }
 
   return embedded
 }
 
 async function renderPdfFirstPage(buffer: Buffer): Promise<Buffer | null> {
-  let parser: PDFParseInstance | null = null
   try {
-    const PDFParse = await loadPDFParse()
-    parser = new PDFParse({ data: buffer })
-    const shot = await parser.getScreenshot({ scale: 1.75, first: 1 })
-    const raw = shot.pages?.[0]?.data
-    if (!raw) return null
-    return Buffer.isBuffer(raw) ? raw : Buffer.from(raw as Uint8Array)
+    const shot = await pdfPageImages(buffer, { scale: 1.75, first: 1 })
+    return shot.pages[0]?.data ?? null
   } catch (error: any) {
     logger.warn('Vision: PDF page render failed', { error: error?.message || String(error) })
     return null
-  } finally {
-    try {
-      await parser?.destroy?.()
-    } catch {
-      /* ignore */
-    }
   }
 }
 

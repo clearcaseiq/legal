@@ -3,7 +3,7 @@ import os from 'os'
 import path from 'path'
 import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'fs'
 import mammoth from 'mammoth'
-import { loadPDFParse, type PDFParseInstance } from './pdf-parse-client'
+import { pdfPageImages, pdfText } from './pdf-worker'
 import { DetectDocumentTextCommand, TextractClient } from '@aws-sdk/client-textract'
 import { prisma } from './prisma'
 import { logger } from './logger'
@@ -219,26 +219,15 @@ export async function ocrImageBytes(bytes: Buffer, contextLabel: string): Promis
 const PDF_EMBEDDED_TEXT_MIN_CHARS = 80
 
 async function extractPdfEmbeddedText(filePath: string): Promise<string> {
-  let parser: PDFParseInstance | null = null
   try {
-    const PDFParse = await loadPDFParse()
-    const data = readFileSync(filePath)
-    parser = new PDFParse({ data })
-    const result = await parser.getText()
-    const raw = typeof result?.text === 'string' ? result.text : ''
-    return raw.replace(/\u0000/g, ' ').replace(/\s+/g, ' ').trim()
+    const result = await pdfText(readFileSync(filePath))
+    return result.text.replace(/\u0000/g, ' ').replace(/\s+/g, ' ').trim()
   } catch (error: any) {
     logger.warn('PDF embedded text extraction failed', {
       error: error?.message || String(error),
       filePath,
     })
     return ''
-  } finally {
-    try {
-      await parser?.destroy?.()
-    } catch {
-      /* ignore */
-    }
   }
 }
 
@@ -246,22 +235,13 @@ async function extractPdfEmbeddedText(filePath: string): Promise<string> {
  * Sync DetectDocumentText sometimes rejects PDF bytes; rasterizing page 1 often succeeds.
  */
 async function textractRenderedPdfFirstPage(filePath: string): Promise<string> {
-  let parser: PDFParseInstance | null = null
   try {
-    const PDFParse = await loadPDFParse()
-    const data = readFileSync(filePath)
-    parser = new PDFParse({ data })
-    const shot = await parser.getScreenshot({ scale: 1.75, first: 1 })
-    await parser.destroy()
-    parser = null
-
-    const page0 = shot.pages?.[0]
-    const raw = page0?.data
-    if (!raw) {
+    const shot = await pdfPageImages(readFileSync(filePath), { scale: 1.75, first: 1 })
+    const buf = shot.pages[0]?.data
+    if (!buf) {
       logger.warn({ filePath }, 'PDF getScreenshot missing page buffer')
       return ''
     }
-    const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as Uint8Array)
     logger.info({ filePath, pngBytes: buf.length }, 'Textract on rendered PDF page 1')
     return await textractDetectDocumentBytes(buf, `${filePath}#render-page-1`)
   } catch (error: any) {
@@ -269,11 +249,6 @@ async function textractRenderedPdfFirstPage(filePath: string): Promise<string> {
       { filePath, message: error?.message || String(error), name: error?.name },
       'PDF render + Textract fallback failed'
     )
-    try {
-      await parser?.destroy?.()
-    } catch {
-      /* ignore */
-    }
     return ''
   }
 }
@@ -1111,6 +1086,7 @@ export type DocumentPage = { page: number | null; text: string }
 const MAX_OCR_PAGES = 60
 const MAX_TEXT_PAGES = 400
 const PAGE_TEXT_MIN_CHARS = 40
+const OCR_RENDER_BATCH = 5
 
 /**
  * A document's text page by page, so anything read from it can cite the page.
@@ -1129,36 +1105,31 @@ export async function readDocumentPages(
   const rasterAllowed = options.ocr !== false && process.env.ENABLE_OCR !== 'false'
   const strength = (t: string) => (t || '').replace(/\s/g, '').length
   if (mimetype === 'application/pdf' || /\.pdf$/i.test(resolvedPath)) {
-    let parser: PDFParseInstance | null = null
     try {
-      const PDFParse = await loadPDFParse()
-      parser = new PDFParse({ data: readFileSync(resolvedPath) })
-      const result = await parser.getText({ last: MAX_TEXT_PAGES })
-      const pages: DocumentPage[] = (result.pages || []).map((p) => ({
+      const data = readFileSync(resolvedPath)
+      const result = await pdfText(data, { last: MAX_TEXT_PAGES })
+      const pages: DocumentPage[] = result.pages.map((p) => ({
         page: p.num,
-        text: String(p.text || '').replace(/\u0000/g, ' ').trim(),
+        text: p.text.replace(/\u0000/g, ' ').trim(),
       }))
       if (rasterAllowed) {
         const thin = pages.filter((p) => strength(p.text) < PAGE_TEXT_MIN_CHARS).slice(0, MAX_OCR_PAGES)
-        for (const p of thin) {
-          const shot = await parser.getScreenshot({ scale: 1.75, partial: [p.page as number] })
-          const raw = shot.pages?.[0]?.data
-          if (!raw) continue
-          const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as Uint8Array)
-          const text = await ocrImageBytes(buf, `${resolvedPath}#page-${p.page}`)
-          if (strength(text) > strength(p.text)) p.text = text
+        // Rendered a few pages per worker call: each call re-reads the PDF, and all of a call's images are held at once.
+        for (let i = 0; i < thin.length; i += OCR_RENDER_BATCH) {
+          const batch = thin.slice(i, i + OCR_RENDER_BATCH)
+          const shots = await pdfPageImages(data, { scale: 1.75, partial: batch.map((p) => p.page as number) })
+          for (const p of batch) {
+            const buf = shots.pages.find((s) => s.pageNumber === p.page)?.data
+            if (!buf) continue
+            const text = await ocrImageBytes(buf, `${resolvedPath}#page-${p.page}`)
+            if (strength(text) > strength(p.text)) p.text = text
+          }
         }
       }
       return pages.filter((p) => strength(p.text) > 0)
     } catch (error: any) {
       logger.warn('Page-by-page PDF read failed', { error: error?.message || String(error), resolvedPath })
       return []
-    } finally {
-      try {
-        await parser?.destroy?.()
-      } catch {
-        /* ignore */
-      }
     }
   }
   if (mimetype.startsWith('image/')) {

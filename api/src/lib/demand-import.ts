@@ -9,7 +9,7 @@
  */
 import path from 'path'
 import { logger } from './logger'
-import { loadPDFParse } from './pdf-parse-client'
+import { pdfText } from './pdf-worker'
 
 export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 export const DOC_MIME = 'application/msword'
@@ -42,16 +42,7 @@ function normalize(text: string): string {
 }
 
 async function extractPdf(buffer: Buffer): Promise<string> {
-  const PDFParse = await loadPDFParse()
-  const parser = new PDFParse({ data: buffer })
-  try {
-    const result = await parser.getText()
-    return typeof result?.text === 'string' ? result.text : ''
-  } finally {
-    // pdf-parse holds worker resources; release them so a burst of imports
-    // doesn't leak. Best-effort — some versions expose no destroy().
-    await (parser as any)?.destroy?.().catch?.(() => {})
-  }
+  return (await pdfText(buffer)).text
 }
 
 async function extractDocx(buffer: Buffer): Promise<string> {
