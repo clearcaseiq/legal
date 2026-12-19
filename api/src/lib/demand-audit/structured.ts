@@ -204,15 +204,23 @@ export function wageFactsIn(text: string): WageFacts {
   if (hours) facts.totalHours = Number(hours[1])
 
   // "Total wages lost: 68 hours x $42.00 = $2,856.00": the total is the last figure in the phrase, not the rate.
-  const total =
-    grab(/total (?:gross )?(?:lost wages|wage loss|lost earnings|lost income|wages lost)\b([^\n]{0,80})/i) ??
-    grab(/(?:lost wages|wage loss|lost earnings)(?: of| total(?:ing)?| amount(?:ing)? to|:)?([^.]{0,60})/i)
+  const total = grab(/total (?:gross )?(?:lost wages|wage loss|lost earnings|lost income|wages lost)\b/i) ?? grab(/\b(?:lost wages|wage loss|lost earnings)\b/i)
   if (total) {
-    const figures = dollarsIn(total[1]).filter((d) => !/^\s*(?:per hour|\/\s?h|an hour|hourly)/i.test(total[1].slice(d.index + d.raw.length)))
+    const phrase = phraseAfter(t, total.index + total[0].length)
+    const figures = dollarsIn(phrase).filter((d) => !/^\s*(?:per hour|\/\s?h|an hour|hourly)/i.test(phrase.slice(d.index + d.raw.length)))
     const last = figures[figures.length - 1]
     if (last) { facts.total = last.value; facts.quotes.total = snippet(t, total.index, 160) }
   }
   return facts
+}
+
+/** The rest of the sentence after `from`: up to a full stop or semicolon that is not a decimal point, at most ~160 characters, never ending inside a number. */
+function phraseAfter(text: string, from: number): string {
+  const rest = text.slice(from)
+  const stop = /(?<!\d)[.;](?!\d)|[.;](?=\s)/.exec(rest)
+  let end = Math.min(stop ? stop.index : rest.length, 160)
+  while (end < rest.length && /[\d,.]/.test(rest[end]) && /\d/.test(rest[end - 1] ?? '')) end += 1
+  return rest.slice(0, end)
 }
 
 /** Hours the wage text states besides the shift length and the total, e.g. partial absences for appointments. */

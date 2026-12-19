@@ -71,6 +71,15 @@ describe('lost wages', () => {
 
 describe('wage letters that show their arithmetic', () => {
   const printed = 'Rate of pay: $42.00 per hour\nScheduled shifts missed in full (8 hours each): 09/15/2026, 09/16/2026, 09/17/2026, 09/21/2026, 09/22/2026, 09/23/2026, 09/24/2026. Hours: 56.\nPartial absences for physical therapy appointments (2 hours each): 09/29/2026, 10/01/2026. Hours: 12.\nTotal hours lost: 68\nTotal wages lost: 68 hours x $42.00 = $2,856.00'
+  it('reads a total printed after a long label without cutting the figure', () => {
+    const payroll = 'EMPLOYER WAGE VERIFICATION\nIBEW Local 11 contractor payroll\nEmployee: Richard Rivera\nLost wages, January 18 \u2013 December 1, 2026 (journeyman electrician): $78,500'
+    expect(wageFactsIn(payroll).total).toBe(78500)
+    const letter = withLetter('Our client lost $78,500 in earnings.\n- Lost wages, January 18 \u2013 December 1, 2026 (journeyman electrician): $78,500 (Ex. 8, p. 1)', {
+      files: [...baseFiles(), { ...wageFile, ocrText: payroll }],
+    })
+    expect(findings(letter, 'DQA-312')).toEqual([])
+  })
+
   it('reads the total as the last figure, not the rate', () => {
     expect(wageFactsIn(printed)).toMatchObject({ hourlyRate: 42, total: 2856, totalHours: 68, shifts: 7, hoursPerShift: 8 })
   })
