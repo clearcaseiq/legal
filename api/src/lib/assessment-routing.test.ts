@@ -334,6 +334,17 @@ describe('startAssessmentRouting', () => {
       { source: 'assessment_routing' }
     )
   })
+
+  it('keeps the pause in force when the switch cannot be read', async () => {
+    // The config loader answers a read error with its defaults, which have
+    // routing on. The pause check must not inherit that.
+    vi.mocked(prisma.routingConfig.findUnique).mockRejectedValue(new Error('connection reset'))
+
+    const result = await startAssessmentRouting('asm-unreadable')
+
+    expect(result).toMatchObject({ success: false, disabledByAdmin: true })
+    expect(runRoutingEngine).not.toHaveBeenCalled()
+  })
 })
 
 /**

@@ -9,6 +9,7 @@ import crypto from 'crypto'
 import path from 'path'
 import { prisma } from './lib/prisma'
 import { logger } from './lib/logger'
+import { instrumentPrisma, requestTelemetry } from './lib/request-telemetry'
 import { checkWebBaseUrl } from './lib/app-url'
 import { runReadinessProbes } from './lib/ops-status'
 import { requireSessionForPrivateUploads } from './lib/uploads-access'
@@ -341,23 +342,15 @@ export function createServer(): Express {
   app.use(express.urlencoded({ extended: true }))
   app.use(realtimeRequestContext)
   
-  // Logging
-  // Combined format plus server time, so slow endpoints show in the access log.
-  const accessLogFormat =
-    ':remote-addr - :remote-user [:date[clf]] ":method :url HTTP/:http-version" :status :res[content-length] ":referrer" ":user-agent" :response-time ms'
-  app.use(morgan(isProduction ? accessLogFormat : 'dev', {
-    stream: {
-      write: (message) => logger.info(message.trim()),
-    },
-  }))
-  
-  // Request ID middleware
-  app.use((req: Request, res: Response, next: NextFunction) => {
-    const requestId = crypto.randomUUID()
-    ;(req as any).id = requestId
-    res.setHeader('X-Request-ID', requestId)
-    next()
-  })
+  // Logging. The production access log used to be morgan's combined format,
+  // which wrote full URLs - e-sign session tokens, password-reset tokens and
+  // shared-package links included - plus client IPs and user agents. The
+  // telemetry line records the route pattern instead; see request-telemetry.
+  if (!isProduction) {
+    app.use(morgan('dev', { stream: { write: (message) => logger.info(message.trim()) } }))
+  }
+  instrumentPrisma(prisma)
+  app.use(requestTelemetry)
 
   // Audit logging
   app.use((req: Request, res: Response, next: NextFunction) => {
