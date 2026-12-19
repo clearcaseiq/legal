@@ -13,6 +13,14 @@ import { refreshMedicalProfile } from './medical-profile'
 import { updateCaseFacts } from './case-facts'
 import { buildPredictionLineage } from './prediction-lineage'
 import { writePredictionVersion } from './prediction-writer'
+import { serviceDateFor } from './medical-text-hygiene'
+import {
+  excludedConditions,
+  readClinicalStatements,
+  type ClinicalAttribution,
+  type ClinicalStatements,
+  type Sourced,
+} from './clinical-attribution'
 
 const MODEL_VERSION = 'v1.3'
 
@@ -62,6 +70,49 @@ function fileHasUsableContent(file: {
 
 /** Marks treatment entries this module derives from uploads, so they can be re-derived. */
 const DERIVED_TREATMENT_PROVIDER = 'From uploaded records'
+
+/**
+ * The date fields of a treatment entry derived from one record. The date is the
+ * one the record labels as care (a visit, arrival or examination), never simply
+ * the first date printed, which on most records is the patient's date of birth.
+ * Without a labelled date the entry is left undated and flagged for review, with
+ * the dates the record does print offered as candidates.
+ */
+export function derivedServiceDate(ocrText: string | null | undefined, storedDates: unknown) {
+  if (ocrText && ocrText.trim()) {
+    const d = serviceDateFor(ocrText)
+    return {
+      date: d.iso,
+      dateKind: d.kind,
+      dateNeedsReview: d.needsReview,
+      ...(d.needsReview ? { dateReviewReason: d.reason } : {}),
+      sourcePage: d.page,
+      sourceQuote: d.quote,
+      ...(d.visitDates.length > 1 ? { visitDates: d.visitDates } : {}),
+      ...(d.needsReview && d.candidates.length
+        ? { dateCandidates: d.candidates.slice(0, 10).map(({ iso, kind, page, quote }) => ({ iso, kind, page, quote: quote.slice(0, 160) })) }
+        : {}),
+    }
+  }
+  let stored: unknown[] = []
+  try {
+    stored = typeof storedDates === 'string' ? JSON.parse(storedDates) : Array.isArray(storedDates) ? storedDates : []
+  } catch {
+    stored = []
+  }
+  const candidates = [...new Set(stored.map((v) => String(v)).filter(Boolean))].slice(0, 10)
+  return {
+    date: null,
+    dateKind: null,
+    dateNeedsReview: true,
+    dateReviewReason: candidates.length
+      ? 'The record text is not available to tell which printed date is the date of service'
+      : 'No date of service found in the record',
+    sourcePage: null,
+    sourceQuote: null,
+    ...(candidates.length ? { dateCandidates: candidates.map((iso) => ({ iso, kind: 'unlabeled', page: null, quote: '' })) } : {}),
+  }
+}
 
 /**
  * Derive damages, evidence credit and clinical codes from a case's uploaded files.
@@ -132,6 +183,11 @@ export function mergeEvidenceIntoFacts(
   let photoCount = 0
   // Uploads received but not yet readable/verified: never credit scores, but surface for follow-up.
   let unverifiedUploads = 0
+  // What the records say about causation, read before the codes so none the
+  // records call unrelated becomes the case's accident diagnosis.
+  const attribution = clinicalAttributionOf(evidenceFiles)
+  const isExcludedCode = (code: string) =>
+    attribution.excludedConditions.some((e) => e.quote.toUpperCase().includes(String(code).toUpperCase()))
 
   for (const file of evidenceFiles) {
     const cat = file.aiClassification || file.category
@@ -197,13 +253,16 @@ export function mergeEvidenceIntoFacts(
       }
       if (ext.icdCodes && file.category === 'medical_records') {
         try {
-          const codes = typeof ext.icdCodes === 'string' ? JSON.parse(ext.icdCodes) : ext.icdCodes
-          if (Array.isArray(codes) && codes.length > 0 && !treatment.some((t: any) => t?.diagnosis)) {
+          const parsed = typeof ext.icdCodes === 'string' ? JSON.parse(ext.icdCodes) : ext.icdCodes
+          const codes = Array.isArray(parsed) ? parsed.filter((c) => c && !isExcludedCode(String(c))) : []
+          if (codes.length > 0 && !treatment.some((t: any) => t?.diagnosis)) {
             treatment.push({
               provider: DERIVED_TREATMENT_PROVIDER,
               diagnosis: codes[0],
               treatment: file.aiSummary || 'Medical record',
-              date: ext.dates ? (typeof ext.dates === 'string' ? JSON.parse(ext.dates) : ext.dates)[0] : null
+              ...derivedServiceDate(file.ocrText, ext.dates),
+              sourceFileId: file.id ?? null,
+              sourceDocument: file.originalName ?? null,
             })
           }
         } catch (_) {
@@ -331,21 +390,60 @@ export function mergeEvidenceIntoFacts(
   }
   merged.treatment = treatment
   merged.evidence = Array.from(evidence)
+  // A code the record itself calls unrelated, pre-existing, degenerative or incidental
+  // is kept, but apart from the accident's codes, so it does not feed the valuation as
+  // an injury from this accident.
+  const unrelatedIcdCodes = Array.from(icdCodeSet).filter(isExcludedCode)
+  const accidentIcdCodes = Array.from(icdCodeSet).filter((code) => !unrelatedIcdCodes.includes(code))
   // Surface documented codes for the valuation engine (analyzeClinicalCodes).
   const existingClinical = (merged.clinical as Record<string, unknown>) || {}
   merged.clinical = {
     ...existingClinical,
-    icdCodes: Array.from(icdCodeSet),
+    icdCodes: accidentIcdCodes,
     cptCodes: Array.from(cptCodeSet),
+    unrelatedIcdCodes,
+    attribution,
   }
   // Rebuild the canonical medical profile and fold in the newly documented
   // codes so `documentedRatio` reflects records confirming the self-reported
   // picture (reported-vs-documented provenance for valuation).
   merged.medicalProfile = refreshMedicalProfile(merged, {
-    icdCodes: Array.from(icdCodeSet),
+    icdCodes: accidentIcdCodes,
     cptCodes: Array.from(cptCodeSet),
   })
   return merged
+}
+
+/** The causation, discharge and future-care statements across a case's medical records, each with its source. */
+export function clinicalAttributionOf(
+  files: Array<{ id?: string; originalName?: string | null; category: string; aiClassification?: string | null; ocrText?: string | null }>,
+): ClinicalAttribution {
+  const out: ClinicalAttribution = { excludedConditions: [], relatedOpinions: [], disputedOpinions: [], ageIndeterminate: [], discharge: [], futureCare: [] }
+  const all: ClinicalStatements = { causation: [], conditions: [], discharge: [], futureCare: [] }
+  const sourceOf = new Map<object, { sourceFileId: string | null; sourceDocument: string | null }>()
+  for (const file of files) {
+    const cat = file.aiClassification || file.category
+    if (!(cat === 'medical_records' || file.category === 'medical_records') || !file.ocrText) continue
+    const source = { sourceFileId: file.id ?? null, sourceDocument: file.originalName ?? null }
+    const s = readClinicalStatements(file.ocrText)
+    for (const key of ['causation', 'conditions', 'discharge', 'futureCare'] as const) {
+      for (const item of s[key] as object[]) {
+        sourceOf.set(item, source)
+        ;(all[key] as object[]).push(item)
+      }
+    }
+  }
+  const sourced = <T extends object>(item: T): Sourced<T> => ({ ...item, ...(sourceOf.get(item) ?? { sourceFileId: null, sourceDocument: null }) })
+  // An exclusion keeps the source of the statement it came from.
+  const byQuote = new Map<string, object>()
+  for (const item of [...all.causation, ...all.conditions]) byQuote.set(item.quote, item)
+  out.excludedConditions = excludedConditions(all).map((e) => ({ ...e, ...(sourceOf.get(byQuote.get(e.quote) as object) ?? { sourceFileId: null, sourceDocument: null }) }))
+  out.relatedOpinions = all.causation.filter((c) => c.stance === 'related').map(sourced)
+  out.disputedOpinions = all.causation.filter((c) => c.stance === 'disputed').map(sourced)
+  out.ageIndeterminate = all.conditions.filter((c) => c.nature === 'age_indeterminate').map(sourced)
+  out.discharge = all.discharge.map(sourced)
+  out.futureCare = all.futureCare.map(sourced)
+  return out
 }
 
 function evidenceText(file: {

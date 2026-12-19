@@ -14,7 +14,10 @@ import {
   OPEN_TREATMENT_GAP_DAYS,
 } from './demand-readiness'
 import {
+  careDateIndex,
   careDates,
+  classifyDates,
+  careEventLabel,
   cleanProviderName,
   extractLineItems,
   extractProviderName,
@@ -22,6 +25,7 @@ import {
   summarizeClinicalText,
   visitsFromLineItems,
   VISIT_KIND_LABELS,
+  type ClinicalDateKind,
 } from './medical-text-hygiene'
 
 export interface MedicalChronologyEvent {
@@ -35,6 +39,14 @@ export interface MedicalChronologyEvent {
   sourceFileId?: string
   sourceFileName?: string
   extractionConfidence?: 'documented' | 'estimated' | 'needs_review'
+  /** What the record labels this date as (service, admission, imaging, ...), when read from a record. */
+  dateKind?: ClinicalDateKind | null
+  /** Page of the source record the date was read from. */
+  sourcePage?: number | null
+  /** The record's own words for this entry. */
+  sourceQuote?: string | null
+  /** Why the date needs an attorney's review, when it does. */
+  dateReviewReason?: string
   /** Intake treatment type slug (e.g. surgery_status) for client-side i18n. */
   type?: string
   /** Intake status slug/text for client-side i18n when present. */
@@ -184,6 +196,9 @@ type StructuredMedicalTimelineEvent = {
   details?: string
   amount?: number
   confidence?: 'documented' | 'estimated' | 'needs_review'
+  /** For a bill row: the row as printed and its page. */
+  quote?: string
+  page?: number | null
 }
 
 /**
@@ -199,6 +214,7 @@ function cleanedFileTimeline(
   if (!ocrText) return stored
   const visits = visitsFromLineItems(extractLineItems(ocrText))
   if (visits.length) {
+    const dated = classifyDates(ocrText)
     return visits.map((v) => ({
       date: v.date,
       provider: v.provider || undefined,
@@ -206,6 +222,8 @@ function cleanedFileTimeline(
       details: v.codes.length ? `CPT ${v.codes.join(', ')}` : undefined,
       amount: v.amount,
       confidence: 'documented' as const,
+      quote: v.quotes.join(' | ').slice(0, 400),
+      page: (dated.find((d) => d.iso === v.date && d.kind === 'unlabeled') ?? dated.find((d) => d.iso === v.date))?.page ?? null,
     }))
   }
   const care = new Set(careDates(ocrText))
@@ -473,6 +491,13 @@ export async function buildMedicalChronology(assessmentId: string): Promise<Medi
     procedure?: string
     recommendation?: string
     finding?: string
+    sourceFileId?: string | null
+    sourceDocument?: string | null
+    dateKind?: ClinicalDateKind | null
+    sourcePage?: number | null
+    sourceQuote?: string | null
+    dateNeedsReview?: boolean
+    dateReviewReason?: string
   }> | undefined
   if (Array.isArray(treatment)) {
     treatment.forEach((t, i) => {
@@ -506,6 +531,9 @@ export async function buildMedicalChronology(assessmentId: string): Promise<Medi
         source: 'treatment',
         details,
         provider,
+        ...(t.sourceFileId ? { sourceFileId: t.sourceFileId, sourceFileName: t.sourceDocument || undefined } : {}),
+        ...(t.dateKind !== undefined ? { dateKind: t.dateKind, sourcePage: t.sourcePage ?? null, sourceQuote: t.sourceQuote ?? null } : {}),
+        ...(t.dateNeedsReview ? { extractionConfidence: 'needs_review' as const, dateReviewReason: t.dateReviewReason } : {}),
         // Pass through so the plaintiff UI can localize type/status instead of
         // showing raw slugs like "surgery_status".
         ...(t.type ? { type: t.type } : {}),
@@ -530,6 +558,16 @@ export async function buildMedicalChronology(assessmentId: string): Promise<Medi
     const amount = typeof extracted?.totalAmount === 'number' ? extracted.totalAmount : undefined
     const fileSummary = cleanSummaryText(file.aiSummary, file.ocrText)
     const eventsBefore = events.length
+    // Where each date of care sits in the record: its kind, page and the entry's own words.
+    const careIndex = file.ocrText ? careDateIndex(file.ocrText) : null
+    const multiVisit = (careIndex?.size ?? 0) > 1
+    const provenanceFor = (date: string | null | undefined) => {
+      const iso = date && !Number.isNaN(new Date(date).getTime()) ? new Date(date).toISOString().slice(0, 10) : null
+      const hit = iso ? careIndex?.get(iso) : undefined
+      return hit
+        ? { dateKind: hit.kind, sourcePage: hit.page, sourceQuote: hit.quote, entryLabel: multiVisit ? careEventLabel(hit) : null, entryDetails: multiVisit ? hit.quote : null }
+        : { dateKind: null, sourcePage: null, sourceQuote: null, entryLabel: null, entryDetails: null }
+    }
 
     if (structuredTimeline.length > 0) {
       const repeatsDocumentAmount =
@@ -546,33 +584,40 @@ export async function buildMedicalChronology(assessmentId: string): Promise<Medi
         const eventDate = chronologyDateOrNull(event.date || null)
         // Skip OCR rows whose only date was a DOB / pre-incident history stamp.
         if (event.date && !eventDate) return
+        const { entryLabel, entryDetails, ...provenance } = provenanceFor(eventDate)
+        if (!provenance.sourceQuote && event.quote) {
+          Object.assign(provenance, { dateKind: 'service', sourcePage: event.page ?? null, sourceQuote: event.quote })
+        }
         events.push({
           id: `evidence-${file.id}-timeline-${i}`,
           date: eventDate,
-          label,
+          label: entryLabel || label,
           source: 'medical_record',
-          details: event.details || fileSummary,
+          details: entryDetails || event.details || fileSummary,
           provider: event.provider,
           amount: eventAmount,
           sourceFileId: file.id,
           sourceFileName: file.originalName || undefined,
           extractionConfidence: event.confidence || (extracted.confidence && extracted.confidence >= 0.7 ? 'documented' : 'needs_review'),
+          ...provenance,
         })
       })
     } else if (Array.isArray(dates) && dates.length > 0) {
       dates.forEach((d, i) => {
         const eventDate = typeof d === 'string' ? chronologyDateOrNull(d) : null
         if (typeof d === 'string' && !eventDate) return
+        const { entryLabel, entryDetails, ...provenance } = provenanceFor(eventDate)
         events.push({
           id: `evidence-${file.id}-${i}`,
           date: eventDate,
-          label: file.originalName || 'Medical record',
+          label: entryLabel || file.originalName || 'Medical record',
           source: 'medical_record',
-          details: fileSummary,
+          details: entryDetails || fileSummary,
           amount: i === 0 ? amount ?? undefined : undefined,
           sourceFileId: file.id,
           sourceFileName: file.originalName || undefined,
           extractionConfidence: 'documented',
+          ...provenance,
         })
       })
     }
