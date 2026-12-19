@@ -19,7 +19,7 @@ import { AlignmentType, Document, Footer, Header, ImageRun, Packer, PageNumber, 
 import { prisma } from './prisma'
 import { logger } from './logger'
 import { ensureLocalCopy } from './object-storage'
-import { loadPDFParse, type PDFParseInstance } from './pdf-parse-client'
+import { pdfPageCount, pdfPageImages } from './pdf-worker'
 import { buildDemandExhibits } from './demand-drafting'
 import { isHardIdentityMismatch, parseIdentityCheck } from './claimant-identity-check'
 import type { ExhibitSection } from './demand-letter'
@@ -209,26 +209,18 @@ async function pdfPages(
   label: string,
   budget: { remaining: number },
 ): Promise<{ paragraphs: Paragraph[]; total: number; embedded: number }> {
-  let parser: PDFParseInstance | null = null
-  try {
-    const PDFParse = await loadPDFParse()
-    parser = new PDFParse({ data: fs.readFileSync(abs) })
-    const info = await parser.getInfo()
-    const total = Number(info?.total) || 0
-    const take = Math.min(total || MAX_PAGES_PER_EXHIBIT, MAX_PAGES_PER_EXHIBIT, budget.remaining)
-    if (take <= 0) return { paragraphs: [], total, embedded: 0 }
+  const data = fs.readFileSync(abs)
+  const total = await pdfPageCount(data)
+  const take = Math.min(total || MAX_PAGES_PER_EXHIBIT, MAX_PAGES_PER_EXHIBIT, budget.remaining)
+  if (take <= 0) return { paragraphs: [], total, embedded: 0 }
 
-    const shot = await parser.getScreenshot({ scale: 1.5, first: 1, last: take, imageBuffer: true, imageDataUrl: false })
-    const paragraphs: Paragraph[] = []
-    for (const [i, page] of (shot.pages || []).entries()) {
-      if (!page?.data) continue
-      paragraphs.push(await imageParagraph(Buffer.from(page.data), `${label}, page ${page.pageNumber}`, i > 0))
-    }
-    budget.remaining -= paragraphs.length
-    return { paragraphs, total: total || paragraphs.length, embedded: paragraphs.length }
-  } finally {
-    await parser?.destroy?.().catch(() => undefined)
+  const shot = await pdfPageImages(data, { scale: 1.5, first: 1, last: take })
+  const paragraphs: Paragraph[] = []
+  for (const [i, page] of shot.pages.entries()) {
+    paragraphs.push(await imageParagraph(page.data, `${label}, page ${page.pageNumber}`, i > 0))
   }
+  budget.remaining -= paragraphs.length
+  return { paragraphs, total: total || paragraphs.length, embedded: paragraphs.length }
 }
 
 async function exhibitBody(file: ExhibitFile, label: string, budget: { remaining: number }): Promise<Paragraph[]> {

@@ -4,7 +4,7 @@ const findMany = vi.fn()
 vi.mock('./prisma', () => ({ prisma: { evidenceFile: { findMany: (...args: unknown[]) => findMany(...args) } } }))
 vi.mock('./logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 vi.mock('./object-storage', () => ({ ensureLocalCopy: vi.fn() }))
-vi.mock('./pdf-parse-client', () => ({ loadPDFParse: vi.fn() }))
+vi.mock('./pdf-worker', () => ({ pdfPageCount: vi.fn(), pdfPageImages: vi.fn() }))
 
 import JSZip from 'jszip'
 import { EXHIBIT_NOT_ON_CASE, buildDemandLetterDocx, enclosedFileName, enclosuresIn, planDemandExhibitCandidates } from './demand-docx'
