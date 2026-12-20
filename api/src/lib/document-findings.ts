@@ -424,12 +424,15 @@ function sameProviderName(a: string, b: string): boolean {
  * the provider's contact when one is accepted.
  */
 export function fillProviders(findings: CandidateFinding[], docProvider: DocumentProvider | null): CandidateFinding[] {
+  // A clinician ("Riley Example, MD") on a practice's letterhead is seen at that practice, which is who bills the visit.
+  const practiceOf = (p: string | null | undefined) => (p && docProvider && isClinicianName(p) ? docProvider.name : p || null)
   const named = new Set<string>()
   const byDay = new Map<string, Set<string>>()
   for (const f of findings) {
-    if (!PROVIDER_KINDS.includes(f.kind) || !f.data.provider) continue
-    named.add(f.data.provider)
-    if (f.data.date) byDay.set(f.data.date, (byDay.get(f.data.date) ?? new Set()).add(f.data.provider))
+    const provider = practiceOf(f.data.provider)
+    if (!PROVIDER_KINDS.includes(f.kind) || !provider) continue
+    named.add(provider)
+    if (f.data.date) byDay.set(f.data.date, (byDay.get(f.data.date) ?? new Set()).add(provider))
   }
   const only = named.size === 1 ? [...named][0] : null
   const fallback = docProvider?.name ?? only
@@ -438,7 +441,10 @@ export function fillProviders(findings: CandidateFinding[], docProvider: Documen
     if (!PROVIDER_KINDS.includes(f.kind)) return f
     const data = { ...f.data }
     const sameDay = data.date ? byDay.get(data.date) : undefined
-    if (data.provider) {
+    if (data.provider && practiceOf(data.provider) !== data.provider) {
+      data.provider = practiceOf(data.provider)
+      data.providerSource = 'document'
+    } else if (data.provider) {
       data.providerSource = 'line'
     } else if (sameDay?.size === 1) {
       data.provider = [...sameDay][0]
@@ -455,6 +461,14 @@ export function fillProviders(findings: CandidateFinding[], docProvider: Documen
     }
     return { ...f, data }
   })
+}
+
+const CLINICIAN_CREDENTIAL_RE = /(?:,|\s)\s*(?:M\.?D|D\.?O|DPT|PT|D\.?C|NP|FNP|PA-C|PA|DDS|PsyD|Ph\.?D|RN|OTR\/L|OT|LAc)\.?$/i
+
+/** A person with a clinical credential, as opposed to a practice or facility. */
+export function isClinicianName(name: string): boolean {
+  const s = name.trim()
+  return /^Dr\.?\s/i.test(s) || CLINICIAN_CREDENTIAL_RE.test(s)
 }
 
 /** Same visit or charge read twice produces the same key. */

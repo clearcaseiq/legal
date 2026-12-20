@@ -59,6 +59,7 @@ import {
   findingFingerprint,
   fillProviders,
   generateDocumentFindings,
+  isClinicianName,
   namesMatch,
   verifyCandidate,
   verifyDocumentProvider,
@@ -718,6 +719,20 @@ describe('one proposal per encounter, with the provider the record names', () =>
     expect(filled[3].data.provider).toBe('Westside Community Hospital')
     const orphan = verifyCandidate({ kind: 'treatment_visit', page: 1, quote: '09/18/2026 Harbor Family Medicine', date: '2026-09-18' }, bill)!
     expect(fillProviders([charge('2026-09-22', 'Sunset Physical Therapy'), charge('2026-09-14', 'Westside Community Hospital'), orphan], null)[2].data.provider).toBeNull()
+  })
+
+  it('gives a visit that names the clinician the practice on the letterhead, which bills it', () => {
+    const notes = [{ page: 1, text: `${record[0].text}\nPhysician: Riley Example, MD (fictional)` }]
+    const visit = verifyCandidate({ ...recordVisit, provider: 'Riley Example, MD (fictional)' }, notes)!
+    expect(visit.data.provider).toBe('Riley Example, MD')
+    const letterhead = verifyDocumentProvider({ name: 'Harbor Family Medicine (fictional)' }, notes)
+    expect(fillProviders([visit], letterhead)[0].data).toMatchObject({ provider: 'Harbor Family Medicine', providerSource: 'document' })
+    expect(fillProviders([visit], null)[0].data.provider).toBe('Riley Example, MD')
+  })
+
+  it('tells a clinician from a practice', () => {
+    for (const name of ['Riley Example, MD', 'Jamie Sample, DPT', 'Dr. Ana Ruiz', 'Lee Park DO', 'Sam Roe, PA-C']) expect(isClinicianName(name)).toBe(true)
+    for (const name of ['Harbor Family Medicine', 'Sunset Physical Therapy', 'Westside Community Hospital Emergency Department', 'Pacific Imaging Center']) expect(isClinicianName(name)).toBe(false)
   })
 
   it("does not propose a bill's visit when a clinical record already has that encounter", async () => {
