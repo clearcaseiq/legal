@@ -57,9 +57,11 @@ import {
   extractRuleFindings,
   categoriesForKinds,
   findingFingerprint,
+  fillProviders,
   generateDocumentFindings,
   namesMatch,
   verifyCandidate,
+  verifyDocumentProvider,
 } from './document-findings'
 
 const pages = [
@@ -674,5 +676,75 @@ describe('acceptDocumentFinding — police reports and policies', () => {
       insuredParty: 'defendant',
       sourceEvidenceFileId: 'f3',
     })
+  })
+})
+
+describe('one proposal per encounter, with the provider the record names', () => {
+  const record = [{ page: 1, text: 'Primary Care Records\nPractice: Harbor Family Medicine (fictional)\n09/18/2026 - New patient visit (CPT 99203) Seen 4 days after a rear-end collision.' }]
+  const bill = [{ page: 1, text: 'Itemized Medical Billing Summary\n09/14/2026 Westside Community Hospital (fictional) Emergency department visit (CPT 99284) $3,240.00\n09/18/2026 Harbor Family Medicine (fictional) New patient office visit (CPT 99203) $285.00\n09/22/2026 Sunset Physical Therapy (fictional) PT evaluation (CPT 97161) $485.00\n09/24/2026 Sunset Physical Therapy (fictional) Therapeutic exercise (CPT 97110) $485.00' }]
+  const recordVisit = { kind: 'treatment_visit', page: 1, quote: '09/18/2026 - New patient visit (CPT 99203)', date: '2026-09-18', provider: 'Harbor Family Medicine (fictional)', visitType: 'initial_eval' }
+  const billVisit = { kind: 'treatment_visit', page: 1, quote: '09/18/2026 Harbor Family Medicine (fictional) New patient office visit', date: '2026-09-18', visitType: 'initial_eval' }
+  const reply = (findings: unknown[], documentProvider?: unknown) => ({ choices: [{ message: { content: JSON.stringify({ findings, documentProvider }) } }] })
+  const otherVisit = (id: string, category: string, status = 'proposed', provider: string | null = 'Harbor Family Medicine') => ({
+    id, status, evidenceFile: { category }, data: JSON.stringify({ date: '2026-09-18', provider }),
+  })
+  let others: unknown[] = []
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    others = []
+    prismaMock.documentFinding.findMany.mockImplementation(async (args: any) => (args?.where?.kind === 'treatment_visit' ? others : []))
+    prismaMock.medicalTreatmentEntry.findMany.mockResolvedValue([])
+    prismaMock.damageItem.findMany.mockResolvedValue([])
+    prismaMock.liabilityEvidenceItem.findMany.mockResolvedValue([])
+    prismaMock.insuranceDetail.findMany.mockResolvedValue([])
+    prismaMock.documentFinding.deleteMany.mockImplementation((args: unknown) => ({ deleteMany: args }))
+    prismaMock.documentFinding.createMany.mockReturnValue('create-op')
+    prismaMock.$transaction.mockResolvedValue([])
+  })
+  const asFile = (category: string) =>
+    prismaMock.evidenceFile.findUnique.mockResolvedValue({ id: 'f-new', assessmentId: 'a1', category, originalName: 'x.pdf', identityCheck: null })
+  const stored = () => (prismaMock.documentFinding.createMany.mock.calls[0]?.[0]?.data ?? []) as any[]
+
+  it('keeps a provider name that carries a "(fictional)" label, without the label', () => {
+    expect(verifyCandidate(recordVisit, record)!.data.provider).toBe('Harbor Family Medicine')
+    expect(verifyDocumentProvider({ name: 'Harbor Family Medicine (fictional)' }, record)?.name).toBe('Harbor Family Medicine')
+  })
+
+  it("gives a bill's unnamed visit the provider of that day's rows, never the bill's most frequent provider", () => {
+    const charge = (date: string, provider: string) => verifyCandidate({ kind: 'medical_charge', page: 1, quote: bill[0].text.split('\n').find((l) => l.startsWith(date.slice(5, 7) + '/' + date.slice(8) + '/'))!, date, amount: date === '2026-09-14' ? 3240 : date === '2026-09-18' ? 285 : 485, provider }, bill)!
+    const visit = verifyCandidate({ kind: 'treatment_visit', page: 1, quote: '09/14/2026 Westside Community Hospital', date: '2026-09-14' }, bill)!
+    const filled = fillProviders([charge('2026-09-14', 'Westside Community Hospital'), charge('2026-09-22', 'Sunset Physical Therapy'), charge('2026-09-24', 'Sunset Physical Therapy'), visit], null)
+    expect(filled[3].data.provider).toBe('Westside Community Hospital')
+    const orphan = verifyCandidate({ kind: 'treatment_visit', page: 1, quote: '09/18/2026 Harbor Family Medicine', date: '2026-09-18' }, bill)!
+    expect(fillProviders([charge('2026-09-22', 'Sunset Physical Therapy'), charge('2026-09-14', 'Westside Community Hospital'), orphan], null)[2].data.provider).toBeNull()
+  })
+
+  it("does not propose a bill's visit when a clinical record already has that encounter", async () => {
+    asFile('bills')
+    others = [otherVisit('rec-1', 'medical_records', 'proposed', null)]
+    completionMock.mockResolvedValue(reply([billVisit, { kind: 'medical_charge', page: 1, quote: '09/18/2026 Harbor Family Medicine (fictional) New patient office visit (CPT 99203) $285.00', date: '2026-09-18', amount: 285 }]))
+    await generateDocumentFindings('f-new', bill)
+    expect(stored().filter((r) => r.kind === 'treatment_visit')).toEqual([])
+    expect(stored().filter((r) => r.kind === 'medical_charge').length).toBeGreaterThan(0)
+  })
+
+  it("replaces a bill's open visit when the clinical record for that encounter arrives", async () => {
+    asFile('medical_records')
+    others = [otherVisit('bill-1', 'bills'), otherVisit('bill-2', 'bills', 'accepted')]
+    completionMock.mockResolvedValue(reply([recordVisit]))
+    await generateDocumentFindings('f-new', record)
+    expect(stored()).toHaveLength(1)
+    expect(JSON.parse(stored()[0].data).possibleDuplicateOf ?? null).toBeNull()
+    expect(prismaMock.documentFinding.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ['bill-1'] }, status: 'proposed' } })
+  })
+
+  it('flags, rather than drops, a second clinical record of the same encounter', async () => {
+    asFile('medical_records')
+    others = [otherVisit('rec-1', 'medical_records'), otherVisit('rec-2', 'medical_records', 'proposed', 'Sunset Physical Therapy')]
+    completionMock.mockResolvedValue(reply([recordVisit]))
+    await generateDocumentFindings('f-new', record)
+    expect(JSON.parse(stored()[0].data).possibleDuplicateOf).toBe('rec-1')
+    expect(prismaMock.documentFinding.deleteMany).toHaveBeenCalledTimes(1)
   })
 })

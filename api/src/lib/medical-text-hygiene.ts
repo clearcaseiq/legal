@@ -107,7 +107,10 @@ export function cleanProviderName(raw: string | null | undefined): string | null
     .split(' ')
     .filter(Boolean)
   while (tokens.length && LEADING_LABELS.has(tokens[0].toLowerCase().replace(/[^a-z]/g, ''))) tokens = tokens.slice(1)
-  const name = tokens.join(' ').replace(/^[^A-Za-z]+|[^A-Za-z.)]+$/g, '')
+  let name = tokens.join(' ').replace(/^[^A-Za-z]+|[^A-Za-z.)]+$/g, '')
+  // "Harbor Family Medicine (fictional)": the bracketed label is not part of the name.
+  const label = /\s*\(([^()]{1,40})\)$/.exec(name)
+  if (label && isBoilerplate(label[1])) name = name.slice(0, label.index).trim()
   if (!name || name.length < 3 || name.length > 80 || tokens.length > 8) return null
   if (isBoilerplate(name)) return null
   // A banner is mostly capitals; a facility name is mixed case or short.

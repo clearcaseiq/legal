@@ -417,23 +417,31 @@ function sameProviderName(a: string, b: string): boolean {
 /**
  * Give visits and charges the provider their record names. An encounter line
  * often leaves the practice out because the letterhead already says it, so a
- * blank provider takes the letterhead's, or failing that the one the rest of
- * the file names most. Findings at the letterhead provider carry its contact
- * details, which become the provider's contact when one is accepted.
+ * blank provider takes the one the same day's rows name, then the letterhead's,
+ * then the file's only provider. A file naming several providers, such as a
+ * billing summary, never lends one provider's name to another's visit.
+ * Findings at the letterhead provider carry its contact details, which become
+ * the provider's contact when one is accepted.
  */
 export function fillProviders(findings: CandidateFinding[], docProvider: DocumentProvider | null): CandidateFinding[] {
-  const counts = new Map<string, number>()
+  const named = new Set<string>()
+  const byDay = new Map<string, Set<string>>()
   for (const f of findings) {
     if (!PROVIDER_KINDS.includes(f.kind) || !f.data.provider) continue
-    counts.set(f.data.provider, (counts.get(f.data.provider) || 0) + 1)
+    named.add(f.data.provider)
+    if (f.data.date) byDay.set(f.data.date, (byDay.get(f.data.date) ?? new Set()).add(f.data.provider))
   }
-  const common = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null
-  const fallback = docProvider?.name ?? common
+  const only = named.size === 1 ? [...named][0] : null
+  const fallback = docProvider?.name ?? only
 
   return findings.map((f) => {
     if (!PROVIDER_KINDS.includes(f.kind)) return f
     const data = { ...f.data }
+    const sameDay = data.date ? byDay.get(data.date) : undefined
     if (data.provider) {
+      data.providerSource = 'line'
+    } else if (sameDay?.size === 1) {
+      data.provider = [...sameDay][0]
       data.providerSource = 'line'
     } else if (fallback) {
       data.provider = fallback
@@ -816,6 +824,53 @@ async function flagLikelyDuplicates(assessmentId: string, findings: CandidateFin
   }
 }
 
+/** Same day, and the same provider or one side does not name one. */
+function sameEncounter(a: FindingData, b: FindingData): boolean {
+  if (!a.date || a.date !== b.date) return false
+  return !a.provider || !b.provider || sameProviderName(a.provider, b.provider)
+}
+
+/**
+ * One visit proposal per encounter across the case's files. A clinical record
+ * outranks a bill for the same visit: a bill's visit is not proposed when a
+ * record already has it, and a record's visit replaces a bill's open one. Two
+ * records proposing one encounter are flagged rather than merged, since only
+ * the attorney can say which reading is right.
+ */
+async function reconcileEncounters(
+  assessmentId: string,
+  fileId: string,
+  category: string,
+  fresh: Array<CandidateFinding & { fingerprint: string }>,
+): Promise<{ fresh: Array<CandidateFinding & { fingerprint: string }>; superseded: string[] }> {
+  if (!fresh.some((f) => f.kind === 'treatment_visit' && f.data.date)) return { fresh, superseded: [] }
+  const rows: any[] = await (prisma as any).documentFinding
+    .findMany({
+      where: { assessmentId, kind: 'treatment_visit', NOT: { evidenceFileId: fileId } },
+      select: { id: true, status: true, data: true, evidenceFile: { select: { category: true } } },
+    })
+    .catch(() => [])
+  const others = (rows ?? []).map((r) => ({
+    id: r.id as string,
+    open: r.status === 'proposed',
+    fromRecord: r.evidenceFile?.category === 'medical_records',
+    data: parseData(r.data),
+  }))
+  const fromRecord = category === 'medical_records'
+  const superseded = new Set<string>()
+  const kept = fresh.filter((f) => {
+    if (f.kind !== 'treatment_visit' || !f.data.date) return true
+    const matches = others.filter((o) => sameEncounter(f.data, o.data))
+    if (!fromRecord) return !matches.some((o) => o.fromRecord)
+    for (const o of matches) {
+      if (!o.fromRecord && o.open) superseded.add(o.id)
+      else if (o.fromRecord && o.open) f.data.possibleDuplicateOf ??= o.id
+    }
+    return true
+  })
+  return { fresh: kept, superseded: [...superseded] }
+}
+
 export interface GenerateResult {
   status: 'ok' | 'skipped'
   reason?: string
@@ -885,17 +940,21 @@ export async function generateDocumentFindings(fileId: string, pages: PageText[]
     select: { fingerprint: true },
   })
   const seen = new Set<string>((kept as any[]).map((k) => k.fingerprint))
-  const fresh: Array<CandidateFinding & { fingerprint: string }> = []
+  const candidates: Array<CandidateFinding & { fingerprint: string }> = []
   for (const c of verified) {
     const fingerprint = findingFingerprint(c)
     if (seen.has(fingerprint)) continue
     seen.add(fingerprint)
-    fresh.push({ ...c, fingerprint })
+    candidates.push({ ...c, fingerprint })
   }
+  const { fresh, superseded } = await reconcileEncounters(assessmentId, fileId, file.category, candidates)
   await flagLikelyDuplicates(assessmentId, fresh)
 
   await prisma.$transaction([
     (prisma as any).documentFinding.deleteMany({ where: { evidenceFileId: fileId, status: 'proposed' } }),
+    ...(superseded.length
+      ? [(prisma as any).documentFinding.deleteMany({ where: { id: { in: superseded }, status: 'proposed' } })]
+      : []),
     ...(fresh.length
       ? [
           (prisma as any).documentFinding.createMany({
