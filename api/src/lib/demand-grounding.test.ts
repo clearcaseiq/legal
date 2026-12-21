@@ -65,6 +65,42 @@ describe('grounding report', () => {
     expect(r.tasks.map((t) => t.key)).toEqual(['attorney_review'])
   })
 
+  describe('bill requests', () => {
+    const providers = ['Westside Community Hospital Emergency Department', 'Harbor Family Medicine', 'Sunset Physical Therapy', 'Pacific Imaging Center']
+    const unledgered = { medical: { entries: providers.map((provider) => ({ provider, visitType: 'follow_up', startDate: '2026-10-01', endDate: null, billedAmount: null })) }, damageItems: [] }
+    const combinedBill =
+      'Itemized Medical Billing Summary. Charges as billed by each provider. Westside Community Hospital Emergency Department (fictional) Emergency department visit $2,140.00. ' +
+      'Harbor Family Medicine (fictional) New patient office visit (CPT 99203) $285.00. Sunset Physical Therapy (fictional) PT evaluation $210.00. Pacific Imaging Center (fictional) MRI, cervical spine $1,650.00.'
+    const billKeys = (files: Array<{ category?: string; subcategory?: string; ocrText?: string | null }>, caseRecord: any = unledgered) =>
+      groundingReport({ brief, briefDraft: draft({ status: { medical: 'drafted' } }), briefFailed: false, files: [{ category: 'police_report' }, { category: 'wage_verification' }, ...files], caseRecord })
+        .tasks.map((t) => t.key)
+        .filter((k) => k.startsWith('bills:'))
+
+    it('does not request bills from providers an itemized bill on file already names, with no ledger rows (CCIQ-ZYXR84)', () => {
+      expect(billKeys([{ category: 'bills', ocrText: combinedBill }])).toEqual([])
+    })
+
+    it('reads a medical bill filed under another category', () => {
+      expect(billKeys([{ category: 'correspondence', subcategory: 'medical_bill', ocrText: combinedBill }])).toEqual([])
+    })
+
+    it('still requests bills from a provider the bills on file do not name', () => {
+      const partial = combinedBill.replace(/Pacific Imaging Center \(fictional\) MRI, cervical spine \$1,650\.00\./, '')
+      expect(billKeys([{ category: 'bills', ocrText: partial }])).toEqual(['bills:pacific_imaging_center'])
+    })
+
+    it('still requests every bill when the bill on file could not be read', () => {
+      expect(billKeys([{ category: 'bills', ocrText: null }])).toHaveLength(4)
+    })
+
+    it('does not count a provider named only in medical records, or only as part of another name', () => {
+      expect(billKeys([{ category: 'medical_records', ocrText: combinedBill }])).toHaveLength(4)
+      const record = { medical: { entries: [{ provider: 'Harbor Family', visitType: 'follow_up', startDate: '2026-10-01', endDate: null }] }, damageItems: [] }
+      expect(billKeys([{ category: 'bills', ocrText: 'Harbor Family Medicine Group statement $285.00' }], record)).toEqual([])
+      expect(billKeys([{ category: 'bills', ocrText: 'Harborview Family Medicine statement $285.00' }], record)).toEqual(['bills:harbor_family'])
+    })
+  })
+
   it('raises no evidence task when the brief itself failed', () => {
     const r = groundingReport({ brief: { ...EMPTY_BRIEF, semanticCheck: 'failed' }, briefDraft: null, briefFailed: true, files: [], caseRecord: {} })
     expect(r.brief).toBe('model_failure')

@@ -55,17 +55,29 @@ const SECTION_LABELS: Record<BriefSection, string> = {
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 
-/** Treating providers with visits on the case and no bill on the damages ledger. */
-function unbilledProviders(record: DemandCaseRecord): string[] {
+type CaseFile = { category?: string | null; subcategory?: string | null; ocrText?: string | null }
+
+const isBillDocument = (f: CaseFile) => f.category === 'bills' || f.subcategory === 'medical_bill'
+
+/**
+ * Treating providers with visits on the case and no bill on file. A combined
+ * billing summary is often extracted only as a case total, so a provider the
+ * bill document names is billed even when the ledger has no row for it.
+ */
+function unbilledProviders(record: DemandCaseRecord, files: CaseFile[]): string[] {
   const billed = (record.damageItems ?? [])
     .filter((i) => i.category === 'medical' && Number(i.amount) > 0)
     .map((i) => norm(`${i.provider ?? ''} ${i.description ?? ''}`))
+  const billText = ` ${files.filter(isBillDocument).map((f) => norm(f.ocrText ?? '')).join(' ')} `
   const providers = new Map<string, string>()
   for (const e of record.medical?.entries ?? []) {
     if (e.isFuture || !e.provider?.trim() || Number(e.billedAmount) > 0) continue
     providers.set(norm(e.provider), e.provider.trim())
   }
-  return [...providers.entries()].filter(([key]) => !billed.some((b) => b.includes(key) || key.includes(b.split(' ').slice(0, 2).join(' ')))).map(([, name]) => name)
+  return [...providers.entries()]
+    .filter(([key]) => !billed.some((b) => b.includes(key) || key.includes(b.split(' ').slice(0, 2).join(' '))))
+    .filter(([key]) => !billText.includes(` ${key} `))
+    .map(([, name]) => name)
 }
 
 export function groundingReport(input: {
@@ -73,7 +85,7 @@ export function groundingReport(input: {
   briefDraft: BriefDraft | null
   /** The brief could not be built: extraction or its verification failed. */
   briefFailed: boolean
-  files: Array<{ category?: string | null }>
+  files: CaseFile[]
   caseRecord: DemandCaseRecord
 }): GroundingReport {
   const { brief, briefDraft, caseRecord } = input
@@ -149,7 +161,7 @@ export function groundingReport(input: {
       assignedRole: 'paralegal',
     })
   }
-  for (const provider of unbilledProviders(caseRecord)) {
+  for (const provider of unbilledProviders(caseRecord, input.files)) {
     tasks.push({
       key: `bills:${norm(provider).replace(/ /g, '_').slice(0, 60)}`,
       title: `Request itemized bills from ${provider}`,
