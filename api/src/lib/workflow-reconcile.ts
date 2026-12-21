@@ -17,24 +17,28 @@ import {
   workflowItemTaskKey,
 } from './workflow-step-tasks'
 import { assessmentHasHipaaOnFile } from './case-opening'
-import { normalizeTaskTitle, resolveTaskWorkKey } from './task-identity'
+import { normalizeTaskTitle, protectedWorkKey, resolveTaskWorkKey } from './task-identity'
 import { isManualIntakeCase } from './attorney-case-origin'
 import { isStepExcludedForManualIntake } from './case-workflow'
+import { PROOF_FILE_SELECT, proofTierForTitle, provenCategories, type ProofTier } from './evidence-proof'
+import { approvalIsCurrent } from './protected-milestones'
 
 type ReconcileCtx = {
   assessmentId: string
-  evidenceCategories: Set<string>
+  /** Evidence categories proven at each tier (see evidence-proof.ts). */
+  proven: Record<ProofTier, Set<string>>
   signedRetainer: boolean
   sentRetainer: boolean
   claimOpened: boolean
-  hasPhotos: boolean
-  hasMedicalRecords: boolean
-  hasMedicalBills: boolean
-  hasPoliceReport: boolean
   medicalSpecialsOnFile: boolean
   conflictCleared: boolean
   welcomeSent: boolean
   hasHipaa: boolean
+  demandDrafted: boolean
+  demandApproved: boolean
+  demandSent: boolean
+  /** An attorney approved a letter, but the case has changed since. */
+  demandApprovalStale: boolean
 }
 
 function hasCat(set: Set<string>, needles: string[]): boolean {
@@ -45,6 +49,44 @@ function hasCat(set: Set<string>, needles: string[]): boolean {
   return false
 }
 
+const PHOTO_CATS = ['photos', 'photo', 'image', 'injury_photos']
+const RECORD_CATS = ['medical_records', 'medical']
+const BILL_CATS = ['bills', 'medical_bills']
+const POLICE_CATS = ['police_report', 'police', 'incident_report']
+
+/** Evidence on file at the tier the step's own wording asks for. */
+function proves(ctx: ReconcileCtx, title: string, needles: string[]): boolean {
+  return hasCat(ctx.proven[proofTierForTitle(title)], needles)
+}
+
+/**
+ * Demand progress from the letters themselves. A generated draft (Rose's or a
+ * person's) is drafting. Approval is only an attorney finalizing through the
+ * Super Demand gate, which records approvedById; a draft, however good, is not.
+ */
+export function demandProgress(
+  letters: Array<{
+    status: string
+    approvedById?: string | null
+    sentAt?: Date | string | null
+    /** False when the case changed after approval (see approvalIsCurrent). */
+    approvalCurrent?: boolean
+  }>,
+  demandEvents = 0,
+): { demandDrafted: boolean; demandApproved: boolean; demandSent: boolean; demandApprovalStale: boolean } {
+  const approved = letters.filter(
+    (l) => ['FINAL', 'SENT'].includes(String(l.status).toUpperCase()) && Boolean(l.approvedById),
+  )
+  const current = approved.filter((l) => String(l.status).toUpperCase() === 'SENT' || l.approvalCurrent !== false)
+  return {
+    demandDrafted: letters.length > 0,
+    demandApproved: current.length > 0,
+    demandSent: letters.some((l) => Boolean(l.sentAt)) || demandEvents > 0,
+    demandApprovalStale: approved.length > 0 && current.length === 0,
+  }
+}
+
+
 async function loadReconcileCtx(assessmentId: string): Promise<ReconcileCtx | null> {
   const assessment = await prisma.assessment
     .findUnique({
@@ -53,7 +95,9 @@ async function loadReconcileCtx(assessmentId: string): Promise<ReconcileCtx | nu
         id: true,
         facts: true,
         leadSubmission: { select: { id: true } },
-        evidenceFiles: { select: { category: true, aiClassification: true } },
+        // Received files prove collection steps; reviewed files prove review steps.
+        // Intake answers ("I have the police report") prove neither.
+        evidenceFiles: { select: PROOF_FILE_SELECT },
         insuranceDetails: {
           where: { archivedAt: null },
           select: { claimNumber: true, claimStatus: true },
@@ -70,14 +114,7 @@ async function loadReconcileCtx(assessmentId: string): Promise<ReconcileCtx | nu
     facts = {}
   }
 
-  const evidenceCategories = new Set<string>()
-  for (const f of assessment.evidenceFiles || []) {
-    if (f.category) evidenceCategories.add(String(f.category).toLowerCase())
-    if (f.aiClassification) evidenceCategories.add(String(f.aiClassification).toLowerCase())
-  }
-  for (const item of Array.isArray(facts.evidence) ? facts.evidence : []) {
-    if (item) evidenceCategories.add(String(item).toLowerCase())
-  }
+  const proven = provenCategories((assessment.evidenceFiles || []) as any)
 
   const leadId = assessment.leadSubmission?.id || null
   const envelopes = leadId
@@ -138,18 +175,31 @@ async function loadReconcileCtx(assessmentId: string): Promise<ReconcileCtx | nu
     }
   }
 
-  const hasHipaa = await assessmentHasHipaaOnFile(assessmentId).catch(() => false)
+  const [hasHipaa, rawLetters, demandEvents] = await Promise.all([
+    assessmentHasHipaaOnFile(assessmentId).catch(() => false),
+    prisma.demandLetter
+      .findMany({
+        where: { assessmentId },
+        select: { id: true, status: true, approvedById: true, sentAt: true, approvedDraftHash: true, approvedSourceHash: true },
+      })
+      .catch(() => [] as Array<{ id: string; status: string; approvedById: string | null; sentAt: Date | null; approvedDraftHash: string | null; approvedSourceHash: string | null }>),
+    prisma.negotiationEvent.count({ where: { assessmentId, eventType: 'demand' } }).catch(() => 0),
+  ])
+  const letters = await Promise.all(
+    rawLetters.map(async (l) =>
+      String(l.status).toUpperCase() === 'FINAL' && l.approvedById && !l.sentAt
+        ? { ...l, approvalCurrent: await approvalIsCurrent(l) }
+        : l,
+    ),
+  )
 
   return {
+    ...demandProgress(letters, demandEvents),
     assessmentId,
-    evidenceCategories,
+    proven,
     signedRetainer,
     sentRetainer,
     claimOpened,
-    hasPhotos: hasCat(evidenceCategories, ['photos', 'photo', 'image', 'injury_photos']),
-    hasMedicalRecords: hasCat(evidenceCategories, ['medical_records', 'medical']),
-    hasMedicalBills: hasCat(evidenceCategories, ['bills', 'medical_bills']),
-    hasPoliceReport: hasCat(evidenceCategories, ['police_report', 'police', 'incident_report']),
     medicalSpecialsOnFile,
     conflictCleared,
     welcomeSent,
@@ -160,7 +210,7 @@ async function loadReconcileCtx(assessmentId: string): Promise<ReconcileCtx | nu
 type Rule = {
   id: string
   match: (title: string) => boolean
-  satisfied: (ctx: ReconcileCtx) => boolean
+  satisfied: (ctx: ReconcileCtx, title: string) => boolean
   reason: string
 }
 
@@ -193,7 +243,7 @@ export const WORKFLOW_RECONCILE_RULES: Rule[] = [
   {
     id: 'police_report',
     match: (t) => /police\s*\/\s*incident report/i.test(t) || /police.?incident report/i.test(t),
-    satisfied: (ctx) => ctx.hasPoliceReport,
+    satisfied: (ctx, t) => proves(ctx, t, POLICE_CATS),
     reason: 'Police / incident report already on file.',
   },
   {
@@ -211,7 +261,7 @@ export const WORKFLOW_RECONCILE_RULES: Rule[] = [
   {
     id: 'photos',
     match: (t) => /gather photos/i.test(t) || /photos?, witness/i.test(t),
-    satisfied: (ctx) => ctx.hasPhotos,
+    satisfied: (ctx, t) => proves(ctx, t, PHOTO_CATS),
     reason: 'Photos already on file.',
   },
   {
@@ -219,7 +269,7 @@ export const WORKFLOW_RECONCILE_RULES: Rule[] = [
     match: (t) =>
       /(?:collect|request|secure|obtain)\s+medical records?/i.test(t) ||
       (/medical records?/i.test(t) && !/bills/i.test(t)),
-    satisfied: (ctx) => ctx.hasMedicalRecords,
+    satisfied: (ctx, t) => proves(ctx, t, RECORD_CATS),
     reason: 'Medical records already on file.',
   },
   {
@@ -228,13 +278,13 @@ export const WORKFLOW_RECONCILE_RULES: Rule[] = [
       /(?:collect|request|secure|obtain)\s+medical bills?/i.test(t) ||
       (/medical bills?/i.test(t) && !/records?/i.test(t)) ||
       (/collect (medical )?bills\b/i.test(t) && !/records?/i.test(t)),
-    satisfied: (ctx) => ctx.hasMedicalBills,
+    satisfied: (ctx, t) => proves(ctx, t, BILL_CATS),
     reason: 'Medical bills already on file.',
   },
   {
     id: 'medical_records_bills',
     match: (t) => /medical records?\s*(&|and)\s*bills/i.test(t) || /all medical records(?:\s*&?\s*bills)?/i.test(t),
-    satisfied: (ctx) => ctx.hasMedicalRecords && ctx.hasMedicalBills,
+    satisfied: (ctx, t) => proves(ctx, t, RECORD_CATS) && proves(ctx, t, BILL_CATS),
     reason: 'Medical records and bills already on file.',
   },
   {
@@ -242,6 +292,26 @@ export const WORKFLOW_RECONCILE_RULES: Rule[] = [
     match: (t) => /special damages/i.test(t) || /itemize.*damages/i.test(t) || /compile.*damages/i.test(t),
     satisfied: (ctx) => ctx.medicalSpecialsOnFile,
     reason: 'Medical specials already captured on the file.',
+  },
+  // Demand steps match on work key, not title words: "Attorney review & approve
+  // demand" mentions the demand too, and must never pick up the drafting rule.
+  {
+    id: 'demand_draft',
+    match: (t) => resolveTaskWorkKey({ title: t }) === 'demand_draft',
+    satisfied: (ctx) => ctx.demandDrafted,
+    reason: 'A demand letter has been generated.',
+  },
+  {
+    id: 'demand_approve',
+    match: (t) => resolveTaskWorkKey({ title: t }) === 'demand_approve',
+    satisfied: (ctx) => ctx.demandApproved,
+    reason: 'An attorney finalized the demand through the approval gate.',
+  },
+  {
+    id: 'demand_send',
+    match: (t) => resolveTaskWorkKey({ title: t }) === 'demand_send',
+    satisfied: (ctx) => ctx.demandSent,
+    reason: 'The demand was sent.',
   },
 ]
 
@@ -314,12 +384,17 @@ async function setWorkflowItemStatus(
 /**
  * Close every related open CaseTask when a Workflow step is done/skipped
  * (inverse of Tasks → Workflow “all related must be done”).
+ *
+ * Protected milestones (demand approval, SOL) are left open unless the caller
+ * has already cleared that milestone's own bar (`allowProtected`): a step that
+ * merely resembles one must not close it as a side effect.
  */
 export async function closeRelatedOpenTasksForWorkflowItem(
   assessmentId: string,
   item: { id: string; title: string; sourceTaskId?: string | null },
   reason: string,
   only?: (task: TaskRow) => boolean,
+  opts: { allowProtected?: boolean } = {},
 ): Promise<number> {
   const noteLine = reason.startsWith('Auto-completed')
     ? reason
@@ -333,12 +408,19 @@ export async function closeRelatedOpenTasksForWorkflowItem(
       notes: true,
       sourceTemplateStepId: true,
       completedAt: true,
+      checkpointType: true,
+      deadlineType: true,
+      taskType: true,
     },
   })
-  const related = tasksRelatedToWorkflowItem(item, tasks).filter((t) => !only || only(t))
+  const related = tasksRelatedToWorkflowItem(item, tasks)
+    .filter((t) => !only || only(t))
+    .filter((t) => opts.allowProtected || !protectedWorkKey(t as any))
+  let closed = 0
   for (const task of related) {
-    await prisma.caseTask.update({
-      where: { id: task.id },
+    // Guarded on still-open so concurrent reconciles close it (and note it) once.
+    const result = await prisma.caseTask.updateMany({
+      where: { id: task.id, status: { in: ['open', 'in_progress'] } },
       data: {
         status: 'done',
         completedAt: new Date(),
@@ -347,8 +429,9 @@ export async function closeRelatedOpenTasksForWorkflowItem(
         sourceTemplateStepId: task.sourceTemplateStepId || workflowItemTaskKey(item.id),
       },
     })
+    closed += result.count
   }
-  return related.length
+  return closed
 }
 
 /**
@@ -459,6 +542,83 @@ export async function reconcileWorkflowItemsFromTasks(
   return { completed, reopened }
 }
 
+const EVIDENCE_RULE_IDS = new Set(['police_report', 'photos', 'medical_records', 'medical_bills', 'medical_records_bills'])
+
+/**
+ * The evidence that closed a step was withdrawn (flagged for follow-up) and
+ * nothing else proves it. Reopen only the tasks this reconcile closed for that
+ * reason; a task a person completed stays done, and the note trail is kept.
+ */
+async function reopenTasksClosedOnEvidence(
+  assessmentId: string,
+  item: { id: string; title: string; sourceTaskId?: string | null },
+  rule: Rule,
+): Promise<number> {
+  const marker = `Auto-completed from case data — ${rule.reason}`
+  const done = await prisma.caseTask.findMany({
+    where: { assessmentId, mergedIntoId: null, status: 'done', notes: { contains: marker } },
+    select: { id: true, title: true, status: true, notes: true, sourceTemplateStepId: true },
+  })
+  let reopened = 0
+  for (const task of tasksRelatedToWorkflowItem(item, done)) {
+    const result = await prisma.caseTask.updateMany({
+      where: { id: task.id, status: 'done' },
+      data: {
+        status: 'open',
+        completedAt: null,
+        notes: `${task.notes || ''}\nReopened — the document that completed this is no longer usable.`.trim(),
+      },
+    })
+    reopened += result.count
+  }
+  return reopened
+}
+
+const STALE_APPROVAL_NOTE = 'Reopened — the case changed after the attorney approved the demand.'
+
+/**
+ * The approved letter's evidence, facts or figures changed, so the approval no
+ * longer covers what would be sent. Reopen the approval step and every task
+ * tied to it, whoever completed them: the attorney has to approve again. The
+ * letter stays FINAL with its approval fields, the audit log keeps the
+ * original `demand_letter_finalized`, and each reopened task's notes record
+ * when it was completed.
+ */
+async function reopenStaleDemandApproval(
+  assessmentId: string,
+  item: { id: string; title: string; sourceTaskId?: string | null; completedAt?: Date | null },
+): Promise<number> {
+  await setWorkflowItemStatus(item.id, 'pending', null)
+  const done = await prisma.caseTask.findMany({
+    where: { assessmentId, mergedIntoId: null, status: 'done' },
+    select: { id: true, title: true, status: true, notes: true, sourceTemplateStepId: true, completedAt: true },
+  })
+  let reopened = 0
+  for (const task of tasksRelatedToWorkflowItem(item, done)) {
+    const when = task.completedAt ? new Date(task.completedAt).toISOString().slice(0, 10) : 'earlier'
+    const result = await prisma.caseTask.updateMany({
+      where: { id: task.id, status: 'done' },
+      data: {
+        status: 'open',
+        completedAt: null,
+        notes: `${task.notes || ''}\nPreviously completed ${when}. ${STALE_APPROVAL_NOTE} Rerun the Demand Quality Audit and approve again.`.trim(),
+      },
+    })
+    reopened += result.count
+  }
+  const { recordCaseChange } = await import('./data-authority')
+  void recordCaseChange({
+    assessmentId,
+    source: 'reconcile',
+    action: 'demand_approval_invalidated',
+    entityType: 'demand',
+    summary: 'Demand approval reopened: the case changed after the attorney approved the letter.',
+    actor: { type: 'system', label: 'Workflow' },
+  })
+  logger.info('Reopened stale demand approval', { assessmentId, itemId: item.id, reopened })
+  return reopened
+}
+
 /**
  * Auto-complete Workflow steps that case data already proves (no open task required).
  * Also closes any still-open related Tasks-tab rows for those steps.
@@ -476,7 +636,7 @@ export async function reconcileWorkflowItemsFromCaseData(
       where: { assessmentId },
       include: {
         items: {
-          where: { status: { in: ['pending', 'skipped'] }, stepType: { not: 'ai_milestone' } },
+          where: { status: { in: ['pending', 'skipped', 'done'] }, stepType: { not: 'ai_milestone' } },
         },
       },
     })
@@ -485,19 +645,33 @@ export async function reconcileWorkflowItemsFromCaseData(
   if (!cw?.items?.length) return { completed: 0, keys: [] }
 
   const keys: string[] = []
+  let reopened = 0
   for (const item of cw.items) {
     const title = String(item.title || '')
     const rule = WORKFLOW_RECONCILE_RULES.find((r) => r.match(title))
     if (!rule) continue
-    if (!rule.satisfied(ctx)) continue
+    if (!rule.satisfied(ctx, title)) {
+      if (item.status === 'done' && EVIDENCE_RULE_IDS.has(rule.id)) {
+        reopened += await reopenTasksClosedOnEvidence(assessmentId, item, rule)
+      }
+      if (item.status === 'done' && rule.id === 'demand_approve' && ctx.demandApprovalStale && !ctx.demandSent) {
+        await reopenStaleDemandApproval(assessmentId, item)
+      }
+      continue
+    }
+    if (item.status === 'done') continue
     await setWorkflowItemStatus(item.id, 'done', new Date())
     await closeRelatedOpenTasksForWorkflowItem(
       assessmentId,
       item,
       `Auto-completed from case data — ${rule.reason}`,
+      undefined,
+      // The approval rule is satisfied only by an attorney's current gate approval.
+      { allowProtected: rule.id === 'demand_approve' },
     )
     keys.push(rule.id)
   }
+  if (reopened) await reconcileWorkflowItemsFromTasks(assessmentId)
 
   if (keys.length) {
     logger.info('Reconciled workflow items from case data', {

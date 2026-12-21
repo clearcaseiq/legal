@@ -385,6 +385,7 @@ model Assessment {
   medicalEntries          MedicalTreatmentEntry[]
   medicalRecord           MedicalCaseRecord?
   caseTasks               CaseTask[]
+  solEvents               CaseSolEvent[]
   negotiationEvents       NegotiationEvent[]
   decisionMemories        DecisionMemory[]
   negotiationInsight      NegotiationInsight?
@@ -1014,12 +1015,48 @@ model CaseTask {
   // sweep interval; and time entries and comment threads reference tasks by a
   // bare string with no cascade. Absorbed rows are hidden from task lists.
   mergedIntoId         String?
+  // Canonical objective (task-identity.ts) and the case-specific reference it
+  // applies to, e.g. an insurance record. Maintained by task-work-slot.ts.
+  workKey              String?
+  workRef              String?
+  // Set only while an automatically created task is open and unmerged, so the
+  // unique index below stops two engines creating the same open work. NULL for
+  // closed, merged and hand-made tasks. Created by
+  // scripts/apply-task-work-slot-schema.mjs before db push.
+  openWorkSlot         String?
   completedAt          DateTime?
   createdAt            DateTime   @default(now())
   updatedAt            DateTime   @updatedAt
 
+  @@unique([assessmentId, openWorkSlot])
   @@index([mergedIntoId])
   @@map("case_tasks")
+}
+
+/// Append-only history of a case's statute of limitations: what the rules
+/// calculated, what an attorney verified or corrected (and why), when staff
+/// calendared it, and how it ended (suit filed, or resolved without suit).
+/// Rows are never updated or deleted; the current state is the fold of them.
+model CaseSolEvent {
+  id             String     @id @default(cuid())
+  assessmentId   String
+  assessment     Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  // calculated | verified | corrected | calendared | filed | resolved
+  kind           String
+  // The deadline this event states (calculated/verified/corrected/calendared).
+  solDate        DateTime?
+  previousSolDate DateTime?
+  // JSON: rule inputs and citation for calculated; free-form basis otherwise.
+  basis          String?    @db.Text
+  reason         String?    @db.Text
+  actorId        String?
+  actorName      String?
+  // attorney | staff | system
+  actorRole      String
+  createdAt      DateTime   @default(now())
+
+  @@index([assessmentId, createdAt])
+  @@map("case_sol_events")
 }
 
 model CaseWorkflowTemplate {

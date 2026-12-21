@@ -169,6 +169,230 @@ describe('staff writes', () => {
     })
   })
 
+  describe('attorney milestones', () => {
+    const milestone = (title: string) =>
+      vi.mocked((prisma as any).caseTask.findUnique).mockResolvedValue({
+        id: 't-1',
+        assessmentId: 'asm-1',
+        title,
+        status: 'open',
+        assignedUserId: user.id,
+      } as any)
+
+    it.each(['Attorney review & approve demand', 'Statute of limitations deadline'])(
+      'staff with manage rights cannot complete "%s"',
+      async (title) => {
+        asMember('paralegal')
+        milestone(title)
+        vi.mocked((prisma as any).demandLetter.count).mockResolvedValue(1)
+
+        const res = await request(app).patch('/v1/attorney-dashboard/leads/lead-1/tasks/t-1').set(auth).send({ status: 'done' })
+
+        expect(res.status).toBe(403)
+        expect(res.body.code).toBe('PROTECTED_MILESTONE_ATTORNEY_ONLY')
+        expect((prisma as any).caseTask.update).not.toHaveBeenCalled()
+      },
+    )
+
+    it('staff cannot delete demand approval', async () => {
+      asMember('paralegal')
+      milestone('Attorney review & approve demand')
+
+      const res = await request(app).delete('/v1/attorney-dashboard/leads/lead-1/tasks/t-1').set(auth)
+
+      expect(res.status).toBe(403)
+      expect((prisma as any).caseTask.update).not.toHaveBeenCalled()
+    })
+
+    describe('no alternate route around the milestone', () => {
+      const patch = (body: Record<string, unknown>) =>
+        request(app).patch('/v1/attorney-dashboard/leads/lead-1/tasks/t-1').set(auth).send(body)
+
+      it.each(['skipped', 'cancelled', 'deleted', 'completed'])('closing it as "%s" is still completing it', async (status) => {
+        asMember('paralegal')
+        milestone('Attorney review & approve demand')
+
+        const res = await patch({ status })
+
+        expect(res.status).toBe(403)
+        expect(res.body.code).toBe('PROTECTED_MILESTONE_ATTORNEY_ONLY')
+        expect((prisma as any).caseTask.update).not.toHaveBeenCalled()
+      })
+
+      it('renaming it into ordinary work, then completing it', async () => {
+        asMember('paralegal')
+        milestone('Attorney review & approve demand')
+
+        const res = await patch({ title: 'Review demand draft' })
+
+        expect(res.status).toBe(403)
+        expect(res.body.code).toBe('PROTECTED_MILESTONE_IDENTITY')
+        expect((prisma as any).caseTask.update).not.toHaveBeenCalled()
+      })
+
+      it('a SOL task is protected by its deadline type, whatever its title', async () => {
+        asMember('paralegal')
+        vi.mocked((prisma as any).caseTask.findUnique).mockResolvedValue({
+          id: 't-1',
+          assessmentId: 'asm-1',
+          title: 'Calendar deadline',
+          deadlineType: 'sol',
+          status: 'open',
+          dueDate: new Date('2028-03-10'),
+        } as any)
+
+        const done = await patch({ status: 'done' })
+        expect(done.status).toBe(403)
+
+        const retype = await patch({ deadlineType: 'other' })
+        expect(retype.body.code).toBe('PROTECTED_MILESTONE_IDENTITY')
+
+        const moved = await patch({ dueDate: '2029-03-10' })
+        expect(moved.status).toBe(409)
+        expect(moved.body.code).toBe('PROTECTED_MILESTONE_SOL_DATE')
+        expect((prisma as any).caseTask.update).not.toHaveBeenCalled()
+      })
+
+      it('creating it already done', async () => {
+        asMember('paralegal')
+
+        const res = await request(app)
+          .post('/v1/attorney-dashboard/leads/lead-1/tasks')
+          .set(auth)
+          .send({ title: 'Approve demand', status: 'done' })
+
+        expect(res.status).toBe(403)
+        expect((prisma as any).caseTask.create).not.toHaveBeenCalled()
+      })
+
+      it('merging it away into other work', async () => {
+        asMember('paralegal')
+        vi.mocked((prisma as any).caseTask.findMany).mockResolvedValue([
+          { id: 'keep', assessmentId: 'asm-1', title: 'Draft demand letter', status: 'open', subtasks: null },
+          { id: 't-1', assessmentId: 'asm-1', title: 'Attorney review & approve demand', status: 'open', subtasks: null },
+        ] as any)
+
+        const res = await request(app)
+          .post('/v1/attorney-dashboard/leads/lead-1/tasks/merge')
+          .set(auth)
+          .send({ survivorId: 'keep', mergedIds: ['t-1'] })
+
+        expect(res.status).toBe(403)
+        expect(res.body.code).toBe('protected_milestone')
+        expect((prisma as any).caseTask.update).not.toHaveBeenCalled()
+        expect((prisma as any).caseTask.updateMany).not.toHaveBeenCalled()
+      })
+
+      describe('through the workflow', () => {
+        beforeEach(() => {
+          vi.mocked((prisma as any).caseWorkflow.findUnique).mockResolvedValue({ id: 'cw-1', lawFirmId: 'firm-1', items: [] } as any)
+        })
+
+        it('marking the approval step done or skipped', async () => {
+          asMember('paralegal')
+          vi.mocked((prisma as any).caseWorkflowItem.findFirst).mockResolvedValue({
+            id: 'wi-1',
+            title: 'Attorney review & approve demand',
+            stepType: 'task',
+            status: 'pending',
+          } as any)
+
+          for (const status of ['done', 'skipped']) {
+            const res = await request(app)
+              .patch('/v1/attorney-dashboard/leads/lead-1/workflow/items/wi-1')
+              .set(auth)
+              .send({ status })
+            expect(res.status).toBe(403)
+          }
+          expect((prisma as any).caseWorkflowItem.update).not.toHaveBeenCalled()
+        })
+
+        it('marking done an innocently named step whose task is the approval', async () => {
+          asMember('paralegal')
+          vi.mocked((prisma as any).caseWorkflowItem.findFirst).mockResolvedValue({
+            id: 'wi-1',
+            title: 'Final review',
+            stepType: 'task',
+            status: 'pending',
+          } as any)
+          vi.mocked((prisma as any).caseTask.findMany).mockResolvedValue([
+            { id: 't-1', title: 'Attorney review & approve demand', status: 'open', sourceTemplateStepId: 'wfitem:wi-1' },
+          ] as any)
+
+          const res = await request(app).patch('/v1/attorney-dashboard/leads/lead-1/workflow/items/wi-1').set(auth).send({ status: 'done' })
+
+          expect(res.status).toBe(403)
+          expect((prisma as any).caseWorkflowItem.update).not.toHaveBeenCalled()
+        })
+
+        it('deleting the step', async () => {
+          asMember('paralegal')
+          vi.mocked((prisma as any).caseWorkflowItem.findFirst).mockResolvedValue({ id: 'wi-1', custom: true, title: 'Approve demand' } as any)
+
+          const res = await request(app).delete('/v1/attorney-dashboard/leads/lead-1/workflow/items/wi-1').set(auth)
+
+          expect(res.status).toBe(403)
+          expect((prisma as any).caseWorkflowItem.delete).not.toHaveBeenCalled()
+        })
+
+        it('detaching the whole workflow while the milestone is open', async () => {
+          asMember('paralegal')
+          vi.mocked((prisma as any).caseWorkflowItem.findMany).mockResolvedValue([{ title: 'Statute of limitations deadline' }] as any)
+
+          const res = await request(app).delete('/v1/attorney-dashboard/leads/lead-1/workflow').set(auth)
+
+          expect(res.status).toBe(403)
+          expect((prisma as any).caseWorkflow.deleteMany).not.toHaveBeenCalled()
+        })
+      })
+
+      it('importing a demand as already sent', async () => {
+        asMember('case_manager')
+
+        const res = await request(app)
+          .post('/v1/attorney-dashboard/leads/lead-1/demand-letters/import')
+          .set(auth)
+          .send({ content: 'Dear adjuster…', markSent: true })
+
+        expect(res.status).toBe(403)
+        expect((prisma as any).demandLetter.create).not.toHaveBeenCalled()
+      })
+
+      it('finalizing (approving) the letter itself', async () => {
+        asMember('case_manager')
+        vi.mocked((prisma as any).demandLetter.findFirst).mockResolvedValue({ id: 'dl-1', status: 'DRAFT', reviewStatus: null } as any)
+
+        const res = await request(app).post('/v1/attorney-dashboard/leads/lead-1/demand-letters/dl-1/finalize').set(auth).send({})
+
+        expect(res.status).toBe(403)
+        expect((prisma as any).demandLetter.update).not.toHaveBeenCalled()
+      })
+
+      it.each([
+        ['verify', {}],
+        ['correct', { solDate: '2029-01-01', reason: 'tolling' }],
+        ['resolve', { outcome: 'resolved', reason: 'settled' }],
+      ])('the SOL %s action', async (action, body) => {
+        asMember('paralegal')
+
+        const res = await request(app).post(`/v1/attorney-dashboard/leads/lead-1/sol/${action}`).set(auth).send(body)
+
+        expect(res.status).toBe(403)
+        expect(res.body.code).toBe('PROTECTED_MILESTONE_ATTORNEY_ONLY')
+        expect((prisma as any).caseSolEvent?.create ?? vi.fn()).not.toHaveBeenCalled()
+      })
+    })
+
+    it('staff can still edit the milestone without completing it', async () => {
+      asMember('paralegal')
+      milestone('Attorney review & approve demand')
+
+      const res = await request(app).patch('/v1/attorney-dashboard/leads/lead-1/tasks/t-1').set(auth).send({ notes: 'Draft ready' })
+
+      expect(res.status).not.toBe(403)
+    })
+  })
+
   it('holds case-data edits to manage_assigned_cases', async () => {
     asMember('intake_specialist')
 

@@ -15,9 +15,11 @@ import {
   applySoleAttorneyAssignee,
   findSoleAttorneyForAssessment,
 } from './sole-firm-attorney'
-import { isSameUnitOfWork, normalizeTaskTitle, taskWorkAlreadyCovered } from './task-identity'
+import { isSameUnitOfWork, normalizeTaskTitle, protectedWorkKey, taskWorkAlreadyCovered } from './task-identity'
 
 export const WORKFLOW_ITEM_TASK_PREFIX = 'wfitem:'
+
+const WORKFLOW_NOTES_HEAD_RE = /^From (case )?workflow\b/
 
 export function workflowItemTaskKey(itemId: string): string {
   return `${WORKFLOW_ITEM_TASK_PREFIX}${itemId}`
@@ -114,6 +116,9 @@ const STEP_TASK_SELECT = {
   assignedUserId: true,
   priority: true,
   notes: true,
+  checkpointType: true,
+  deadlineType: true,
+  taskType: true,
   createdAt: true,
 } as const
 
@@ -130,14 +135,20 @@ async function dedupeStepTasks(assessmentId: string, key: string) {
     select: STEP_TASK_SELECT,
   })
   if (rows.length <= 1) return rows[0] ?? null
+  // A protected milestone always survives: merging closes the extras, and a
+  // done look-alike must not close the attorney's approval or the SOL.
+  const isProtected = (t: any) => (protectedWorkKey(t) ? 0 : 1)
   const [survivor, ...extras] = [...rows].sort(
     (a, b) =>
+      isProtected(a) - isProtected(b) ||
       (STATUS_RANK[a.status] ?? 2) - (STATUS_RANK[b.status] ?? 2) ||
       new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime() ||
       a.id.localeCompare(b.id),
   )
+  const mergeable = extras.filter((t) => !protectedWorkKey(t as any) || protectedWorkKey(t as any) === protectedWorkKey(survivor as any))
+  if (!mergeable.length) return survivor
   await prisma.caseTask.updateMany({
-    where: { id: { in: extras.map((t) => t.id) } },
+    where: { id: { in: mergeable.map((t) => t.id) } },
     data: { status: 'done', completedAt: new Date(), mergedIntoId: survivor.id, reviewStatus: null },
   })
   logger.info('Merged duplicate workflow step tasks', { assessmentId, key, survivorId: survivor.id, merged: extras.length })
@@ -201,6 +212,8 @@ async function upsertTaskForItem(
     if (closed > 0) return 'updated'
     if (!existing) return 'noop'
     if (existing.status === 'done' || existing.status === 'deleted') return 'noop'
+    // Only its own gate closes a protected milestone (see protected-milestones.ts).
+    if (protectedWorkKey(existing as any) || protectedWorkKey({ title: item.title })) return 'noop'
     await prisma.caseTask.update({
       where: { id: existing.id },
       data: {
@@ -295,6 +308,15 @@ async function upsertTaskForItem(
     data.status = 'open'
     data.completedAt = null
   }
+  // A task a person wrote and the workflow later linked keeps their title,
+  // notes, priority, date and assignee; only the link is the workflow's.
+  const [notesHead, ...notesTrail] = String(existing.notes || '').split('\n')
+  const workflowAuthored = !existing.notes || WORKFLOW_NOTES_HEAD_RE.test(notesHead || '')
+  if (!workflowAuthored) {
+    if (Object.keys(data).length === 0) return 'noop'
+    await prisma.caseTask.update({ where: { id: existing.id }, data: data as any })
+    return 'updated'
+  }
   if (existing.title !== item.title) data.title = item.title
   const existingDue = existing.dueDate ? existing.dueDate.toISOString() : null
   const nextDue = dueDate ? dueDate.toISOString() : null
@@ -317,7 +339,8 @@ async function upsertTaskForItem(
     if ((existing.assignedRole || null) !== (assignedRole || null)) data.assignedRole = assignedRole
   }
   if (existing.priority !== priority) data.priority = priority
-  const nextNotes = notes ? `From workflow: ${notes}` : 'From case workflow'
+  // Refresh the workflow's header line; notes appended since (reopen and audit trail) stay.
+  const nextNotes = [notes ? `From workflow: ${notes}` : 'From case workflow', ...notesTrail].join('\n')
   if ((existing.notes || null) !== nextNotes) data.notes = nextNotes
 
   if (Object.keys(data).length === 0) return 'noop'
@@ -524,6 +547,8 @@ export async function syncWorkflowItemFromTask(task: {
           item,
           `Completed with "${completed!.title}"`,
           (sibling) => isSameUnitOfWork(completed!, sibling),
+          // A completed protected task already passed its own gate; its duplicates follow it.
+          { allowProtected: Boolean(protectedWorkKey(completed as any)) },
         )
       }
     } catch (error: any) {

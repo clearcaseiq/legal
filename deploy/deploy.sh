@@ -271,6 +271,17 @@ if ! compose run --rm --no-deps -T --entrypoint node api \
   die "platform-priorities schema is not ready (on prod: apply once with ALLOW_PRODUCTION_SCHEMA_CHANGE=true, then redeploy); running containers were left unchanged"
 fi
 
+# The case_tasks open-work-slot unique index: same reason and same production
+# gate as platform-priorities above.
+log "verifying task work-slot schema"
+if ! compose run --rm --no-deps -T --entrypoint node api \
+  scripts/apply-task-work-slot-schema.mjs; then
+  if [ -n "$PREVIOUS_TAG" ]; then
+    set_tag "$PREVIOUS_TAG"
+  fi
+  die "task work-slot schema is not ready (on prod: apply once with ALLOW_PRODUCTION_SCHEMA_CHANGE=true, then redeploy); running containers were left unchanged"
+fi
+
 log "starting"
 compose up -d
 
