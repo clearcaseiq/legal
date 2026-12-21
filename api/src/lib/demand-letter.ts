@@ -143,6 +143,10 @@ export interface DemandCaseRecord {
     billed?: number | null
     /** Medical only: what was paid plus what is still owed. */
     paidOrOwed?: number | null
+    /** Medical only: payments a document shows (EOB, ledger), when recorded. */
+    paidAmount?: number | null
+    /** Medical only: contractual adjustments and write-offs a document shows, when recorded. */
+    adjustedAmount?: number | null
   }>
   /** How past medical is measured: billed charges, or paid plus still owed. */
   medicalSpecialsMeasure?: 'billed' | 'paid_or_owed'
@@ -786,10 +790,11 @@ export function buildDemandLetterSections({
   }
   const clientRef = isPro ? 'I' : 'our client'
   const clientRefCap = isPro ? 'I' : 'Our client'
+  // Sequence, not cause: causation is stated only where a treating provider's opinion says it.
   const injuryClause = injuries.length
-    ? `As a result of this collision, ${clientRef} sustained ${joinList(injuries)}.`
+    ? `Following this collision, ${clientRef} ${isPro ? 'experienced' : 'reported'} ${joinList(injuries)}.`
     : diagnoses.length
-      ? `As a result of this collision, ${clientRef} was diagnosed with ${joinList(diagnoses.map((dx) => dx.charAt(0).toLowerCase() + dx.slice(1)))}.`
+      ? `Following this collision, ${clientRef} was diagnosed with ${joinList(diagnoses.map((dx) => dx.charAt(0).toLowerCase() + dx.slice(1)))}.`
       : ''
   if (!injuryClause) {
     gaps.push({

@@ -49,6 +49,7 @@ import {
   citableFacts,
   isClientJournal,
   loadOrBuildEvidenceBrief,
+  storedSourcePages,
   type EvidenceBrief,
 } from './demand-evidence-brief'
 import { draftFromBrief, recordBriefDraftRun, type BriefDraft, type BriefDraftContext } from './demand-brief-draft'
@@ -268,7 +269,14 @@ function pickDemandClaim(policies: any[]): any | null {
 function medicalChargeAmounts(item: any, measure: MedicalSpecialsMeasure) {
   const b = chargeBreakdown(item)
   const amount = claimedChargeAmount(item, measure)
-  return { amount, billed: amount !== b.billed ? b.billed : null, paidOrOwed: b.paidOrOwed }
+  const recorded = (v: unknown) => (v != null && Number.isFinite(Number(v)) ? Number(v) : null)
+  return {
+    amount,
+    billed: amount !== b.billed ? b.billed : null,
+    paidOrOwed: b.paidOrOwed,
+    paidAmount: recorded(item.paidAmount),
+    adjustedAmount: recorded(item.adjustedAmount),
+  }
 }
 
 /**
@@ -481,6 +489,7 @@ function superDemandContext(
     style,
     brief: grounded?.brief ?? null,
     briefDraft: grounded?.briefDraft ?? null,
+    sourceFiles: inputs.assessment.evidenceFiles,
   }
 }
 
@@ -604,12 +613,16 @@ export async function draftDemandForAssessment(options: {
   // narration is never the fallback.
   if (useSuper) {
     const grounded = await groundedDraft(inputs, style, options.guidance ?? null)
+    const content = renderSuperDemand(superDemandContext(inputs, sections, style, grounded ?? undefined))
     const grounding = groundingReport({
       brief: grounded?.brief ?? null,
       briefDraft: grounded?.briefDraft ?? null,
       briefFailed: !grounded || grounded.briefFailed,
       files: assessment.evidenceFiles,
       caseRecord: inputs.caseRecord,
+      letter: content,
+      pages: storedSourcePages(assessment.evidenceFiles),
+      facts: inputs.facts,
     })
     void recordAiRun({
       kind: 'demand_grounding',
@@ -624,7 +637,7 @@ export async function draftDemandForAssessment(options: {
     await proposeDemandEvidenceTasks(options.assessmentId, grounding.tasks)
     const draftedAny = Object.keys(grounded?.briefDraft?.sections ?? {}).length > 0
     return {
-      content: renderSuperDemand(superDemandContext(inputs, sections, style, grounded ?? undefined)),
+      content,
       targetAmount,
       recipient,
       source: draftedAny ? 'ai' : 'deterministic',
@@ -701,6 +714,7 @@ export function briefDraftContextFor(
     houseStyle: style?.config.houseStyle ?? null,
     extraGuidance: guidance,
     attorneyLiabilityTheory: record.liability?.faultTheory ?? null,
+    visits: entries.map((e) => ({ provider: e.provider, date: String(e.startDate).slice(0, 10), visitType: e.visitType, sourceFileId: e.sourceFileId ?? null })),
   }
 }
 

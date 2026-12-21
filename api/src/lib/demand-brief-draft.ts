@@ -23,13 +23,16 @@ import { ENV } from '../env'
 import { unsupportedImpactClaims } from './demand-letter'
 import {
   STANDING_LABELS,
+  addsCause,
   citableFacts,
   citeFact,
+  droppedQualifier,
   normalizeForMatch,
   numbersIn,
   type BriefFact,
   type EvidenceBrief,
 } from './demand-evidence-brief'
+import { CLINICAL_EVENT_LABELS, classifyClinicalEvents, type ClinicalTimeline, type ClinicalVisit } from './demand-clinical-events'
 
 export const BRIEF_SECTIONS = ['facts', 'liability', 'medical', 'impact', 'valuation'] as const
 export type BriefSection = (typeof BRIEF_SECTIONS)[number]
@@ -54,6 +57,9 @@ export interface BriefDraftContext {
    * it is the letter's liability argument and no liability section is drafted.
    */
   attorneyLiabilityTheory?: string | null
+  /** Dates of service by provider, so the course of care can be classified (provider vs final discharge). */
+  visits?: ClinicalVisit[]
+  clinicalTimeline?: ClinicalTimeline
 }
 
 /**
@@ -151,6 +157,99 @@ function factLine(f: BriefFact): string {
   )
 }
 
+const DISCHARGE_NOTE: Partial<Record<keyof typeof CLINICAL_EVENT_LABELS, string>> = {
+  provider_discharge: ' (provider discharge: that provider only, not the end of care)',
+  final_discharge: ' (final discharge from care: no provider treated the client after it)',
+  symptom_resolution: '',
+}
+
+/** The classified course of care, one event per line, for the drafter. */
+function clinicalTimelineBlock(t: ClinicalTimeline): string {
+  const lines = t.events
+    .filter((e) => e.factId)
+    .map((e) => {
+      const when = e.date ? `${e.dateQualifier === 'by' ? 'by ' : ''}${e.date}` : 'undated'
+      return `- ${when} | ${e.factId} | ${CLINICAL_EVENT_LABELS[e.type]}${DISCHARGE_NOTE[e.type] ?? ''}${e.status ? ` (${e.status})` : ''} | ${e.provider ?? 'provider not identified'}`
+    })
+  if (!lines.length) return ''
+  const end = t.finalDischarge ? `Care ended with ${t.finalDischarge.factId}.` : 'No record documents the end of all care; do not say the client was discharged from care.'
+  return `\nCLINICAL TIMELINE (classified from the records; use these labels and dates):\n${lines.join('\n')}\n${end}\n`
+}
+
+const PLAN_LIABILITY_KINDS = new Set<BriefFact['kind']>(['official_finding', 'citation', 'defendant_admission', 'witness_account', 'carrier_position'])
+const IMPACT_KINDS = new Set<BriefFact['kind']>(['client_reported_impact', 'work_restriction'])
+const isMedicalFact = (f: BriefFact) => f.category === 'medical_records'
+
+/**
+ * The medical facts the statement of facts may use: care on the day of the
+ * incident, else the earliest-dated record, else (nothing dated) the first listed.
+ */
+function firstCareIds(facts: BriefFact[], incidentDate: string | null | undefined): Set<string> {
+  const medical = facts.filter(isMedicalFact)
+  const day = incidentDate?.slice(0, 10)
+  const sameDay = medical.filter((f) => day && f.date === day)
+  if (sameDay.length) return new Set(sameDay.map((f) => f.id))
+  const earliest = medical.filter((f) => f.date).sort((a, b) => (a.date as string).localeCompare(b.date as string))[0] ?? medical[0]
+  return new Set(earliest ? [earliest.id] : [])
+}
+
+/** Which section each fact belongs to, so no section retells another's facts. */
+function narrativePlan(brief: EvidenceBrief, sections: BriefSection[], incidentDate: string | null | undefined): string {
+  const facts = citableFacts(brief)
+  const ids = (pred: (f: BriefFact) => boolean) => facts.filter(pred).map((f) => f.id).join(', ') || 'none'
+  const first = [...firstCareIds(facts, incidentDate)].join(', ')
+  const plan: Record<BriefSection, string> = {
+    facts: `the collision mechanism, location and parties [${ids((f) => f.kind === 'official_finding')}], the liability evidence in brief, then the first medical care${first ? ` [${first}]` : ''}`,
+    liability: `argue fault from [${ids((f) => PLAN_LIABILITY_KINDS.has(f.kind))}]; do not retell the collision`,
+    medical: `the course of care and causation [${ids((f) => isMedicalFact(f))}]`,
+    impact: `daily life and work as reported [${ids((f) => IMPACT_KINDS.has(f.kind))}]; no wage figures (the lost wages section shows them)`,
+    valuation: 'tie the sections together, citing only the decisive facts; do not retell them',
+  }
+  return `NARRATIVE PLAN (each section has one job; do not restate a fact another section owns):\n${sections.map((s) => `- ${s}: ${plan[s]}`).join('\n')}`
+}
+
+/** The section a fact may not appear in, with why; null when the fact may appear in `key`. */
+function misplaced(key: BriefSection, f: BriefFact, firstCare: Set<string>): string | null {
+  if (key === 'facts' && isMedicalFact(f) && !firstCare.has(f.id)) return 'treatment detail belongs to the medical treatment section'
+  return null
+}
+
+const ATTRIBUTED_TO_WITNESS = /\b(?:stat\w*|said|saw|observ\w*|report\w*|recall\w*|according|account|describ\w*|told|heard|testif\w*|witness\w*|wrote|noted)\b/i
+const CITATION_AS_PROOF = /\b(?:establish\w*|prov(?:e|es|ed|ing)|demonstrat\w*|confirm\w*|shows? that|conclusiv\w*)\b/i
+const FROM_CARE = /\bdischarg\w*[^.]{0,40}\bfrom (?:all )?(?:care|treatment)\b|\b(?:end(?:ed)?|completion) of (?:all )?(?:care|treatment)\b|\bconcluded (?:all )?(?:care|treatment)\b/i
+const MONTHS = 'Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?'
+const DATE_IN_TEXT = new RegExp(`\\b(?:${MONTHS})\\.? \\d{1,2}(?:st|nd|rd|th)?,? \\d{4}\\b|\\b\\d{1,2}\\/\\d{1,2}\\/\\d{2,4}\\b|\\b\\d{4}-\\d{2}-\\d{2}\\b`, 'g')
+
+/** Checks that need the whole brief: the course of care and the section plan. */
+function contextProblem(key: BriefSection, sentence: string, cited: BriefFact[], timeline: ClinicalTimeline, firstCare: Set<string>): string | null {
+  const claim = sentence.replace(/\[F\d+(?:\s*,\s*F\d+)*\]/g, ' ')
+  for (const f of cited) {
+    const wrong = misplaced(key, f, firstCare)
+    if (wrong) return wrong
+  }
+  if (cited.length && cited.every((f) => f.kind === 'witness_account') && !ATTRIBUTED_TO_WITNESS.test(unquoted(claim))) {
+    return 'witness account stated as established fact'
+  }
+  for (const f of cited) {
+    const qualifier = droppedQualifier(claim, f.quote)
+    if (qualifier) return `drops the source's qualifier "${qualifier}"`
+  }
+  if (cited.some((f) => f.kind === 'citation') && cited.every((f) => f.kind === 'citation') && CITATION_AS_PROOF.test(unquoted(claim))) {
+    return 'treats a citation as proof of the violation it charges'
+  }
+  const events = timeline.events.filter((e) => e.factId && cited.some((f) => f.id === e.factId))
+  const dates = new Set(events.map((e) => e.date).filter(Boolean))
+  const stated = claim.match(DATE_IN_TEXT)?.length ?? 0
+  if (dates.size > 1 && stated > 0 && stated < dates.size) return 'puts events from different dates under one date'
+  if (FROM_CARE.test(claim) && events.some((e) => e.type === 'provider_discharge') && !events.some((e) => e.type === 'final_discharge')) {
+    return 'provider discharge presented as discharge from care'
+  }
+  if ((key === 'impact' || key === 'facts') && addsCause(unquoted(claim), cited.map((f) => `${f.text} ${f.quote}`).join(' '))) {
+    return 'causal link not in the cited facts'
+  }
+  return null
+}
+
 /** The sections the model is asked for: liability is the attorney's when they have written it. */
 export function requestedSections(ctx: BriefDraftContext): BriefSection[] {
   return BRIEF_SECTIONS.filter((s) => s !== 'liability' || !ctx.attorneyLiabilityTheory?.trim())
@@ -167,6 +266,8 @@ export function buildBriefDraftPrompt(
   const sections = revisions.length ? only.filter((s) => revisions.some((r) => r.section === s)) : only
   const wanted = (s: BriefSection) => sections.includes(s)
   const ownTheory = ctx.attorneyLiabilityTheory?.trim()
+  const timeline = ctx.clinicalTimeline ?? (ctx.visits?.length ? classifyClinicalEvents({ facts: brief.facts, visits: ctx.visits }) : null)
+  const timelineBlock = timeline ? clinicalTimelineBlock(timeline) : ''
   return `You are a senior plaintiff's personal-injury attorney writing the argued sections of a settlement demand to the at-fault party's liability carrier. The letter is signed by the attorney and speaks for the firm ("we", "our client").
 
 CASE
@@ -183,10 +284,12 @@ The facts below were read from the case documents and checked against them. They
 id | source: who | type | kind | date | fact | verbatim quote
 ${facts.map(factLine).join('\n')}
 </facts>
+${timelineBlock}
+${narrativePlan(brief, sections, ctx.incidentDate)}
 
 Write these sections:
 ${[
-  wanted('facts') && `- "facts": Statement of Facts. What happened, in order, from the officer's findings, the witnesses and the first medical record. Two or three short paragraphs.`,
+  wanted('facts') && `- "facts": Statement of Facts. The collision first: the date, time and location, the parties and vehicles, and the collision mechanism as the officer recorded it; then, briefly, the supported liability evidence (who said or found what); then one sentence on the first medical care. Leave the course of treatment to the medical section. Two or three short paragraphs.`,
   wanted('liability') && `- "liability": Liability Analysis. A persuasive argument that the carrier's insured is at fault, strongest evidence first: the officer's findings and any citation, the insured's own statements, independent witnesses, and the carrier's own stated position. Say what each source establishes and who said it. If the facts include a competing account, meet it with the evidence; never call liability undisputed when a fact disputes it. Two to four paragraphs.`,
   wanted('medical') && `- "medical": Medical Progression and Causation. Tell the course of care as a progression, not a list: initial presentation and objective findings, the treatment plan, how pain scores and measurements changed, any new symptom and how it was worked up, discharge and the condition at discharge, and what future care is or is not recommended. Name each provider once. On causation, say only what a treating provider's opinion says, with its qualifications; where a fact records a pre-existing or degenerative condition, state it accurately and argue only from what the provider said about it (for example, aggravation). Mention a finding the records do not relate to the incident only to say it is not claimed. Two to four paragraphs.`,
   wanted('impact') && `- "impact": Human Impact. How the injuries affected work, sleep, household tasks, driving and recreation, using only the client-reported, work and clinical facts. Attribute what the client reported (for example, "our client recorded in a journal that ..."). Describe missed work in days or hours only; the wage figures appear in the damages table. One or two paragraphs.`,
@@ -208,7 +311,9 @@ Rules, all mandatory:
 - Write in the third person about the client. Never use "I", "me" or "my" except inside a verbatim quotation. Do not use gendered pronouns (he, she, his, her) for anyone; use names or roles.
 - Quote only words that appear in a cited fact's verbatim quote, in quotation marks, exactly.
 - Call something an admission, or say liability was accepted, only when citing a fact that records it.
-- Present what the client reported as the client's report, and a professional opinion as that provider's opinion.
+- Present what the client reported as the client's report, a witness's account as that witness's account, a citation as a charge the officer issued (not proof of the violation), and a professional opinion as that provider's opinion.
+- Keep every qualifier a quote has ("appeared", "about", "may have"). Never join two facts with "due to", "because", "resulting in" or "led to" unless a cited fact states that link.
+- Give each event its own date. Do not put events from different dates under one date, and call a discharge the end of care only when the CLINICAL TIMELINE marks it the final discharge from care.
 - No intensifiers or absolutes the facts do not use: not "egregious", "reckless", "devastating", "excruciating", "significant", "extensive", "severe", "clearly", "undeniably", "solely", "100%", "undisputed". Let the documented facts show the weight.
 - No speculation: do not say a condition is likely to worsen, will need care, or was caused or aggravated by the incident unless a cited provider opinion says so.
 - Cite no statutes, cases or code sections unless the cited fact names it.
@@ -248,13 +353,18 @@ function idsIn(sentence: string): string[] {
   return ids
 }
 
+/** A quotation in single marks; an apostrophe inside a word ("didn't") does not end it. */
+const SINGLE_QUOTED = /(?<![A-Za-z])['\u2018]((?:[^'\u2018\u2019]|(?<=[A-Za-z])['\u2019](?=[A-Za-z]))+)['\u2019](?![A-Za-z])/g
+
 /** Text outside quotation marks: what the letter itself asserts. */
 function unquoted(s: string): string {
-  return s.replace(/\u201c[^\u201d]*\u201d/g, ' ').replace(/"[^"]*"/g, ' ')
+  return s.replace(/\u201c[^\u201d]*\u201d/g, ' ').replace(/"[^"]*"/g, ' ').replace(SINGLE_QUOTED, ' ')
 }
 
 function quotationsIn(s: string): string[] {
-  return [...s.matchAll(/\u201c([^\u201d]+)\u201d|"([^"]+)"/g)].map((m) => (m[1] ?? m[2]).trim()).filter((q) => q.split(/\s+/).length >= 3)
+  return [...s.matchAll(/\u201c([^\u201d]+)\u201d|"([^"]+)"/g), ...s.matchAll(SINGLE_QUOTED)]
+    .map((m) => (m[1] ?? m[2]).trim())
+    .filter((q) => q.split(/\s+/).length >= 3)
 }
 
 const FIRST_PERSON = /\b(?:I|I'm|I've|I'd|I'll)\b|\b(?:me|my|mine|myself)\b/i
@@ -362,6 +472,8 @@ export function checkBriefSection(key: BriefSection, text: unknown, brief: Evide
   const sectionQuotes = sectionCited.map((f) => normalizeForMatch(f.quote))
   const sectionSupport = sectionCited.map((f) => `${f.text}\n${f.quote}`).join('\n')
   const contested = brief.conflicts.length > 0 || brief.facts.some((f) => f.favors === 'defendant')
+  const timeline = ctx.clinicalTimeline ?? classifyClinicalEvents({ facts: brief.facts, visits: ctx.visits ?? [] })
+  const firstCare = firstCareIds([...facts.values()], ctx.incidentDate)
 
   const failures: Array<{ sentence: string; reason: string }> = []
   for (const sentence of sentences) {
@@ -385,7 +497,9 @@ export function checkBriefSection(key: BriefSection, text: unknown, brief: Evide
                 ? 'calls liability uncontested though a document disputes it'
                 : misquoted
                   ? 'quotation not in a cited fact'
-                  : aggregateOnTooFewRecords(sentence, facts) ?? sentenceProblem(key, sentence, facts, header, sectionSupport)
+                  : aggregateOnTooFewRecords(sentence, facts) ??
+                    sentenceProblem(key, sentence, facts, header, sectionSupport) ??
+                    contextProblem(key, sentence, idsIn(sentence).map((id) => facts.get(id) as BriefFact), timeline, firstCare)
     if (reason) failures.push({ sentence, reason })
   }
   return { fatal: null, failures, sentences, citedShare }

@@ -8,6 +8,7 @@ vi.mock('./pdf-worker', () => ({ pdfPageCount: vi.fn(), pdfPageImages: vi.fn() }
 
 import JSZip from 'jszip'
 import { EXHIBIT_NOT_ON_CASE, buildDemandLetterDocx, enclosedFileName, enclosuresIn, planDemandExhibitCandidates } from './demand-docx'
+import { SYNTHETIC_BANNER } from './super-demand'
 
 async function documentText(buffer: Buffer) {
   return (await JSZip.loadAsync(buffer)).file('word/document.xml')!.async('string')
@@ -29,6 +30,18 @@ describe('buildDemandLetterDocx watermark', () => {
     const zip = await JSZip.loadAsync(draft)
     const header = Object.keys(zip.files).find((name) => /^word\/header\d*\.xml$/.test(name))
     expect(await zip.file(header!)!.async('string')).toContain(WATERMARK)
+  })
+
+  it('carries the synthetic-data marking on every page, even on an approved letter, and not in the body', async () => {
+    findMany.mockResolvedValue([])
+    const content = `${SYNTHETIC_BANNER}\n\nEXAMPLE LAW\nDear Adjuster,\nWe demand $25,000.\n\n${SYNTHETIC_BANNER}`
+    const zip = await JSZip.loadAsync(await buildDemandLetterDocx({ assessmentId: 'a1', content, status: 'FINAL', origin: 'attorney' }))
+    const header = Object.keys(zip.files).find((name) => /^word\/header\d*\.xml$/.test(name))
+    expect(await zip.file(header!)!.async('string')).toContain('SYNTHETIC TEST DATA')
+    expect(await zip.file('word/document.xml')!.async('string')).not.toContain('SYNTHETIC TEST DATA')
+
+    const real = await JSZip.loadAsync(await buildDemandLetterDocx({ assessmentId: 'a1', content: 'Dear Adjuster,', status: 'FINAL', origin: 'attorney' }))
+    expect(Object.keys(real.files).some((name) => /^word\/header\d*\.xml$/.test(name))).toBe(false)
   })
 
   it('numbers every page "Page X of Y" in Times, as the PDF package does', async () => {

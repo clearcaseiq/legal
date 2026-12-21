@@ -34,7 +34,7 @@ import { loadLlmSubject } from './llm-subject'
 import { ENV } from '../env'
 import type { DemandCaseRecord, DemandExhibit } from './demand-letter'
 
-export const BRIEF_PROMPT_VERSION = 'brief-2.1'
+export const BRIEF_PROMPT_VERSION = 'brief-2.2'
 
 export const BRIEF_FACT_KINDS = [
   'official_finding',
@@ -279,10 +279,13 @@ export function normalizeForMatch(s: string): string {
     .trim()
 }
 
+/** Quotation marks of either kind as one, so a quote is not refused for the style of its marks. */
+const sameMarks = (s: string) => normalizeForMatch(s).replace(/(^|[\s:,(])'|'(?=$|[\s.,;:!?)])/g, '$1"')
+
 /** Whether `quote` appears in `text`, allowing an ellipsis between verbatim runs. */
 export function quoteIsOn(quote: string, text: string): boolean {
-  const hay = normalizeForMatch(text)
-  const parts = normalizeForMatch(quote)
+  const hay = sameMarks(text)
+  const parts = sameMarks(quote)
     .replace(/^["']+|["']+$/g, '')
     .split(/\s*(?:\.\.\.|\u2026)\s*/)
     .map((p) => p.trim())
@@ -317,6 +320,30 @@ const negations = (s: string) => (normalizeForMatch(s).match(NEGATION) || []).le
  */
 export function polarityConsistent(text: string, quote: string): boolean {
   return (negations(text) > 0) === (negations(quote) > 0)
+}
+
+/** A cause or consequence asserted by a statement. */
+const CAUSE = /\b(?:due to|because(?: of)?|caus(?:ed|es|ing)|result(?:ed|ing|s)? (?:in|from)|as a (?:direct )?result|led to|leading to|owing to|attributable to|secondary to|on account of|forc(?:ed|ing) (?:the client|them|her|him) to)\b/i
+/** A quote that itself draws a link, or shows arithmetic ("68 hours x $42.00 = $2,856.00"). */
+const QUOTE_CAUSE = /\b(?:due to|because|caus\w*|result\w*|led to|so|since|therefore|owing to|attribut\w*|secondary to|consequen\w*)\b|=/i
+
+/** Whether a statement links cause and effect where its quote does not. */
+export function addsCause(text: string, quote: string): boolean {
+  return CAUSE.test(text) && !QUOTE_CAUSE.test(quote)
+}
+
+/** Words by which a source qualifies what it says: how sure, how exact. */
+export const HEDGE =
+  /\b(?:appear(?:ed|s)?|seem(?:ed|s)?|approximately|(?:about|around|roughly) (?=\d)|estimat\w*|possibl[ey]|probabl[ey]|may have|might have|likely|believes?|believed|not sure|unsure|reportedly|allegedly|that (?:I|they|he|she) could see|as far as)\b/gi
+
+/** The first qualifier in `quote` that `text` drops entirely, or null. */
+export function droppedQualifier(text: string, quote: string): string | null {
+  const inQuote = quote.match(HEDGE)
+  if (!inQuote) return null
+  HEDGE.lastIndex = 0
+  const kept = HEDGE.test(text)
+  HEDGE.lastIndex = 0
+  return kept ? null : inQuote[0].trim().toLowerCase()
 }
 
 /** Text that reads as an instruction to a model rather than a record. */
@@ -382,6 +409,15 @@ export function verifyProposals(
     }
     if (!polarityConsistent(text, quote)) {
       drop('statement and quote disagree on a negation')
+      continue
+    }
+    if (addsCause(text, quote)) {
+      drop('statement adds a cause the quote does not state')
+      continue
+    }
+    const qualifier = droppedQualifier(text, quote)
+    if (qualifier) {
+      drop(`statement drops the qualifier "${qualifier}"`)
       continue
     }
     const dedupe = `${kind}|${normalizeForMatch(quote)}`
@@ -516,10 +552,10 @@ For each fact give:
 - "key": a short unique label you choose, e.g. "k1".
 - "doc": the document id (D1, D2, ...); "page": the page attribute of that document.
 - "kind": one of
-  official_finding (the investigating officer's own narrative, observations, collision factor, conditions, party-at-fault; police reports only),
+  official_finding (the investigating officer's own narrative and how the collision happened, the date, time and location, conditions, collision factor, party-at-fault; police reports only),
   citation (a citation or violation charged; police reports only),
-  defendant_admission (a statement by the at-fault party accepting fault or explaining the cause, as recorded in a police report or heard by a witness),
-  witness_account (what a witness saw or heard),
+  defendant_admission (a statement by the at-fault party about the collision or its cause, as recorded in a police report or heard by a witness. List every statement attributed to the at-fault party in any document, each as its own fact, including one a witness reports hearing),
+  witness_account (what a witness saw or heard; one fact per witness per document, from signed statements as well as the police report),
   carrier_position (the at-fault carrier's stated position on liability or the claim; insurance letters only),
   diagnosis (a treating provider's diagnosis; "related" true only if the records tie it to the incident, false if they say it is not related),
   clinical_measure (a dated pain score, range of motion, disability index, strength or other examination measure),
@@ -535,14 +571,15 @@ For each fact give:
 - "favors" (liability kinds only): "claimant" if it supports the injured client's account, "defendant" if it supports the other party's, else "neutral".
 - "attribution": who made the statement, exactly as the document names them (e.g. "Driver 1", "Officer J. Placeholder", "Riley Example, MD"), or null.
 - "date": the ISO date (YYYY-MM-DD) the fact concerns, when the document gives one, else null.
-- "text": ONE neutral third-person sentence stating exactly what the quote says, attributed ("The officer recorded ...", "The treating physician diagnosed ..."). Refer to the injured person as "the client". Use no number that is not in the quote. Keep any negation the quote has.
-- "quote": the exact words from the page that state the fact, character for character, at most 300 characters. Use "..." only to join two verbatim runs from the same page.
+- "text": ONE neutral third-person sentence stating exactly what the quote says, attributed ("The officer recorded ...", "The treating physician diagnosed ..."). Refer to the injured person as "the client". Use no number that is not in the quote. Keep any negation the quote has. Keep every qualifier the quote has ("appeared", "about", "may have", "that I could see"). Never add a cause, reason or consequence the quote does not state: "Still off work. Missed my hike group." does not say the hike was missed because of work. Name a person only as the quote names them; the "attribution" field carries who said it.
+- "quote": the exact words from the page that state the fact, character for character, at most 300 characters, with quotation marks exactly as printed. Use "..." only to join two verbatim runs from the same page.
 
 Also list "conflicts": places where two documents disagree about the same thing (a date, who was at fault, a mechanism, a measurement, whether a condition relates to the incident), each {"facts": [keys], "description": "..."}. Include the facts on both sides.
 
 Rules:
 - Every fact must be stated on the page you cite. Do not infer, combine documents, or add anything.
-- Pain scores and measurements: the first, the last, and the points where the course changed; not every visit.
+- Pain scores and measurements: for each kind of measure each provider records (pain score, range of motion, disability index such as NDI, ODI or QuickDASH, strength), the first, the last, and the points where the course changed; not every visit.
+- Discharges: say whose discharge it is (a therapist discharging from therapy is not a discharge from all care) and give its own date. A symptom that "resolved by" a date is dated by that date, not by the visit that reports it.
 - Include facts that cut against the claim (a qualified causation opinion, a pre-existing condition, a gap in care, a disputed account) as faithfully as facts that help it.
 - Leave out billing line items; the damages ledger has them.
 - At most ${MAX_FACTS} facts.
@@ -571,7 +608,7 @@ export function buildSemanticPrompt(facts: Candidate[], pages: BriefSourcePage[]
   return `For each item, decide whether the QUOTE, read in its CONTEXT from the named document, supports the STATEMENT exactly as written, including who it is attributed to, its date, and any qualification.
 
 - "supported": the statement says nothing the quote does not.
-- "partial": the gist is right but the statement overstates, drops a qualification, misattributes, or adds a detail.
+- "partial": the gist is right but the statement overstates, drops a qualification, misattributes, adds a detail, or links two things as cause and effect where the quote only puts them side by side.
 - "unsupported": the quote does not say this.
 
 Items:
@@ -637,6 +674,20 @@ export function markAgainstAttorneyRecord(facts: BriefFact[], record: DemandCase
       (f.kind === 'wage_calculation' && [...(f.quote.match(/\$[\d,]+(?:\.\d+)?/g) || [])].some((m) => wageAmounts.has(Math.round(Number(m.replace(/[$,]/g, ''))))))
     return agrees ? { ...f, review: 'consistent_with_attorney_record' } : f
   })
+}
+
+/** Page text from the stored OCR alone: no download, for checks that run after drafting. */
+export function storedSourcePages(files: any[]): BriefSourcePage[] {
+  const pages: BriefSourcePage[] = []
+  for (const f of files) {
+    const category = briefCategoryOf(f)
+    if (!category || !f.ocrText?.trim()) continue
+    const split = String(f.ocrText).split('\f')
+    split.forEach((text, i) => {
+      if (text.trim()) pages.push({ fileId: f.id, fileName: f.originalName, category, page: split.length > 1 ? i + 1 : null, text })
+    })
+  }
+  return pages
 }
 
 /** Page text for every file the brief reads, enclosed exhibits first. */

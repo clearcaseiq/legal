@@ -16,8 +16,9 @@ import { AI_AUTHOR_NAME } from './ai-author'
 import { normalizeTaskTitle, taskWorkAlreadyCovered } from './task-identity'
 import { PROPOSED_TASK_TYPE, QUESTION_PROPOSAL_PREFIX } from './question-task-proposals'
 import type { BriefDraft, BriefSection, BriefSectionStatus } from './demand-brief-draft'
-import type { EvidenceBrief } from './demand-evidence-brief'
+import type { BriefSourcePage, EvidenceBrief } from './demand-evidence-brief'
 import type { DemandCaseRecord } from './demand-letter'
+import { describeOmissions, materialCoverage, type MaterialCoverage } from './demand-material-evidence'
 
 export interface GroundingGap {
   key: string
@@ -43,6 +44,46 @@ export interface GroundingReport {
   gaps: GroundingGap[]
   tasks: EvidenceTaskProposal[]
   attorneyReview: { required: boolean; reasons: string[] }
+  /** Material evidence and whether the rendered letter carries it; absent when no letter was checked. */
+  materialCoverage?: MaterialCoverage
+}
+
+const usd = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`
+
+/**
+ * Whether the case's medical paid figure is an estimate rather than a payment
+ * a document shows. Older facts carry no basis; there the figure is an
+ * estimate when it is exactly 80% of the charges read from bills.
+ */
+export function medPaidIsEstimate(damages: Record<string, any> | null | undefined): boolean {
+  const paid = Number(damages?.med_paid) || 0
+  if (paid <= 0) return false
+  if (damages?.med_paid_basis) return damages.med_paid_basis === 'estimated_from_charges'
+  const extractedPaid = Number(damages?.extracted_med_paid) || 0
+  const extractedCharges = Number(damages?.extracted_med_charges) || 0
+  return extractedPaid > 0 && Math.abs(paid - extractedPaid) < 1 && Math.abs(extractedPaid - extractedCharges * 0.8) < 1
+}
+
+/** Internal flags on the money: an estimated paid figure, specials with no reconciled ledger. */
+function financialFlags(record: DemandCaseRecord, facts: any): string[] {
+  const out: string[] = []
+  const damages = facts?.damages ?? {}
+  if (medPaidIsEstimate(damages)) {
+    out.push(
+      `The medical paid figure on the case (${usd(Number(damages.med_paid))}) is an estimate (80% of the billed charges), not a documented payment. It is not used in this letter; replace it with the amounts the EOBs or provider ledgers show before relying on it.`,
+    )
+  }
+  const charges = Number(damages.med_charges) || 0
+  const ledger = (record.damageItems ?? []).filter((i) => i.category === 'medical' && Number(i.amount) > 0)
+  const ledgerTotal = ledger.reduce((s, i) => s + (Number(i.billed ?? i.amount) || 0), 0)
+  if (charges > 0 && !ledger.length) {
+    out.push(
+      `The medical specials (${usd(charges)}) come from the bill totals and are not reconciled to an itemized ledger: no medical charge is accepted on the damages ledger, so the letter cannot break them down by provider.`,
+    )
+  } else if (charges > 0 && Math.abs(ledgerTotal - charges) >= 1) {
+    out.push(`The itemized ledger totals ${usd(ledgerTotal)} but the case's medical specials are ${usd(charges)}; the two are not reconciled.`)
+  }
+  return out
 }
 
 const SECTION_LABELS: Record<BriefSection, string> = {
@@ -87,6 +128,12 @@ export function groundingReport(input: {
   briefFailed: boolean
   files: CaseFile[]
   caseRecord: DemandCaseRecord
+  /** The rendered letter, to check material evidence against. */
+  letter?: string
+  /** The source pages the brief was read from, scanned for material evidence the brief missed. */
+  pages?: BriefSourcePage[]
+  /** The case facts, for the provenance of the money figures. */
+  facts?: any
 }): GroundingReport {
   const { brief, briefDraft, caseRecord } = input
   const sections = { ...(briefDraft?.status ?? {}) }
@@ -192,6 +239,18 @@ export function groundingReport(input: {
   if (brief?.unverifiedIntake.length) {
     gaps.push({ key: 'unverified_intake', kind: 'uncertainty', detail: `Intake details no document supports: ${brief.unverifiedIntake.join('; ')}` })
   }
+  let coverage: MaterialCoverage | undefined
+  if (typeof input.letter === 'string') {
+    coverage = materialCoverage({ brief, letter: input.letter, pages: input.pages })
+    if (coverage.omitted.length) {
+      reasons.push(`Material evidence not in the letter: ${describeOmissions(coverage.omitted).join('; ')}${coverage.omitted.length > 6 ? '; \u2026' : ''}.`)
+      gaps.push({ key: 'material_coverage', kind: 'uncertainty', detail: describeOmissions(coverage.omitted, 20).join(' | ') })
+    }
+  }
+  for (const flag of financialFlags(caseRecord, input.facts)) {
+    reasons.push(flag)
+    gaps.push({ key: `financial:${flag.slice(0, 40)}`, kind: 'uncertainty', detail: flag })
+  }
 
   const required = reasons.length > 0
   if (required) {
@@ -203,7 +262,7 @@ export function groundingReport(input: {
       assignedRole: 'attorney',
     })
   }
-  return { brief: briefState, sections, struck, omittedMaterial: omitted, gaps, tasks, attorneyReview: { required, reasons } }
+  return { brief: briefState, sections, struck, omittedMaterial: omitted, gaps, tasks, attorneyReview: { required, reasons }, ...(coverage ? { materialCoverage: coverage } : {}) }
 }
 
 export const DEMAND_EVIDENCE_RULE = 'demand_evidence'

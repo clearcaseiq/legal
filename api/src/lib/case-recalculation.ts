@@ -299,6 +299,9 @@ export function mergeEvidenceIntoFacts(
     totalMedPaid = Math.max(extractedMedPaid, intakeMedPaid)
     medChargesIsFloor = true // more bills may exist
   }
+  // A paid figure from bills is 80% of their charges, not a payment any document shows.
+  const medPaidBasis: 'estimated_from_charges' | 'self_reported' | 'none' =
+    totalMedPaid <= 0 ? 'none' : hasExtracted && totalMedPaid === extractedMedPaid && extractedMedPaid > 0 ? 'estimated_from_charges' : 'self_reported'
 
   // --- Discrepancy flag for attorney review ---
   // Only meaningful when both a self-reported number and a documented number exist.
@@ -382,6 +385,7 @@ export function mergeEvidenceIntoFacts(
     evidence_unverified_count: unverifiedUploads,
     med_charges: totalMedCharges,
     med_paid: totalMedPaid,
+    med_paid_basis: medPaidBasis,
     med_charges_source: medSource,
     med_charges_is_floor: medChargesIsFloor,
     med_discrepancy: medDiscrepancy,

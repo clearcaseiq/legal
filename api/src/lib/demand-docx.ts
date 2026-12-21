@@ -46,6 +46,7 @@ import {
   PIPE_RULE,
   SUPER_DEMAND_SUBTITLES,
   SUPER_DEMAND_TEMPLATE,
+  SYNTHETIC_BANNER,
   pipeCells,
 } from './super-demand'
 
@@ -389,22 +390,28 @@ export async function buildDemandLetterDocx(demand: {
   /** Exhibits already planned, e.g. for an export outside a case; otherwise they are planned from the case. */
   planned?: PlannedExhibit[]
 }): Promise<Buffer> {
-  const content = demand.content || ''
+  const synthetic = (demand.content || '').includes(SYNTHETIC_BANNER)
+  // The synthetic marking moves to every page's header; in the body it would displace the letterhead.
+  const content = synthetic ? (demand.content || '').split(/\r?\n/).filter((l) => l.trim() !== SYNTHETIC_BANNER).join('\n').trim() : demand.content || ''
   const isSuper = demand.template === SUPER_DEMAND_TEMPLATE
-  // Every page of a working draft carries the stamp, as the PDF package does.
-  const headers =
-    demand.status === 'DRAFT' && demand.origin !== 'pro_se'
-      ? {
-          default: new Header({
-            children: [
+  // Every page of a working draft carries the stamp, as the PDF package does; a synthetic case carries its marking whatever its status.
+  const stamps = [
+    ...(synthetic ? [SYNTHETIC_BANNER] : []),
+    ...(demand.status === 'DRAFT' && demand.origin !== 'pro_se' ? [DRAFT_STAMP] : []),
+  ]
+  const headers = stamps.length
+    ? {
+        default: new Header({
+          children: stamps.map(
+            (text) =>
               new Paragraph({
                 alignment: AlignmentType.CENTER,
-                children: [new TextRun({ text: DRAFT_STAMP, bold: true, size: 18, color: 'C00000' })],
+                children: [new TextRun({ text, bold: true, size: 18, color: 'C00000' })],
               }),
-            ],
-          }),
-        }
-      : undefined
+          ),
+        }),
+      }
+    : undefined
   const footers = {
     default: new Footer({
       children: [

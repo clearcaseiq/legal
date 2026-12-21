@@ -5466,6 +5466,7 @@
     "damagesSummary": "损害赔偿摘要",
     "medicalCharges": "医疗费用：",
     "medicalPaid": "已付医疗费：",
+    "medicalPaidEstimate": "估算值，并非有记录的付款",
     "wageLoss": "薪资损失：",
     "services": "服务：",
     "insuranceInfo": "保险信息",
