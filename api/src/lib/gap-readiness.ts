@@ -12,6 +12,7 @@ import type { CaseGap, ValueImpact } from './case-intelligence'
 import { resolveTaskWorkKey, taskWorkAlreadyCovered, type TaskIdentitySource } from './task-identity'
 import { GAP_TASK_RULES } from './gap-task-resolution'
 import { parseRequestedDocs } from './document-request-status'
+import { PROOF_FILE_SELECT, proofTierForTitle, provenCategories } from './evidence-proof'
 
 export type GapStatus =
   | 'open'
@@ -307,11 +308,19 @@ export async function findOpenTaskForWork(
 }
 
 const VERIFIED_CLOSE_NOTE = 'Auto-completed — verified '
+const RECEIVED_CLOSE_NOTE = 'Auto-completed — received '
+
+async function provenOnCase(assessmentId: string) {
+  const files = await prisma.evidenceFile
+    .findMany({ where: { assessmentId }, select: PROOF_FILE_SELECT })
+    .catch(() => null)
+  return files ? provenCategories(files as any) : null
+}
 
 /**
- * Reopen tasks this system closed on verified evidence when that evidence is
- * pulled back (a reviewer marks the file "needs follow-up") and no other
- * verified file of the same kind remains. Tasks a person completed stay done.
+ * Reopen tasks this system closed on evidence when that evidence is pulled back
+ * (a reviewer marks the file "needs follow-up") and no other file of the same
+ * kind still proves the task at its tier. Tasks a person completed stay done.
  */
 export async function reopenTasksAfterEvidenceWithdrawn(
   assessmentId: string,
@@ -323,23 +332,27 @@ export async function reopenTasksAfterEvidenceWithdrawn(
     .filter(([, cats]) => cats.includes(cat))
     .map(([key]) => key)
   if (!gapKeys.length) return 0
-  const categories = Array.from(new Set(gapKeys.flatMap((k) => GAP_EVIDENCE_CATEGORIES[k])))
-  const stillVerified = await prisma.evidenceFile
-    .count({ where: { assessmentId, isVerified: true, category: { in: categories } } })
-    .catch(() => 1)
-  if (stillVerified > 0) return 0
+  const proven = await provenOnCase(assessmentId)
+  if (!proven) return 0
 
-  const workKeys = new Set(gapKeys.map((k) => gapWorkKey(k)).filter(Boolean) as string[])
+  const workKeys = new Map(gapKeys.map((k) => [gapWorkKey(k), GAP_EVIDENCE_CATEGORIES[k]] as const).filter(([w]) => w) as Array<[string, string[]]>)
   const done = await prisma.caseTask
     .findMany({
-      where: { assessmentId, mergedIntoId: null, status: 'done', notes: { contains: VERIFIED_CLOSE_NOTE } },
+      where: {
+        assessmentId,
+        mergedIntoId: null,
+        status: 'done',
+        OR: [{ notes: { contains: VERIFIED_CLOSE_NOTE } }, { notes: { contains: RECEIVED_CLOSE_NOTE } }],
+      },
       select: { id: true, title: true, checkpointType: true, notes: true },
     })
     .catch(() => [] as Array<{ id: string; title: string; checkpointType: string | null; notes: string | null }>)
   let reopened = 0
   for (const task of done) {
     const key = resolveTaskWorkKey(task)
-    if (!key || !workKeys.has(key)) continue
+    const cats = key ? workKeys.get(key) : undefined
+    if (!cats) continue
+    if (cats.some((c) => proven[proofTierForTitle(task.title)].has(c))) continue
     const note = `Reopened — ${fileName} was marked as needing follow-up.`
     const updated = await prisma.caseTask
       .updateMany({
@@ -353,33 +366,32 @@ export async function reopenTasksAfterEvidenceWithdrawn(
 }
 
 /**
- * Close AI-generated tasks whose gap is now answered by verified evidence.
- * Received-but-unverified evidence leaves the task open for a person to check.
+ * Close AI-generated tasks whose gap is now answered by evidence at the task's
+ * tier: a collection task by a usable received file, a review task only by a
+ * file someone has verified (evidence-proof.ts).
  */
 export async function closeTasksAnsweredByVerifiedEvidence(assessmentId: string): Promise<number> {
-  const [tasks, files] = await Promise.all([
+  const [tasks, proven] = await Promise.all([
     prisma.caseTask
       .findMany({
         where: { assessmentId, mergedIntoId: null, status: { not: 'done' } },
         select: { id: true, title: true, checkpointType: true, notes: true, taskType: true },
       })
       .catch(() => [] as Array<{ id: string; title: string; checkpointType: string | null; notes: string | null; taskType: string }>),
-    prisma.evidenceFile
-      .findMany({ where: { assessmentId, isVerified: true }, select: { category: true } })
-      .catch(() => [] as Array<{ category: string }>),
+    provenOnCase(assessmentId),
   ])
-  if (!tasks.length || !files.length) return 0
-  const verified = new Set(files.map((f) => String(f.category || '').toLowerCase()))
+  if (!tasks.length || !proven) return 0
   let closed = 0
   for (const [gapKey, categories] of Object.entries(GAP_EVIDENCE_CATEGORIES)) {
-    const hit = categories.find((c) => verified.has(c))
-    if (!hit) continue
     const workKey = gapWorkKey(gapKey)
     for (const task of tasks) {
       const aiGenerated =
         task.taskType === 'coach' || /^Auto-created from (Case Intelligence|AI Case Coach)/.test(task.notes || '')
       if (!aiGenerated || !workKey || resolveTaskWorkKey(task) !== workKey) continue
-      const note = `${VERIFIED_CLOSE_NOTE}${hit.replace(/_/g, ' ')} is on file.`
+      const tier = proofTierForTitle(task.title)
+      const hit = categories.find((c) => proven[tier].has(c))
+      if (!hit) continue
+      const note = `${tier === 'verification' ? VERIFIED_CLOSE_NOTE : RECEIVED_CLOSE_NOTE}${hit.replace(/_/g, ' ')} is on file.`
       const updated = await prisma.caseTask
         .updateMany({
           where: { id: task.id, status: { not: 'done' } },

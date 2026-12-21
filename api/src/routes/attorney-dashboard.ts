@@ -18,7 +18,7 @@ import {
   removeSuggestedDocument,
 } from '../lib/suggested-documents'
 import { ensureLocalCopy, persistUpload } from '../lib/object-storage'
-import { recordCaseChange } from '../lib/data-authority'
+import { reconcileTasksAfterEvent, recordCaseChange } from '../lib/data-authority'
 import { serializeCaseFacts } from '../lib/case-facts'
 import { webUrl } from '../lib/app-url'
 import { taskCreatorName } from '../lib/ai-author'
@@ -215,7 +215,7 @@ import {
 import { closeFirmColleagueOffers } from '../lib/firm-decline'
 import { ALL_FIRM_PERMISSIONS, CASE_ACCESS_PERMISSIONS } from '../lib/firm-roles'
 import { buildAttorneyWorkQueue } from '../lib/attorney-work-queue'
-import { buildReadinessAutomationPlan } from '../lib/readiness-automation'
+import { buildReadinessAutomationPlan, filterPlanForStage } from '../lib/readiness-automation'
 import { exportCaseToConnectionSafe } from '../lib/cms'
 import { applyFirmWorkflowToCase, serializeCaseWorkflow } from '../lib/case-workflow'
 import { adaptExistingCaseWorkflow } from '../lib/workflow-adapt'
@@ -223,6 +223,7 @@ import {
   closeRelatedOpenTasksForWorkflowItem,
   reconcileWorkflowProgress,
   reopenLinkedTasksForWorkflowItem,
+  tasksRelatedToWorkflowItem,
 } from '../lib/workflow-reconcile'
 import {
   syncWorkflowStepTasks,
@@ -339,7 +340,28 @@ import {
 } from '../lib/demand-package-jobs'
 import { sendTransactionalEmail } from '../lib/claims'
 import { extractDemandText } from '../lib/demand-import'
-import { findCoveringTask, objectiveGroupFor, resolveTaskWorkKeys, type TaskIdentitySource } from '../lib/task-identity'
+import { findCoveringTask, objectiveGroupFor, parentForWorkKey, protectedWorkKey, resolveTaskWorkKeys, type TaskIdentitySource } from '../lib/task-identity'
+import { loadWaitingSignals, waitingFor } from '../lib/task-waiting'
+import {
+  checkProtectedCompletion,
+  closesTask,
+  decideProtectedEdit,
+  workflowItemIsProtected,
+  parseDemandAttestation,
+  demandApprovalView,
+  DEMAND_ATTESTATION_STATEMENT,
+} from '../lib/protected-milestones'
+import {
+  amendSolDate,
+  foldSolEvents,
+  solDeadlineEntry,
+  type SolEvent,
+  loadSolEvents,
+  recordSolEvent,
+  recordSolOutcome,
+  restoreSolMonitoring,
+  syncSolCalculation,
+} from '../lib/sol-lifecycle'
 import { carrierLetterFacts, limitVerification, policyIssues } from '../lib/insurance-review'
 import { askCaseAssistant } from '../services/case-assistant'
 import { buildCaseAssistantContext } from '../lib/case-assistant-context'
@@ -3010,7 +3032,10 @@ async function scheduleEscalationAlert(assessmentId: string, task: { title: stri
 
 async function createReadinessTasks(leadId: string, assessmentId: string) {
   const summary = await buildCaseCommandCenter({ assessmentId, leadId })
-  const plan = buildReadinessAutomationPlan(summary)
+  const assessmentFirm = await prisma.assessment
+    .findUnique({ where: { id: assessmentId }, select: { lawFirmId: true, caseStage: true } })
+    .catch(() => null)
+  const plan = filterPlanForStage(buildReadinessAutomationPlan(summary), assessmentFirm?.caseStage)
   // Dedupe against ALL tasks (any status) by work key so readiness does not
   // recreate work the Case Coach (or a completed task) already covers — CP OV/DM.
   const existingTasks = await prisma.caseTask.findMany({
@@ -3024,9 +3049,6 @@ async function createReadinessTasks(leadId: string, assessmentId: string) {
     notes: task.notes,
   }))
   const created: any[] = []
-  const assessmentFirm = await prisma.assessment
-    .findUnique({ where: { id: assessmentId }, select: { lawFirmId: true } })
-    .catch(() => null)
   const sole = await findSoleFirmAttorney(assessmentFirm?.lawFirmId)
   const soleAssignee = applySoleAttorneyAssignee(
     { assignedUserId: null, assignedTo: null, assignedRole: 'attorney' },
@@ -5870,6 +5892,12 @@ router.get('/deadlines', authMiddleware, async (req: any, res) => {
       return s === 'critical' ? 'critical' : s === 'warning' ? 'warning' : 'safe'
     }
 
+    const solEvents: SolEvent[] & Array<{ assessmentId: string }> = await (prisma as any).caseSolEvent
+      .findMany({ where: { assessmentId: { in: assessmentIds } }, orderBy: { createdAt: 'asc' } })
+      .catch(() => [])
+    const solByAssessment = new Map<string, SolEvent[]>()
+    for (const e of solEvents) solByAssessment.set(e.assessmentId, [...(solByAssessment.get(e.assessmentId) ?? []), e])
+
     for (const a of assessments) {
       const leadId = leadByAssessment.get(a.id)
       if (!leadId) continue
@@ -5891,7 +5919,8 @@ router.get('/deadlines', authMiddleware, async (req: any, res) => {
           claimType: a.claimType,
           venueState: a.venueState,
         })
-        if (sol.status !== 'unknown' && sol.expiresAt && typeof sol.daysRemaining === 'number') {
+        const entry = solDeadlineEntry(foldSolEvents(solByAssessment.get(a.id) ?? []), sol, new Date(now))
+        if (entry) {
           items.push({
             id: `sol-${a.id}`,
             kind: 'sol',
@@ -5899,10 +5928,10 @@ router.get('/deadlines', authMiddleware, async (req: any, res) => {
             clientName,
             claimType: a.claimType,
             title: 'Statute of limitations',
-            dueDate: sol.expiresAt.toISOString(),
-            daysRemaining: sol.daysRemaining,
-            severity: severityFor(sol.daysRemaining),
-            note: sol.rule?.notes || null,
+            dueDate: entry.dueDate.toISOString(),
+            daysRemaining: entry.daysRemaining,
+            severity: severityFor(entry.daysRemaining),
+            note: entry.note,
           })
         }
       }
@@ -8710,11 +8739,13 @@ router.post('/leads/:leadId/evidence/:fileId/review', authMiddleware, firmGate('
   try {
     const { leadId, fileId } = req.params
     const { content, status } = req.body || {}
-    const auth = await getAuthorizedLead(req, leadId)
+    // Verifying a document is staff work; only demand approval and the SOL need an attorney.
+    const auth = await getAuthorizedLead(req, leadId, { staffCan: 'documents' })
     if (auth.error) {
       return res.status(auth.error.status).json({ error: auth.error.message })
     }
     const { lead, attorney } = auth
+    const reviewerId = attorney?.id || req.user?.id || null
 
     const file = await prisma.evidenceFile.findFirst({
       where: { id: fileId, assessmentId: lead.assessmentId },
@@ -8729,7 +8760,7 @@ router.post('/leads/:leadId/evidence/:fileId/review', authMiddleware, firmGate('
       where: { id: fileId },
       data: {
         isVerified: reviewed,
-        verifiedBy: reviewed ? attorney.id : null,
+        verifiedBy: reviewed ? reviewerId : null,
         verifiedAt: reviewed ? new Date() : null,
         description: content || undefined
       },
@@ -8749,23 +8780,26 @@ router.post('/leads/:leadId/evidence/:fileId/review', authMiddleware, firmGate('
       }
     })
 
-    if (reviewed) {
-      void syncCaseCoachTasks(lead.assessmentId, { attorneyId: attorney.id, actor: req.user, trigger: 'evidence_verified' })
-    } else if (file.isVerified) {
-      void reopenTasksAfterEvidenceWithdrawn(lead.assessmentId, file.category, file.originalName).catch((e: any) =>
-        logger.warn('Reopen after evidence withdrawn failed', { fileId, error: e?.message }),
-      )
-    }
-
-    if (content && req.user?.id) {
+    // Always recorded: the latest review annotation is how a received file that
+    // was flagged (never verified) is told apart from one nobody has looked at.
+    if (req.user?.id) {
       await prisma.evidenceAnnotation.create({
         data: {
           evidenceFileId: fileId,
           authorId: req.user.id,
-          content,
-          anchor: status || 'reviewed'
+          content: content || (reviewed ? 'Reviewed' : 'Marked as needing follow-up'),
+          anchor: reviewed ? 'reviewed' : 'needs_follow_up'
         }
       }).catch((error: any) => logger.warn('Failed to create evidence review annotation', { error: error?.message, fileId }))
+    }
+
+    if (reviewed) {
+      void syncCaseCoachTasks(lead.assessmentId, { attorneyId: attorney?.id, actor: req.user, trigger: 'evidence_verified' })
+      reconcileTasksAfterEvent(lead.assessmentId, 'evidence_verified')
+    } else {
+      void reopenTasksAfterEvidenceWithdrawn(lead.assessmentId, file.category, file.originalName)
+        .then(() => reconcileTasksAfterEvent(lead.assessmentId, 'evidence_withdrawn'))
+        .catch((e: any) => logger.warn('Reopen after evidence withdrawn failed', { fileId, error: e?.message }))
     }
 
     res.json(updated)
@@ -14035,6 +14069,7 @@ router.get('/leads/:leadId/tasks', authMiddleware, async (req: any, res) => {
     // Pending/declined answer-derived proposals live in a separate accept/decline
     // queue (see /intelligence/question-proposals), not the main Tasks work list.
     const workRecords = records.filter((t) => !isHiddenQuestionProposal(t))
+    const waiting = await loadWaitingSignals(leadId)
 
     res.setHeader('Cache-Control', 'no-store')
     res.json(
@@ -14059,10 +14094,17 @@ router.get('/leads/:leadId/tasks', authMiddleware, async (req: any, res) => {
         const phase = meta?.phaseName ?? inferred?.phaseName ?? null
         const stage = meta?.stageName ?? inferred?.stageName ?? null
         const objectiveKeys = resolveTaskWorkKeys(t)
+        const protectedMilestone = protectedWorkKey(t as any)
+        const parentKeys = protectedMilestone ? [protectedMilestone, ...objectiveKeys] : objectiveKeys
+        const closed = ['completed', 'cancelled', 'skipped'].includes(String(t.status).toLowerCase())
+        const waitingOn = closed ? null : waitingFor(objectiveKeys, waiting)
         return {
           ...t,
           objectiveKey: objectiveKeys[0] ?? null,
           objectiveGroup: objectiveGroupFor(objectiveKeys),
+          parent: parentKeys.map(parentForWorkKey).find(Boolean) ?? null,
+          protectedMilestone,
+          waitingOn: waitingOn ? { ...waitingOn, since: waitingOn.since.toISOString() } : null,
           subtasks: parseSubtasks(t.subtasks),
           workflowPhase: phase,
           workflowPhaseOrder: meta?.phaseOrder ?? inferred?.phaseOrder ?? null,
@@ -14932,6 +14974,41 @@ router.patch('/leads/:leadId/workflow/items/:itemId', authMiddleware, async (req
       }
     }
 
+    // A step is protected by its own title or by any protected task tied to it.
+    const linkedTasks = await prisma.caseTask.findMany({
+      where: { assessmentId: lead.assessmentId, mergedIntoId: null, status: { in: ['open', 'in_progress'] } },
+      select: { id: true, title: true, status: true, notes: true, sourceTemplateStepId: true, checkpointType: true, deadlineType: true, taskType: true },
+    })
+    const stepProtectedKey =
+      protectedWorkKey({ title: String(item.title || '') }) ||
+      tasksRelatedToWorkflowItem({ id: item.id, title: String(item.title || ''), sourceTaskId: item.sourceTaskId }, linkedTasks as any)
+        .map((t: any) => protectedWorkKey(t))
+        .find(Boolean) ||
+      null
+    if (stepProtectedKey && hasTitle && !attorney && protectedWorkKey({ title: body.title }) !== stepProtectedKey) {
+      return res.status(403).json({ error: 'Only an attorney can rename a protected milestone.', code: 'PROTECTED_MILESTONE_IDENTITY' })
+    }
+    let protectedCleared = false
+    let approvalRef: string | null = null
+    if (stepProtectedKey && hasStatus && (status === 'done' || status === 'skipped') && item.status !== status) {
+      const decision = await checkProtectedCompletion(
+        lead.assessmentId,
+        { title: stepProtectedKey === 'sol' ? 'Statute of limitations' : 'Attorney review & approve demand' },
+        Boolean(attorney),
+      )
+      if (!decision.ok) {
+        return res.status(decision.status).json({ error: decision.error, code: decision.code })
+      }
+      if (stepProtectedKey === 'sol') {
+        return res.status(409).json({
+          error: 'Retire the limitations deadline from the SOL panel (suit filed or claim resolved).',
+          code: 'PROTECTED_MILESTONE_SOL_DATE',
+        })
+      }
+      protectedCleared = true
+      approvalRef = decision.demandRef ?? null
+    }
+
     const data: Record<string, unknown> = {}
     if (hasStatus) {
       data.status = status
@@ -14962,6 +15039,8 @@ router.patch('/leads/:leadId/workflow/items/:itemId', authMiddleware, async (req
         lead.assessmentId,
         { id: item.id, title: String(item.title || '') },
         'Workflow step marked done',
+        undefined,
+        { allowProtected: protectedCleared, workRef: approvalRef },
       ).catch(() => undefined)
     } else if (hasStatus && status === 'pending') {
       await reopenLinkedTasksForWorkflowItem(lead.assessmentId, itemId).catch(() => undefined)
@@ -14970,6 +15049,8 @@ router.patch('/leads/:leadId/workflow/items/:itemId', authMiddleware, async (req
         lead.assessmentId,
         { id: item.id, title: String(item.title || '') },
         'Workflow step skipped',
+        undefined,
+        { allowProtected: protectedCleared },
       ).catch(() => undefined)
     }
 
@@ -15178,11 +15259,14 @@ router.delete('/leads/:leadId/workflow/items/:itemId', authMiddleware, async (re
 
     const item = await (prisma as any).caseWorkflowItem.findFirst({
       where: { id: itemId, caseWorkflowId: cw.id },
-      select: { id: true, custom: true },
+      select: { id: true, custom: true, title: true },
     })
     if (!item) return res.status(404).json({ error: 'Step not found' })
     if (!item.custom) {
       return res.status(400).json({ error: 'Only tasks you added can be deleted' })
+    }
+    if (!auth.attorney && protectedWorkKey({ title: item.title })) {
+      return res.status(403).json({ error: 'Only an attorney can remove a protected milestone.', code: 'PROTECTED_MILESTONE_ATTORNEY_ONLY' })
     }
 
     await (prisma as any).caseWorkflowItem.delete({ where: { id: itemId } })
@@ -15261,6 +15345,18 @@ router.delete('/leads/:leadId/workflow', authMiddleware, async (req: any, res) =
     const auth = await getAuthorizedLead(req, leadId, { staffCan: 'manage' })
     if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
     const { lead } = auth
+    if (!auth.attorney) {
+      const pending: Array<{ title: string }> = await (prisma as any).caseWorkflowItem.findMany({
+        where: { caseWorkflow: { assessmentId: lead.assessmentId }, status: { not: 'done' } },
+        select: { title: true },
+      })
+      if (pending.some((i) => protectedWorkKey({ title: i.title }))) {
+        return res.status(403).json({
+          error: 'This workflow still has an open attorney milestone. Only an attorney can remove it.',
+          code: 'PROTECTED_MILESTONE_ATTORNEY_ONLY',
+        })
+      }
+    }
     await (prisma as any).caseWorkflow.deleteMany({ where: { assessmentId: lead.assessmentId } })
     res.json({ ok: true })
   } catch (error: any) {
@@ -15681,6 +15777,28 @@ router.post('/leads/:leadId/tasks', authMiddleware, async (req: any, res) => {
       return res.status(400).json({ error: 'title is required' })
     }
 
+    // A task born closed must clear the same bar as closing one: otherwise a
+    // done "Approve demand" (or a done task linked to the approval step) would
+    // complete the milestone, and a done SOL task would stop the real one being calendared.
+    if (closesTask(status)) {
+      const linkedItem = /^wfitem:(.+)$/.exec(String(sourceTemplateStepId || ''))?.[1]
+      const linkedKey = linkedItem ? await workflowItemIsProtected(lead.assessmentId, linkedItem) : null
+      const decision = await checkProtectedCompletion(
+        lead.assessmentId,
+        linkedKey ? { title: linkedKey === 'sol' ? 'Statute of limitations' : 'Attorney review & approve demand' } : { title, notes, checkpointType, deadlineType, taskType },
+        Boolean(attorney),
+      )
+      if (!decision.ok) {
+        return res.status(decision.status).json({ error: decision.error, code: decision.code })
+      }
+      if (decision.workKey === 'sol') {
+        return res.status(409).json({
+          error: 'Retire the limitations deadline from the SOL panel (suit filed or claim resolved), not by adding a completed task.',
+          code: 'PROTECTED_MILESTONE_SOL_DATE',
+        })
+      }
+    }
+
     // A person is typing this one, so a due date that has already passed is a
     // mistake rather than a historical fact (CP-479). Automated writers that
     // legitimately backdate — the SOL task, case import, task merge — do not
@@ -15943,6 +16061,71 @@ router.patch('/leads/:leadId/tasks/:id', authMiddleware, async (req: any, res) =
       }
     }
 
+    const identityBefore = { ...existing, workKey: (existing as any).workKey ?? null }
+    const identityAfter = {
+      ...identityBefore,
+      ...(title !== undefined ? { title } : {}),
+      ...(notes !== undefined ? { notes } : {}),
+      ...(taskType !== undefined ? { taskType } : {}),
+      ...(checkpointType !== undefined ? { checkpointType } : {}),
+      ...(deadlineType !== undefined ? { deadlineType } : {}),
+      workKey: null,
+    }
+    const editDecision = decideProtectedEdit({
+      before: identityBefore,
+      after: identityAfter,
+      isAttorney: Boolean(auth.attorney),
+      dueDateChanged:
+        dueDate !== undefined &&
+        String(dueDate || '').slice(0, 10) !== (existing.dueDate ? new Date(existing.dueDate).toISOString().slice(0, 10) : ''),
+    })
+    if (!editDecision.ok) {
+      return res.status(editDecision.status).json({ error: editDecision.error, code: editDecision.code })
+    }
+    let protectedClosing: string | null = null
+    let approvalBinding: { workRef: string | null; note: string; attested: boolean; attestedAt: string } | null = null
+    const attestation = parseDemandAttestation(req.body?.approvalAttestation)
+    if (closesTask(status) && !closesTask(existing.status)) {
+      // A task tied to the approval (or SOL) step closes that step too, whatever it is called.
+      const linkedStep = /^wfitem:(.+)$/.exec(String(existing.sourceTemplateStepId || ''))?.[1]
+      const linkedKey =
+        !protectedWorkKey(identityBefore) && linkedStep ? await workflowItemIsProtected(auth.lead.assessmentId, linkedStep) : null
+      const decision = await checkProtectedCompletion(
+        auth.lead.assessmentId,
+        linkedKey ? { title: linkedKey === 'sol' ? 'Statute of limitations' : 'Attorney review & approve demand' } : identityBefore,
+        Boolean(auth.attorney),
+        { attestation },
+      )
+      if (!decision.ok) {
+        return res.status(decision.status).json({ error: decision.error, code: decision.code })
+      }
+      protectedClosing = decision.workKey ?? null
+      if (protectedClosing === 'demand_approve') {
+        const who = actorDisplayName(req) || 'an attorney'
+        const attestedAt = new Date().toISOString()
+        approvalBinding = {
+          workRef: decision.demandRef ?? null,
+          attested: Boolean(decision.attested),
+          attestedAt,
+          note: decision.attested
+            ? `Approval attested by ${who} on ${attestedAt} for ${decision.demandRef} (not audited by the Super Demand quality audit). Reason: ${attestation?.reason}`
+            : `Approved by ${who} for ${decision.demandRef}.`,
+        }
+      }
+    }
+    if (protectedClosing === 'sol') {
+      // Closing the task is not a filing or a resolution. Only those, confirmed by
+      // an attorney in the SOL panel, retire the deadline (and close this task).
+      const lifecycle = await syncSolCalculation(auth.lead.assessmentId)
+      if (!lifecycle.filed && !lifecycle.resolved) {
+        return res.status(409).json({
+          error:
+            'Completing this task does not retire the limitations deadline. Record that suit was filed or the claim resolved from the SOL panel.',
+          code: 'SOL_OUTCOME_REQUIRED',
+        })
+      }
+    }
+
     // Only when the caller is actually changing the date. An already-overdue task
     // — an expired SOL, say — stays editable in every other respect (CP-479).
     const parsedDueDate = dueDate !== undefined ? parseTaskDueDate(dueDate) : null
@@ -15999,10 +16182,41 @@ router.patch('/leads/:leadId/tasks/:id', authMiddleware, async (req: any, res) =
             }
           : {}),
         ...(status === 'done' ? { completedAt: new Date() } : {}),
-        ...(status !== undefined && status !== 'done' ? { completedAt: null } : {})
+        ...(status !== undefined && status !== 'done' ? { completedAt: null } : {}),
+        ...(approvalBinding
+          ? {
+              workRef: approvalBinding.workRef,
+              notes: `${notes !== undefined ? notes || '' : existing.notes || ''}\n${approvalBinding.note}`.trim(),
+            }
+          : {}),
       },
       select: caseTaskSelect
     })
+
+    if (approvalBinding) {
+      await writeAutomationAudit({
+        userId: req.user?.id ?? null,
+        attorneyId: auth.attorney?.id ?? null,
+        action: approvalBinding.attested ? 'demand_approval_attested' : 'demand_approval_task_completed',
+        entityType: 'case_task',
+        entityId: record.id,
+        metadata: {
+          demandRef: approvalBinding.workRef,
+          attestation: approvalBinding.attested
+            ? {
+                statement: DEMAND_ATTESTATION_STATEMENT,
+                statementAccepted: true,
+                reason: attestation?.reason ?? null,
+                attorneyId: auth.attorney?.id ?? null,
+                attorneyName: actorDisplayName(req) || null,
+                userId: req.user?.id ?? null,
+                attestedAt: approvalBinding.attestedAt,
+                qualityAudit: 'not_performed',
+              }
+            : null,
+        },
+      })
+    }
 
     if (status === 'done' && existing.status !== 'done') {
       void recordCaseChange({
@@ -16170,6 +16384,12 @@ router.delete('/leads/:leadId/tasks/:id', authMiddleware, async (req: any, res) 
     })
     if (!existing || existing.assessmentId !== auth.lead.assessmentId) {
       return res.status(404).json({ error: 'Task not found' })
+    }
+    if (protectedWorkKey(existing) && !auth.attorney) {
+      return res.status(403).json({
+        error: 'Only an attorney can remove an attorney milestone.',
+        code: 'PROTECTED_MILESTONE_ATTORNEY_ONLY',
+      })
     }
     const dismissReason = normalizeDismissReason(req.body?.reason ?? req.query?.reason)
     // Soft delete: the row stays so it can be restored from Deleted tasks, and
@@ -16340,6 +16560,17 @@ router.post('/leads/:leadId/tasks/merge', authMiddleware, async (req: any, res) 
     })
 
     const survivorRow = rows.find((t) => t.id === survivorId)!
+    // Merging closes the absorbed rows; judge them by every identifying field.
+    const absorbedProtected = rows.find((t) => t.id !== survivorId && protectedWorkKey(t as any))
+    if (absorbedProtected) {
+      const survivorKey = protectedWorkKey(survivorRow as any)
+      if (!auth.attorney || survivorKey !== protectedWorkKey(absorbedProtected as any)) {
+        return res.status(auth.attorney ? 409 : 403).json({
+          error: `"${absorbedProtected.title}" is an attorney milestone and can only be merged by an attorney into a task for the same milestone.`,
+          code: 'protected_milestone',
+        })
+      }
+    }
     const survivor = toMergeable(survivorRow)
     const absorbed = rows.filter((t) => t.id !== survivorId).map(toMergeable)
 
@@ -16893,6 +17124,7 @@ router.post('/leads/:leadId/tasks/sol', authMiddleware, async (req: any, res) =>
       where: {
         assessmentId: lead.assessmentId,
         mergedIntoId: null,
+        status: { in: ['open', 'in_progress'] },
         OR: [{ deadlineType: 'sol' }, { taskType: 'statute' }],
       },
       select: caseTaskSelect,
@@ -16902,7 +17134,16 @@ router.post('/leads/:leadId/tasks/sol', authMiddleware, async (req: any, res) =>
     }
 
     const sol = calculateSOL(incidentDate, { state: venueState }, claimType)
-    const status = getSOLStatus(sol.daysRemaining)
+    // Calendar the date in force: an attorney's verified or corrected date wins over the rules.
+    const lifecycle = await syncSolCalculation(lead.assessmentId)
+    if (lifecycle.filed || lifecycle.resolved) {
+      return res.status(409).json({
+        error: lifecycle.filed ? 'Suit has been filed; the limitations deadline is satisfied.' : 'The limitations deadline was retired when the claim was resolved.',
+        code: 'SOL_RETIRED',
+      })
+    }
+    const dueDate = lifecycle.effectiveDate ?? sol.expiresAt
+    const status = getSOLStatus(Math.ceil((dueDate.getTime() - Date.now()) / 86_400_000))
     const { formatClaimType } = await import('../lib/claim-types')
     const title = `Statute of limitations (${venueState} • ${formatClaimType(claimType)})`
     const record = await prisma.caseTask.create({
@@ -16911,13 +17152,21 @@ router.post('/leads/:leadId/tasks/sol', authMiddleware, async (req: any, res) =>
         title,
         taskType: 'statute',
         deadlineType: 'sol',
-        dueDate: sol.expiresAt,
+        dueDate,
         priority: status === 'critical' ? 'high' : status === 'warning' ? 'medium' : 'low',
         escalationLevel: status === 'critical' ? 'critical' : status === 'warning' ? 'warning' : 'none',
         notes: sol.rule?.notes || 'Calendared from incident date, venue, and claim type.',
       },
       select: caseTaskSelect
     })
+    await recordSolEvent(lead.assessmentId, {
+      kind: 'calendared',
+      solDate: dueDate,
+      actorRole: auth.attorney ? 'attorney' : 'staff',
+      actorId: req.user?.id ?? null,
+      actorName: actorDisplayName(req),
+      basis: lifecycle.verified ? 'Attorney-verified date' : 'Calculated date, not yet verified by an attorney',
+    }).catch((e: any) => logger.warn('Recording SOL calendaring failed', { leadId, error: e?.message }))
 
     await scheduleTaskReminder(lead.assessmentId, {
       title: record.title,
@@ -16934,6 +17183,128 @@ router.post('/leads/:leadId/tasks/sol', authMiddleware, async (req: any, res) =>
   } catch (error: any) {
     logger.error('Failed to create SOL task', { error: error.message })
     res.status(500).json({ error: 'Failed to create SOL task' })
+  }
+})
+
+function actorDisplayName(req: any): string | null {
+  const name = [req.user?.firstName, req.user?.lastName].filter(Boolean).join(' ').trim()
+  return name || req.user?.email || null
+}
+
+function parseSolDate(value: unknown): Date | null {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(value)) return null
+  const date = new Date(value.length === 10 ? `${value}T12:00:00.000Z` : value)
+  return Number.isNaN(date.getTime()) ? null : date
+}
+
+async function solResponse(assessmentId: string) {
+  const lifecycle = await syncSolCalculation(assessmentId)
+  const events = await loadSolEvents(assessmentId)
+  return { lifecycle, events: [...events].reverse() }
+}
+
+// SOL lifecycle: what the rules calculated, what an attorney verified or
+// corrected, when it was calendared, and how it ended — with full history.
+router.get('/leads/:leadId/sol', authMiddleware, async (req: any, res) => {
+  try {
+    const auth = await getAuthorizedLead(req, req.params.leadId, { allowFirmMember: true, caseInHand: true })
+    if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
+    res.json(await solResponse(auth.lead.assessmentId))
+  } catch (error: any) {
+    logger.error('Failed to load SOL lifecycle', { error: error.message })
+    res.status(500).json({ error: 'Failed to load the limitations history' })
+  }
+})
+
+/** The demand approval step: its state, why, and whether this user may attest. Read-only. */
+router.get('/leads/:leadId/demand-approval', authMiddleware, async (req: any, res) => {
+  try {
+    const auth = await getAuthorizedLead(req, req.params.leadId, { allowFirmMember: true, caseInHand: true })
+    if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
+    const view = await demandApprovalView(auth.lead.assessmentId)
+    const attested = view.ref
+      ? await prisma.auditLog
+          .findFirst({
+            where: { action: 'demand_approval_attested', metadata: { contains: `"demandRef":"${view.ref}"` } },
+            orderBy: { createdAt: 'desc' },
+            select: { metadata: true, createdAt: true },
+          })
+          .catch(() => null)
+      : null
+    let attestation: Record<string, unknown> | null = null
+    try {
+      attestation = attested?.metadata ? JSON.parse(attested.metadata)?.attestation ?? null : null
+    } catch {
+      attestation = null
+    }
+    res.json({ ...view, canAttest: Boolean(auth.attorney) && view.attestable, attestation })
+  } catch (error: any) {
+    logger.error('Failed to load demand approval', { error: error.message })
+    res.status(500).json({ error: 'Failed to load the demand approval' })
+  }
+})
+
+router.post('/leads/:leadId/sol/:action', authMiddleware, async (req: any, res) => {
+  try {
+    const action = String(req.params.action)
+    if (!['verify', 'correct', 'resolve'].includes(action)) return res.status(404).json({ error: 'Unknown SOL action' })
+    const auth = await getAuthorizedLead(req, req.params.leadId, { staffCan: 'manage' })
+    if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
+    if (!auth.attorney) {
+      return res.status(403).json({
+        error: 'Only an attorney can verify, correct or retire the limitations deadline.',
+        code: 'PROTECTED_MILESTONE_ATTORNEY_ONLY',
+      })
+    }
+    const assessmentId = auth.lead.assessmentId
+    const actor = { actorRole: 'attorney' as const, actorId: req.user?.id ?? null, actorName: actorDisplayName(req) }
+    const before = await syncSolCalculation(assessmentId)
+    const reason = String(req.body?.reason || '').trim()
+
+    if (action === 'verify') {
+      const date = req.body?.solDate ? parseSolDate(req.body.solDate) : before.calculatedDate
+      if (!date) return res.status(400).json({ error: 'There is no calculated date to verify; enter the date you rely on.' })
+      if (before.calculatedDate && date.toISOString().slice(0, 10) !== before.calculatedDate.toISOString().slice(0, 10) && !reason) {
+        return res.status(400).json({ error: 'Explain why the verified date differs from the calculated one.' })
+      }
+      await amendSolDate(assessmentId, { kind: 'verified', solDate: date, reason: reason || null, basis: req.body?.basis ?? null, ...actor })
+    } else if (action === 'correct') {
+      const date = parseSolDate(req.body?.solDate)
+      if (!date) return res.status(400).json({ error: 'Enter the corrected limitations date (YYYY-MM-DD).' })
+      if (!reason) return res.status(400).json({ error: 'A correction needs a reason.' })
+      await amendSolDate(assessmentId, { kind: 'corrected', solDate: date, reason, basis: req.body?.basis ?? null, ...actor })
+    } else {
+      const kind = req.body?.outcome === 'filed' ? 'filed' : req.body?.outcome === 'resolved' ? 'resolved' : null
+      if (!kind) return res.status(400).json({ error: "outcome must be 'filed' or 'resolved'" })
+      if (kind === 'resolved' && !reason) return res.status(400).json({ error: 'Say how the claim was resolved.' })
+      await recordSolOutcome(assessmentId, { kind, reason: reason || null, ...actor })
+    }
+
+    await writeAutomationAudit({
+      userId: req.user?.id ?? null,
+      attorneyId: auth.attorney.id,
+      action: `sol_${action === 'resolve' ? 'retired' : action === 'verify' ? 'verified' : 'corrected'}`,
+      entityType: 'case_sol',
+      entityId: assessmentId,
+      metadata: {
+        previousDate: before.effectiveDate?.toISOString() ?? null,
+        solDate: req.body?.solDate ?? null,
+        outcome: req.body?.outcome ?? null,
+        reason: reason || null,
+      },
+    })
+    void recordCaseChange({
+      assessmentId,
+      source: 'attorney',
+      action: `sol_${action}`,
+      entityType: 'sol',
+      summary: `Statute of limitations ${action === 'verify' ? 'verified' : action === 'correct' ? 'corrected' : 'retired'}`,
+      actor: { type: 'attorney', id: req.user?.id ?? null, label: actor.actorName },
+    })
+    res.json(await solResponse(assessmentId))
+  } catch (error: any) {
+    logger.error('SOL lifecycle action failed', { error: error.message, action: req.params.action })
+    res.status(500).json({ error: 'Failed to update the limitations deadline' })
   }
 })
 
@@ -19779,6 +20150,14 @@ router.post(
         : 0
       const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 200) || null : null
       const markSent = req.body?.markSent === 'true' || req.body?.markSent === true
+      // Only an attorney may say a demand went out. Even then an imported letter never
+      // satisfies the approval gate (see letterApprovalState): approval needs a written attestation.
+      if (markSent && !auth.attorney) {
+        return res.status(403).json({
+          error: 'Only an attorney can record a demand as already sent. Import it as a draft instead.',
+          code: 'PROTECTED_MILESTONE_ATTORNEY_ONLY',
+        })
+      }
       const sentAt = markSent ? (req.body?.sentAt ? new Date(req.body.sentAt) : new Date()) : null
       const actorName = requestActorName(req.user)
 
@@ -20275,6 +20654,7 @@ router.post('/leads/:leadId/demand-letters/:demandId/finalize', authMiddleware, 
       entityId: letter.id,
       metadata: { leadId: lead.id, auditId: release.auditId, draftHash: release.draftHash, sourceHash: release.sourceHash },
     })
+    reconcileTasksAfterEvent(lead.assessmentId, 'demand_finalized')
 
     res.json(serializeDemandLetter(letter))
   } catch (error: any) {
@@ -20781,6 +21161,16 @@ router.post('/leads/:leadId/close', authMiddleware, firmGate('manage'), async (r
       summary: reason ? `Case closed (${reason.replace(/_/g, ' ')})` : 'Case closed',
       actor: { type: 'user', id: req.user?.id ?? null, label: requestActorName(req.user) },
     })
+    // Closing a case says nothing about the claim's limitations period (a referral
+    // or a withdrawal leaves it running), so this is a report for an attorney to
+    // confirm in the SOL panel, never a retirement.
+    await recordSolOutcome(lead.assessmentId, {
+      kind: 'resolved',
+      actorRole: 'system',
+      actorId: req.user?.id ?? null,
+      actorName: requestActorName(req.user),
+      reason: reason ? `Case closed (${reason.replace(/_/g, ' ')})` : 'Case closed',
+    }).catch((e: any) => logger.warn('Recording SOL resolution on close failed', { leadId: req.params.leadId, error: e?.message }))
     const stage = await syncCaseStage(lead.assessmentId, { source: 'attorney', force: true })
     // The client hears "settled" only when the attorney said so. Best-effort;
     // never block the close.
@@ -20813,6 +21203,27 @@ router.post('/leads/:leadId/reopen', authMiddleware, firmGate('manage'), async (
       where: { id: lead.assessmentId },
       data: { status: 'retained', closedAt: null },
     })
+    try {
+      await syncSolCalculation(lead.assessmentId)
+      const { reopenedTaskIds } = await restoreSolMonitoring(lead.assessmentId, {
+        actorRole: auth.attorney ? 'attorney' : 'staff',
+        actorId: req.user?.id ?? null,
+        actorName: requestActorName(req.user),
+      })
+      if (reopenedTaskIds.length) {
+        const solTasks = await prisma.caseTask.findMany({
+          where: { id: { in: reopenedTaskIds } },
+          select: { title: true, dueDate: true, reminderAt: true, escalationLevel: true },
+        })
+        for (const t of solTasks) {
+          const reminderAt = t.reminderAt && t.reminderAt.getTime() > Date.now() ? t.reminderAt : null
+          await scheduleTaskReminder(lead.assessmentId, { title: t.title, dueDate: t.dueDate, reminderAt })
+          await scheduleEscalationAlert(lead.assessmentId, { title: t.title, dueDate: t.dueDate, escalationLevel: t.escalationLevel ?? undefined })
+        }
+      }
+    } catch (e: any) {
+      logger.warn('Restoring SOL monitoring on reopen failed', { leadId: req.params.leadId, error: e?.message })
+    }
     const stage = await reopenCaseStage(lead.assessmentId, { source: 'attorney' })
     res.json({ ok: true, caseStage: stage })
   } catch (error: any) {
@@ -20838,6 +21249,15 @@ router.post('/leads/:leadId/litigation', authMiddleware, firmGate('manage'), asy
       actorId: req.user?.id ?? null,
       actorName: requestActorName(req.user),
     })
+    if (status === 'filed') {
+      await recordSolOutcome(lead.assessmentId, {
+        kind: 'filed',
+        actorRole: auth.attorney ? 'attorney' : 'staff',
+        actorId: req.user?.id ?? null,
+        actorName: requestActorName(req.user),
+        reason: `Complaint filed${result.filedAt ? ` ${new Date(result.filedAt).toISOString().slice(0, 10)}` : ''}`,
+      }).catch((e: any) => logger.warn('Recording SOL filing failed', { leadId: req.params.leadId, error: e?.message }))
+    }
     res.json({ ...result, label: LITIGATION_LABELS[status] })
   } catch (error: any) {
     logger.error('Failed to set litigation status', { error: error.message, leadId: req.params.leadId })

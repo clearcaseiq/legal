@@ -13,6 +13,7 @@ import { resolveLlmPlanningCandidates, llmChatCompleteWithFallback } from './llm
 import { recordAiRun } from './ai-run'
 import { prisma } from './prisma'
 import { syncWorkflowStepTasks } from './workflow-step-tasks'
+import { protectedWorkKey } from './task-identity'
 import { withLlmSubject } from './llm-deidentify'
 import { loadLlmSubject } from './llm-subject'
 
@@ -132,7 +133,7 @@ function addDays(date: Date, days: number): Date {
 export function isProtectedWorkflowStep(item: Pick<WorkflowItemDraft, 'title' | 'required' | 'stepType'>): boolean {
   if (item.stepType === 'ai_milestone') return true
   if (item.required) return true
-  return PROTECTED_TITLE_RE.test(item.title || '')
+  return PROTECTED_TITLE_RE.test(item.title || '') || Boolean(protectedWorkKey({ title: item.title }))
 }
 
 function normTitle(t: string): string {
