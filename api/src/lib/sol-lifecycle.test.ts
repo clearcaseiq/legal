@@ -7,7 +7,7 @@ const prismaMock = vi.hoisted(() => ({
 }))
 vi.mock('./prisma', () => ({ prisma: prismaMock }))
 
-import { foldSolEvents, recordSolOutcome, solDeadlineEntry, type SolEvent } from './sol-lifecycle'
+import { amendSolDate, foldSolEvents, recordSolOutcome, restoreSolMonitoring, solDeadlineEntry, type SolEvent } from './sol-lifecycle'
 
 let clock = 0
 const at = () => new Date(Date.UTC(2026, 0, 1) + clock++ * 60_000)
@@ -95,15 +95,33 @@ describe('SOL lifecycle stages', () => {
     expect(s.stage).toBe('verified')
   })
 
-  it('staff can record a filing or resolution but an attorney must confirm it', () => {
-    const s = foldSolEvents([ev('verified', { solDate: d('2028-03-10') }), ev('resolved', { actorRole: 'staff', actorName: 'Pat Clerk' })])
-    expect(s).toMatchObject({ stage: 'resolved', outcomeNeedsAttorney: true })
+  it.each(['staff', 'system'])('a filing or resolution recorded by %s is a report: the deadline stays live', (role) => {
+    for (const kind of ['filed', 'resolved']) {
+      const s = foldSolEvents([ev('verified', { solDate: d('2028-03-10') }), ev(kind, { actorRole: role, actorName: 'Pat Clerk' })])
+      expect(s).toMatchObject({ stage: 'verified', filed: null, resolved: null, outcomeNeedsAttorney: true })
+      expect(s.reportedOutcome).toMatchObject({ kind, by: 'Pat Clerk' })
+      expect(ymd(s.effectiveDate)).toBe('2028-03-10')
+    }
+  })
+
+  it('verification, calendaring and correction never retire the deadline', () => {
+    const s = foldSolEvents([
+      ev('calculated', { solDate: d('2028-03-10') }),
+      ev('verified', { solDate: d('2028-03-10') }),
+      ev('calendared', { solDate: d('2028-03-10'), actorRole: 'staff' }),
+      ev('corrected', { solDate: d('2028-04-10'), reason: 'r' }),
+      ev('calendared', { solDate: d('2028-04-10'), actorRole: 'attorney' }),
+    ])
+    expect(s).toMatchObject({ filed: null, resolved: null, reportedOutcome: null, stage: 'calendared' })
   })
 
   it('reopening a resolved case restores the deadline; filing stays filed', () => {
     const base = [ev('verified', { solDate: d('2028-03-10') }), ev('resolved')]
     expect(foldSolEvents([...base, ev('reopened')]).stage).toBe('verified')
     expect(foldSolEvents([ev('verified', { solDate: d('2028-03-10') }), ev('filed'), ev('reopened')]).stage).toBe('filed')
+    // A pending report of resolution (a closed case) is cleared by reopening, too.
+    const closed = [ev('verified', { solDate: d('2028-03-10') }), ev('resolved', { actorRole: 'system' })]
+    expect(foldSolEvents([...closed, ev('reopened')])).toMatchObject({ reportedOutcome: null, outcomeNeedsAttorney: false })
   })
 
   it('order is by time, not by array position', () => {
@@ -154,6 +172,83 @@ describe('recording a filing or resolution', () => {
     prismaMock.caseSolEvent.findMany.mockResolvedValue([ev('verified', { solDate: d('2028-03-10') }), ev('filed')])
     prismaMock.caseTask.findMany.mockResolvedValue([])
     await recordSolOutcome('a-1', { kind: 'filed', actorRole: 'attorney' })
+    expect(prismaMock.caseSolEvent.create).not.toHaveBeenCalled()
+  })
+
+  it('closing a case only reports a resolution: the SOL task stays open', async () => {
+    const s = await recordSolOutcome('a-1', { kind: 'resolved', actorRole: 'system', actorName: 'Jordan Avery', reason: 'Case closed (referred out)' })
+    expect(s).toMatchObject({ stage: 'verified', outcomeNeedsAttorney: true })
+    expect(prismaMock.caseTask.updateMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('correcting the date', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    prismaMock.caseSolEvent.create.mockImplementation(async ({ data }: any) => ({ ...data, createdAt: at() }))
+    prismaMock.caseTask.findMany.mockResolvedValue([{ id: 'sol-task', notes: '', dueDate: d('2028-03-10') }])
+  })
+
+  it('records the previous date read under the lock, and moves the task to the effective date', async () => {
+    prismaMock.caseSolEvent.findMany.mockResolvedValue([ev('calculated', { solDate: d('2028-03-10') })])
+    const s = await amendSolDate('a-1', { kind: 'corrected', solDate: d('2027-12-01'), reason: 'Gov claim', actorRole: 'attorney', actorName: 'Jordan Avery' })
+    expect(prismaMock.caseSolEvent.create.mock.calls[0]![0].data).toMatchObject({ kind: 'corrected', previousSolDate: d('2028-03-10') })
+    expect(ymd(s.effectiveDate)).toBe('2027-12-01')
+    expect(prismaMock.caseTask.update.mock.calls[0]![0].data.dueDate).toEqual(d('2027-12-01'))
+  })
+
+  it('serializes through the case lock when a transaction client is available', async () => {
+    const order: string[] = []
+    ;(prismaMock as any).$transaction = vi.fn(async (fn: any) => {
+      order.push('lock')
+      const r = await fn({ $executeRaw: vi.fn() })
+      order.push('unlock')
+      return r
+    })
+    prismaMock.caseSolEvent.findMany.mockImplementation(async () => {
+      order.push('read')
+      return []
+    })
+    await amendSolDate('a-1', { kind: 'verified', solDate: d('2028-03-10'), actorRole: 'attorney' })
+    expect(order).toEqual(['lock', 'read', 'unlock'])
+    delete (prismaMock as any).$transaction
+  })
+})
+
+describe('reopening a case', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    prismaMock.caseSolEvent.create.mockImplementation(async ({ data }: any) => ({ ...data, createdAt: at() }))
+  })
+
+  it('puts the SOL task the resolution closed back on the docket at the date in force', async () => {
+    prismaMock.caseSolEvent.findMany.mockResolvedValue([
+      ev('corrected', { solDate: d('2028-06-01'), reason: 'r' }),
+      ev('resolved', { reason: 'Settled' }),
+    ])
+    prismaMock.caseTask.findMany.mockResolvedValue([
+      { id: 'sol-task', notes: 'Due\nDeadline satisfied — claim resolved without suit (recorded by Jordan Avery).', dueDate: d('2028-03-10') },
+      { id: 'other-sol', notes: 'Completed by hand long ago', dueDate: d('2028-03-10') },
+    ])
+    const { lifecycle, reopenedTaskIds } = await restoreSolMonitoring('a-1', { actorRole: 'attorney', actorName: 'Jordan Avery' })
+    expect(lifecycle.stage).toBe('verified')
+    expect(reopenedTaskIds).toEqual(['sol-task'])
+    const data = prismaMock.caseTask.update.mock.calls[0]![0].data
+    expect(data).toMatchObject({ status: 'open', completedAt: null, dueDate: d('2028-06-01') })
+    expect(data.notes).toMatch(/Deadline satisfied[\s\S]*Case reopened — limitations deadline back on the docket for 2028-06-01/)
+  })
+
+  it('leaves a filed case filed', async () => {
+    prismaMock.caseSolEvent.findMany.mockResolvedValue([ev('verified', { solDate: d('2028-03-10') }), ev('filed'), ev('resolved')])
+    const { reopenedTaskIds } = await restoreSolMonitoring('a-1', { actorRole: 'attorney' })
+    expect(reopenedTaskIds).toEqual([])
+    expect(prismaMock.caseSolEvent.create).not.toHaveBeenCalled()
+  })
+
+  it('does nothing for a case that was never resolved', async () => {
+    prismaMock.caseSolEvent.findMany.mockResolvedValue([ev('verified', { solDate: d('2028-03-10') })])
+    const { reopenedTaskIds } = await restoreSolMonitoring('a-1', { actorRole: 'staff' })
+    expect(reopenedTaskIds).toEqual([])
     expect(prismaMock.caseSolEvent.create).not.toHaveBeenCalled()
   })
 })

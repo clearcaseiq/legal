@@ -13,7 +13,9 @@
  * Every step is a row in case_sol_events; rows are never edited, so the
  * history of who relied on which date, and why it changed, is complete.
  * Calculation and calendaring are routine; verification, correction and
- * retiring the deadline are the attorney's.
+ * retiring the deadline are the attorney's. A filing or resolution recorded by
+ * anyone else (staff, or the system when a case is closed) is only a report:
+ * the deadline stays live until an attorney confirms it.
  */
 import { prisma } from './prisma'
 import { logger } from './logger'
@@ -51,9 +53,12 @@ export type SolLifecycle = {
   calendared: (Stamp & { date: Date }) | null
   /** Docketed date no longer matches the effective date. */
   calendarStale: boolean
+  /** Attorney-confirmed filing. Only this, or `resolved`, retires the deadline. */
   filed: Stamp | null
+  /** Attorney-confirmed resolution without suit. */
   resolved: Stamp | null
-  /** Filing or resolution recorded, but by staff: an attorney still has to confirm. */
+  /** A filing or resolution reported by someone other than an attorney, not yet confirmed. */
+  reportedOutcome: (Stamp & { kind: 'filed' | 'resolved' }) | null
   outcomeNeedsAttorney: boolean
 }
 
@@ -68,6 +73,7 @@ export function foldSolEvents(events: SolEvent[]): SolLifecycle {
   let calendared: SolLifecycle['calendared'] = null
   let filed: Stamp | null = null
   let resolved: Stamp | null = null
+  let reported: SolLifecycle['reportedOutcome'] = null
 
   for (const e of sorted) {
     const stamp: Stamp = { at: new Date(e.createdAt), by: e.actorName ?? null, role: String(e.actorRole), reason: e.reason ?? null }
@@ -90,14 +96,19 @@ export function foldSolEvents(events: SolEvent[]): SolLifecycle {
         if (date) calendared = { ...stamp, date }
         break
       case 'filed':
-        filed = stamp
-        break
       case 'resolved':
-        resolved = stamp
+        if (stamp.role !== 'attorney') {
+          if (!(e.kind === 'filed' ? filed : resolved)) reported = { ...stamp, kind: e.kind }
+        } else {
+          if (e.kind === 'filed') filed = stamp
+          else resolved = stamp
+          reported = null
+        }
         break
       case 'reopened':
         // The case came back; the resolution stays in the history but no longer retires the deadline.
         resolved = null
+        if (reported?.kind === 'resolved') reported = null
         break
     }
   }
@@ -127,7 +138,6 @@ export function foldSolEvents(events: SolEvent[]): SolLifecycle {
             ? 'calculated'
             : 'uncalculated'
 
-  const outcome = resolved || filed
   return {
     stage,
     calculatedDate: calculated,
@@ -139,7 +149,8 @@ export function foldSolEvents(events: SolEvent[]): SolLifecycle {
     calendarStale,
     filed,
     resolved,
-    outcomeNeedsAttorney: Boolean(outcome && outcome.role !== 'attorney'),
+    reportedOutcome: reported,
+    outcomeNeedsAttorney: Boolean(reported),
   }
 }
 
@@ -160,12 +171,31 @@ export function solDeadlineEntry(
   const daysRemaining = attorneyDate
     ? Math.ceil((attorneyDate.getTime() - now.getTime()) / 86_400_000)
     : rules.daysRemaining ?? Math.ceil((dueDate.getTime() - now.getTime()) / 86_400_000)
-  const note = life.needsReverification
-    ? 'Case facts changed since the attorney verified this date; re-verify.'
-    : attorneyDate
-      ? `${life.dateSource === 'corrected' ? 'Corrected' : 'Verified'} by ${life.verified?.by || 'attorney'}`
-      : rules.rule?.notes || null
+  const note = life.reportedOutcome
+    ? `${life.reportedOutcome.kind === 'filed' ? 'Suit filed' : 'Claim resolved'} reported by ${life.reportedOutcome.by || 'staff'}; an attorney must confirm before the deadline is retired.`
+    : life.needsReverification
+      ? 'Case facts changed since the attorney verified this date; re-verify.'
+      : attorneyDate
+        ? `${life.dateSource === 'corrected' ? 'Corrected' : 'Verified'} by ${life.verified?.by || 'attorney'}`
+        : rules.rule?.notes || null
   return { dueDate, daysRemaining, note }
+}
+
+/**
+ * Serialize SOL writes for one case across API processes. Two attorneys
+ * correcting at once would otherwise both read the same "previous" date, and
+ * their task updates could land in the opposite order from their events.
+ */
+export async function withSolLock<T>(assessmentId: string, fn: () => Promise<T>): Promise<T> {
+  const client = prisma as any
+  if (typeof client.$transaction !== 'function') return fn()
+  return client.$transaction(
+    async (tx: any) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`sol:${assessmentId}`}))`
+      return fn()
+    },
+    { maxWait: 20_000, timeout: 30_000 },
+  )
 }
 
 export async function loadSolEvents(assessmentId: string): Promise<SolEvent[]> {
@@ -265,18 +295,66 @@ export async function applySolDateToTasks(assessmentId: string, date: Date, note
   return tasks.map((t) => t.id)
 }
 
+type SolActor = { actorRole: SolActorRole; actorId?: string | null; actorName?: string | null }
+
 /**
- * Suit filed or the claim resolved. An attorney's record retires the SOL task;
- * a staff record leaves it open with a note, for an attorney to confirm.
+ * An attorney verifying or correcting the date. Runs under the case's SOL lock;
+ * `previousSolDate` is read inside it, and the docketed task is moved to the
+ * date the whole history now gives, not merely the one this request asked for.
+ */
+export async function amendSolDate(
+  assessmentId: string,
+  change: { kind: 'verified' | 'corrected'; solDate: Date; reason?: string | null; basis?: string | null } & SolActor,
+): Promise<SolLifecycle> {
+  return withSolLock(assessmentId, async () => {
+    const events = await loadSolEvents(assessmentId)
+    const before = foldSolEvents(events)
+    const { kind, solDate, reason, basis, ...actor } = change
+    events.push(
+      await recordSolEvent(assessmentId, {
+        kind,
+        solDate,
+        previousSolDate: before.effectiveDate,
+        reason: reason ?? null,
+        basis: basis ?? null,
+        ...actor,
+      }),
+    )
+    const after = foldSolEvents(events)
+    if (after.effectiveDate) {
+      const who = actor.actorName || 'an attorney'
+      const note =
+        kind === 'verified'
+          ? `Limitations date verified by ${who}: ${day(after.effectiveDate)}.`
+          : `Limitations date corrected by ${who} from ${day(before.effectiveDate) ?? 'none'} to ${day(after.effectiveDate)}: ${reason}`
+      await applySolDateToTasks(assessmentId, after.effectiveDate, note)
+    }
+    return after
+  })
+}
+
+/**
+ * Suit filed or the claim resolved. Only an attorney's record retires the
+ * deadline and closes the SOL task. Anyone else's (staff, or the system when a
+ * case is closed) is a report: the task stays open with a note, and monitoring
+ * continues until an attorney confirms.
  */
 export async function recordSolOutcome(
   assessmentId: string,
-  outcome: { kind: 'filed' | 'resolved'; actorRole: SolActorRole; actorId?: string | null; actorName?: string | null; reason?: string | null },
+  outcome: { kind: 'filed' | 'resolved'; reason?: string | null } & SolActor,
+): Promise<SolLifecycle> {
+  return withSolLock(assessmentId, () => recordSolOutcomeLocked(assessmentId, outcome))
+}
+
+async function recordSolOutcomeLocked(
+  assessmentId: string,
+  outcome: { kind: 'filed' | 'resolved'; reason?: string | null } & SolActor,
 ): Promise<SolLifecycle> {
   const events = await loadSolEvents(assessmentId)
   const before = foldSolEvents(events)
-  const already = outcome.kind === 'filed' ? before.filed : before.resolved
-  if (!already || (already.role !== 'attorney' && outcome.actorRole === 'attorney')) {
+  const confirmed = outcome.kind === 'filed' ? before.filed : before.resolved
+  const alreadyReported = before.reportedOutcome?.kind === outcome.kind
+  if (!confirmed && (outcome.actorRole === 'attorney' || !alreadyReported)) {
     events.push(await recordSolEvent(assessmentId, { ...outcome }))
   }
   const after = foldSolEvents(events)
@@ -300,4 +378,51 @@ export async function recordSolOutcome(
     }
   }
   return after
+}
+
+const RETIRED_NOTE_RE = /Deadline satisfied — claim resolved without suit/
+
+/**
+ * A closed case came back. Record the reopening, put the SOL task that the
+ * resolution closed back on the docket at the date now in force, and return it
+ * so the caller can reschedule its reminders. A filing is not undone by
+ * reopening: suit was still filed.
+ */
+export async function restoreSolMonitoring(
+  assessmentId: string,
+  actor: SolActor,
+): Promise<{ lifecycle: SolLifecycle; reopenedTaskIds: string[] }> {
+  return withSolLock(assessmentId, async () => {
+    const events = await loadSolEvents(assessmentId)
+    const before = foldSolEvents(events)
+    const hadResolution = Boolean(before.resolved || before.reportedOutcome?.kind === 'resolved')
+    if (!hadResolution || before.filed) return { lifecycle: before, reopenedTaskIds: [] }
+    events.push(await recordSolEvent(assessmentId, { kind: 'reopened', reason: 'Case reopened', ...actor }))
+    const after = foldSolEvents(events)
+    const closed = await prisma.caseTask.findMany({
+      where: {
+        assessmentId,
+        mergedIntoId: null,
+        status: { in: ['done', 'completed'] },
+        OR: [{ deadlineType: 'sol' }, { taskType: 'statute' }],
+      },
+      select: { id: true, notes: true, dueDate: true },
+    })
+    const reopenedTaskIds: string[] = []
+    for (const task of closed) {
+      if (!RETIRED_NOTE_RE.test(String(task.notes || ''))) continue
+      const date = after.effectiveDate ?? task.dueDate
+      await prisma.caseTask.update({
+        where: { id: task.id },
+        data: {
+          status: 'open',
+          completedAt: null,
+          dueDate: date,
+          notes: `${task.notes || ''}\nCase reopened — limitations deadline back on the docket${date ? ` for ${day(date)}` : ''}.`.trim(),
+        },
+      })
+      reopenedTaskIds.push(task.id)
+    }
+    return { lifecycle: after, reopenedTaskIds }
+  })
 }

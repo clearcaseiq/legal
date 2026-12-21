@@ -23,22 +23,83 @@ export function closesTask(status: unknown): boolean {
 export type ProtectedCode =
   | 'PROTECTED_MILESTONE_ATTORNEY_ONLY'
   | 'PROTECTED_MILESTONE_GATE'
+  | 'PROTECTED_MILESTONE_LEGACY'
+  | 'PROTECTED_MILESTONE_UNVERIFIABLE'
+  | 'PROTECTED_MILESTONE_ATTESTATION'
   | 'PROTECTED_MILESTONE_IDENTITY'
   | 'PROTECTED_MILESTONE_SOL_DATE'
 
 export type ProtectedDecision =
-  | { ok: true; workKey?: string | null }
+  | {
+      ok: true
+      workKey?: string | null
+      /** The demand an approval completion is for: `demand:<letterId>@v<version>`. */
+      demandRef?: string | null
+      /** Completed on an attorney's written attestation rather than the gate. */
+      attested?: boolean
+    }
   | { ok: false; status: 403 | 409; code: ProtectedCode; error: string }
 
 /**
- * `demandApprovalCurrent`: a SENT letter exists, or a FINAL one whose approval
- * still matches the case (see approvalIsCurrent). Imported letters marked sent
- * carry no gate record; an attorney may then confirm approval.
+ * Where the approval of the case's demand stands, judged on the newest letter:
+ * an older letter's approval (even one already sent) does not cover a newer
+ * draft.
+ *
+ *   approved      approved through the gate, and the approval still matches
+ *   sent          approved through the gate and sent; history, not re-checked
+ *   stale         approved, but the draft or the case changed since
+ *   unverifiable  approved, but the current fingerprints could not be computed
+ *   legacy        approved before fingerprints were recorded: needs re-approval
+ *   imported      written and sent outside ClearCaseIQ; never went through the gate
+ *   sent_ungated  sent without a gate approval (before the gate existed)
+ *   unapproved    a letter nobody has approved
+ *   none          no letter at all
  */
+export type DemandApprovalState =
+  | 'approved'
+  | 'sent'
+  | 'stale'
+  | 'unverifiable'
+  | 'legacy'
+  | 'imported'
+  | 'sent_ungated'
+  | 'unapproved'
+  | 'none'
+
+export type DemandApproval = { state: DemandApprovalState; letterId: string | null; ref: string | null }
+
+/** States where the approval milestone is met. */
+export const DEMAND_APPROVED_STATES = new Set<DemandApprovalState>(['approved', 'sent'])
+/** States an attorney may close by written attestation: the letter is out, but no gate record exists. */
+export const DEMAND_ATTESTABLE_STATES = new Set<DemandApprovalState>(['imported', 'sent_ungated'])
+
+const GATE_ERROR: Partial<Record<DemandApprovalState, { code: ProtectedCode; error: string }>> = {
+  legacy: {
+    code: 'PROTECTED_MILESTONE_LEGACY',
+    error:
+      'This demand was approved before approvals were fingerprinted, so there is no record of what was approved. Rerun the quality audit and re-approve it through the approval gate.',
+  },
+  unverifiable: {
+    code: 'PROTECTED_MILESTONE_UNVERIFIABLE',
+    error: 'The approval could not be checked against the current letter and case data. Rerun the quality audit and approve again.',
+  },
+  imported: {
+    code: 'PROTECTED_MILESTONE_ATTESTATION',
+    error:
+      'This demand was imported, so it never went through the approval gate. Confirm in writing that you reviewed and approved it to complete this step.',
+  },
+  sent_ungated: {
+    code: 'PROTECTED_MILESTONE_ATTESTATION',
+    error: 'This demand was sent without a recorded gate approval. Confirm in writing that you reviewed and approved it to complete this step.',
+  },
+}
+
 export function decideProtectedCompletion(args: {
   workKey: string | null
   isAttorney: boolean
-  demandApprovalCurrent: boolean
+  demandApproval?: DemandApproval | null
+  /** An attorney's written statement that they reviewed and approved an imported or ungated letter. */
+  attestation?: string | null
 }): ProtectedDecision {
   if (!args.workKey) return { ok: true }
   if (!args.isAttorney) {
@@ -52,16 +113,21 @@ export function decideProtectedCompletion(args: {
           : 'Only an attorney can approve a demand.',
     }
   }
-  if (args.workKey === 'demand_approve' && !args.demandApprovalCurrent) {
-    return {
-      ok: false,
-      status: 409,
-      code: 'PROTECTED_MILESTONE_GATE',
-      error:
-        'Approve the demand from the demand letter: once the quality audit passes and the approval gate is signed, finalizing it completes this step. If the case changed after approval, rerun the audit and approve again.',
-    }
+  if (args.workKey !== 'demand_approve') return { ok: true, workKey: args.workKey }
+  const approval = args.demandApproval ?? { state: 'none' as const, letterId: null, ref: null }
+  if (DEMAND_APPROVED_STATES.has(approval.state)) return { ok: true, workKey: args.workKey, demandRef: approval.ref }
+  if (DEMAND_ATTESTABLE_STATES.has(approval.state) && String(args.attestation || '').trim().length >= 10) {
+    return { ok: true, workKey: args.workKey, demandRef: approval.ref, attested: true }
   }
-  return { ok: true, workKey: args.workKey }
+  const specific = GATE_ERROR[approval.state]
+  return {
+    ok: false,
+    status: 409,
+    code: specific?.code ?? 'PROTECTED_MILESTONE_GATE',
+    error:
+      specific?.error ??
+      'Approve the demand from the demand letter: once the quality audit passes and the approval gate is signed, finalizing it completes this step. If the case changed after approval, rerun the audit and approve again.',
+  }
 }
 
 /**
@@ -96,47 +162,96 @@ export function decideProtectedEdit(args: {
   return { ok: true, workKey: beforeKey }
 }
 
-/**
- * A finalized letter's approval covers the draft and the case data it was
- * approved against. Evidence, facts, the ledger or the amount changing after
- * that leaves the letter FINAL but the approval stale (send is blocked with
- * `approval_stale`). Letters approved before hashes were recorded are taken as
- * current: there is nothing to compare.
- */
-export async function approvalIsCurrent(letter: {
+export type ApprovalLetter = {
   id: string
+  status: string
+  approvedById?: string | null
   approvedDraftHash?: string | null
   approvedSourceHash?: string | null
-}): Promise<boolean> {
-  if (!letter.approvedDraftHash) return true
-  const { currentHashes } = await import('./demand-audit/service')
-  const now = await currentHashes(letter.id).catch(() => null)
-  if (!now) return true
-  if (now.draftHash !== letter.approvedDraftHash) return false
-  return !letter.approvedSourceHash || now.sourceHash === letter.approvedSourceHash
+  importedFilePath?: string | null
+  origin?: string | null
+  currentVersion?: number | null
+  createdAt?: Date | string | null
 }
 
-export async function demandApprovalIsCurrent(assessmentId: string): Promise<boolean> {
-  const letters = await prisma.demandLetter
-    .findMany({
-      where: { assessmentId, status: { in: ['FINAL', 'SENT'] } },
-      select: { id: true, status: true, approvedDraftHash: true, approvedSourceHash: true },
-    })
-    .catch(() => [] as Array<{ id: string; status: string; approvedDraftHash: string | null; approvedSourceHash: string | null }>)
-  if (letters.some((l) => l.status === 'SENT')) return true
-  for (const letter of letters) if (await approvalIsCurrent(letter)) return true
-  return false
+export const DEMAND_APPROVAL_LETTER_SELECT = {
+  id: true,
+  status: true,
+  approvedById: true,
+  approvedDraftHash: true,
+  approvedSourceHash: true,
+  importedFilePath: true,
+  origin: true,
+  currentVersion: true,
+  createdAt: true,
+  sentAt: true,
+} as const
+
+export function demandRef(letter: Pick<ApprovalLetter, 'id' | 'currentVersion'>): string {
+  return `demand:${letter.id}@v${letter.currentVersion ?? 1}`
+}
+
+/**
+ * One letter's approval. A FINAL letter's approval covers the draft and the
+ * case data it was approved against; evidence, facts, the ledger or the amount
+ * changing afterwards leaves it FINAL but stale (send is blocked independently
+ * with `approval_stale`). Anything that cannot be checked fails closed.
+ */
+export async function letterApprovalState(letter: ApprovalLetter): Promise<DemandApprovalState> {
+  const status = String(letter.status).toUpperCase()
+  if (!letter.approvedById) {
+    // An unsent imported draft can still go through the gate like any other letter.
+    if (status !== 'SENT') return 'unapproved'
+    return letter.origin === 'imported' || letter.importedFilePath ? 'imported' : 'sent_ungated'
+  }
+  if (status === 'SENT') return 'sent'
+  if (status !== 'FINAL') return 'unapproved'
+  if (!letter.approvedDraftHash) return 'legacy'
+  const { currentHashes } = await import('./demand-audit/service')
+  const now = await currentHashes(letter.id).catch(() => null)
+  if (!now?.draftHash) return 'unverifiable'
+  if (now.draftHash !== letter.approvedDraftHash) return 'stale'
+  if (letter.approvedSourceHash) {
+    if (!now.sourceHash) return 'unverifiable'
+    if (now.sourceHash !== letter.approvedSourceHash) return 'stale'
+  }
+  return 'approved'
+}
+
+export async function approvalIsCurrent(letter: ApprovalLetter): Promise<boolean> {
+  return DEMAND_APPROVED_STATES.has(await letterApprovalState(letter))
+}
+
+/** The letter in play: the newest one. */
+export function relevantDemand<T extends ApprovalLetter>(letters: T[]): T | null {
+  const time = (l: T) => (l.createdAt ? new Date(l.createdAt).getTime() : 0)
+  return [...letters].sort((a, b) => time(b) - time(a))[0] ?? null
+}
+
+export async function demandApprovalFromLetters(letters: ApprovalLetter[]): Promise<DemandApproval> {
+  const letter = relevantDemand(letters)
+  if (!letter) return { state: 'none', letterId: null, ref: null }
+  return { state: await letterApprovalState(letter), letterId: letter.id, ref: demandRef(letter) }
+}
+
+export async function demandApprovalFor(assessmentId: string): Promise<DemandApproval> {
+  const letters = await prisma.demandLetter.findMany({ where: { assessmentId }, select: DEMAND_APPROVAL_LETTER_SELECT })
+  return demandApprovalFromLetters(letters as ApprovalLetter[])
 }
 
 export async function checkProtectedCompletion(
   assessmentId: string,
   source: ProtectedIdentitySource,
   isAttorney: boolean,
+  opts: { attestation?: string | null } = {},
 ): Promise<ProtectedDecision> {
   const workKey = protectedWorkKey(source)
   if (!workKey) return { ok: true }
-  const demandApprovalCurrent = workKey === 'demand_approve' && isAttorney ? await demandApprovalIsCurrent(assessmentId) : false
-  return decideProtectedCompletion({ workKey, isAttorney, demandApprovalCurrent })
+  const demandApproval =
+    workKey === 'demand_approve' && isAttorney
+      ? await demandApprovalFor(assessmentId).catch(() => ({ state: 'unverifiable' as const, letterId: null, ref: null }))
+      : null
+  return decideProtectedCompletion({ workKey, isAttorney, demandApproval, attestation: opts.attestation })
 }
 
 /** Workflow step ids whose linked tasks would make a `wfitem:` link protected. */

@@ -21,7 +21,14 @@ import { normalizeTaskTitle, protectedWorkKey, resolveTaskWorkKey } from './task
 import { isManualIntakeCase } from './attorney-case-origin'
 import { isStepExcludedForManualIntake } from './case-workflow'
 import { PROOF_FILE_SELECT, proofTierForTitle, provenCategories, type ProofTier } from './evidence-proof'
-import { approvalIsCurrent } from './protected-milestones'
+import {
+  DEMAND_APPROVAL_LETTER_SELECT,
+  DEMAND_APPROVED_STATES,
+  demandApprovalFromLetters,
+  type ApprovalLetter,
+  type DemandApproval,
+  type DemandApprovalState,
+} from './protected-milestones'
 
 type ReconcileCtx = {
   assessmentId: string
@@ -37,9 +44,19 @@ type ReconcileCtx = {
   demandDrafted: boolean
   demandApproved: boolean
   demandSent: boolean
-  /** An attorney approved a letter, but the case has changed since. */
+  /** The newest letter needs (re-)approval: stale, unverifiable, legacy or never approved. */
   demandApprovalStale: boolean
+  demandApprovalState: DemandApprovalState
+  /** `demand:<letterId>@v<version>` of the newest letter. */
+  demandRef: string | null
 }
+
+/**
+ * States that reopen a completed approval step: the newest letter is not
+ * covered by any approval. `unverifiable` never satisfies approval but does not
+ * reopen either, since a failed hash computation is not evidence of a change.
+ */
+const REAPPROVAL_STATES = new Set<DemandApprovalState>(['stale', 'legacy', 'unapproved'])
 
 function hasCat(set: Set<string>, needles: string[]): boolean {
   for (const n of needles) {
@@ -61,28 +78,22 @@ function proves(ctx: ReconcileCtx, title: string, needles: string[]): boolean {
 
 /**
  * Demand progress from the letters themselves. A generated draft (Rose's or a
- * person's) is drafting. Approval is only an attorney finalizing through the
- * Super Demand gate, which records approvedById; a draft, however good, is not.
+ * person's) is drafting. Approval is only an attorney finalizing the newest
+ * letter through the Super Demand gate (see letterApprovalState): an older
+ * letter's approval, an imported letter or a sent-but-ungated one is not.
  */
 export function demandProgress(
-  letters: Array<{
-    status: string
-    approvedById?: string | null
-    sentAt?: Date | string | null
-    /** False when the case changed after approval (see approvalIsCurrent). */
-    approvalCurrent?: boolean
-  }>,
+  letters: Array<{ status: string; sentAt?: Date | string | null }>,
   demandEvents = 0,
-): { demandDrafted: boolean; demandApproved: boolean; demandSent: boolean; demandApprovalStale: boolean } {
-  const approved = letters.filter(
-    (l) => ['FINAL', 'SENT'].includes(String(l.status).toUpperCase()) && Boolean(l.approvedById),
-  )
-  const current = approved.filter((l) => String(l.status).toUpperCase() === 'SENT' || l.approvalCurrent !== false)
+  approval: DemandApproval = { state: letters.length ? 'unapproved' : 'none', letterId: null, ref: null },
+): Pick<ReconcileCtx, 'demandDrafted' | 'demandApproved' | 'demandSent' | 'demandApprovalStale' | 'demandApprovalState' | 'demandRef'> {
   return {
     demandDrafted: letters.length > 0,
-    demandApproved: current.length > 0,
+    demandApproved: DEMAND_APPROVED_STATES.has(approval.state),
     demandSent: letters.some((l) => Boolean(l.sentAt)) || demandEvents > 0,
-    demandApprovalStale: approved.length > 0 && current.length === 0,
+    demandApprovalStale: REAPPROVAL_STATES.has(approval.state),
+    demandApprovalState: approval.state,
+    demandRef: approval.ref,
   }
 }
 
@@ -175,26 +186,21 @@ async function loadReconcileCtx(assessmentId: string): Promise<ReconcileCtx | nu
     }
   }
 
-  const [hasHipaa, rawLetters, demandEvents] = await Promise.all([
+  const [hasHipaa, letters, demandEvents] = await Promise.all([
     assessmentHasHipaaOnFile(assessmentId).catch(() => false),
+    // A failed read must not look like "no letters": that would leave a stale approval standing.
     prisma.demandLetter
-      .findMany({
-        where: { assessmentId },
-        select: { id: true, status: true, approvedById: true, sentAt: true, approvedDraftHash: true, approvedSourceHash: true },
-      })
-      .catch(() => [] as Array<{ id: string; status: string; approvedById: string | null; sentAt: Date | null; approvedDraftHash: string | null; approvedSourceHash: string | null }>),
+      .findMany({ where: { assessmentId }, select: DEMAND_APPROVAL_LETTER_SELECT })
+      .then((rows) => rows as Array<ApprovalLetter & { sentAt: Date | null }>)
+      .catch(() => null),
     prisma.negotiationEvent.count({ where: { assessmentId, eventType: 'demand' } }).catch(() => 0),
   ])
-  const letters = await Promise.all(
-    rawLetters.map(async (l) =>
-      String(l.status).toUpperCase() === 'FINAL' && l.approvedById && !l.sentAt
-        ? { ...l, approvalCurrent: await approvalIsCurrent(l) }
-        : l,
-    ),
-  )
+  const approval: DemandApproval = letters
+    ? await demandApprovalFromLetters(letters).catch(() => ({ state: 'unverifiable' as const, letterId: null, ref: null }))
+    : { state: 'unverifiable', letterId: null, ref: null }
 
   return {
-    ...demandProgress(letters, demandEvents),
+    ...demandProgress(letters ?? [], demandEvents, approval),
     assessmentId,
     proven,
     signedRetainer,
@@ -359,10 +365,10 @@ export function taskBelongsToWorkflowItem(
   return false
 }
 
-export function tasksRelatedToWorkflowItem(
+export function tasksRelatedToWorkflowItem<T extends TaskRow>(
   item: { id: string; title: string; sourceTaskId?: string | null },
-  tasks: TaskRow[],
-): TaskRow[] {
+  tasks: T[],
+): T[] {
   return tasks.filter((t) => taskBelongsToWorkflowItem(item, t))
 }
 
@@ -394,7 +400,7 @@ export async function closeRelatedOpenTasksForWorkflowItem(
   item: { id: string; title: string; sourceTaskId?: string | null },
   reason: string,
   only?: (task: TaskRow) => boolean,
-  opts: { allowProtected?: boolean } = {},
+  opts: { allowProtected?: boolean; workRef?: string | null } = {},
 ): Promise<number> {
   const noteLine = reason.startsWith('Auto-completed')
     ? reason
@@ -427,6 +433,7 @@ export async function closeRelatedOpenTasksForWorkflowItem(
         notes: `${task.notes || ''}\n${noteLine}`.trim(),
         // Ensure the task stays linked for future syncs.
         sourceTemplateStepId: task.sourceTemplateStepId || workflowItemTaskKey(item.id),
+        ...(opts.workRef ? { workRef: opts.workRef } : {}),
       },
     })
     closed += result.count
@@ -574,34 +581,50 @@ async function reopenTasksClosedOnEvidence(
   return reopened
 }
 
-const STALE_APPROVAL_NOTE = 'Reopened — the case changed after the attorney approved the demand.'
+const REOPEN_WHY: Record<string, { note: string; action: string }> = {
+  stale: {
+    note: 'Reopened — the case changed after the attorney approved the demand. Rerun the Demand Quality Audit and approve again.',
+    action: 'demand_approval_invalidated',
+  },
+  legacy: {
+    note: 'Reopened for review — this demand was approved before approvals were fingerprinted, so what was approved cannot be checked. Rerun the Demand Quality Audit and re-approve it.',
+    action: 'demand_approval_legacy_review',
+  },
+  unapproved: {
+    note: 'Reopened — a newer demand needs approval; the earlier approval covered a different letter.',
+    action: 'demand_approval_superseded',
+  },
+}
 
 /**
- * The approved letter's evidence, facts or figures changed, so the approval no
- * longer covers what would be sent. Reopen the approval step and every task
- * tied to it, whoever completed them: the attorney has to approve again. The
- * letter stays FINAL with its approval fields, the audit log keeps the
- * original `demand_letter_finalized`, and each reopened task's notes record
- * when it was completed.
+ * The newest letter is not covered by an approval: the approved one went stale,
+ * was approved before fingerprints were recorded, or a newer letter replaced it.
+ * Reopen the approval step and every task tied to it, whoever completed them.
+ * Nothing about the earlier approval is erased: the letter keeps its approval
+ * fields, the audit log keeps `demand_letter_finalized`, and each task's notes
+ * record when it was completed and for which demand.
  */
 async function reopenStaleDemandApproval(
   assessmentId: string,
   item: { id: string; title: string; sourceTaskId?: string | null; completedAt?: Date | null },
+  ctx: Pick<ReconcileCtx, 'demandApprovalState' | 'demandRef'>,
 ): Promise<number> {
+  const why = REOPEN_WHY[ctx.demandApprovalState] ?? REOPEN_WHY.stale!
   await setWorkflowItemStatus(item.id, 'pending', null)
-  const done = await prisma.caseTask.findMany({
+  const done: Array<TaskRow & { workRef?: string | null }> = await (prisma as any).caseTask.findMany({
     where: { assessmentId, mergedIntoId: null, status: 'done' },
-    select: { id: true, title: true, status: true, notes: true, sourceTemplateStepId: true, completedAt: true },
+    select: { id: true, title: true, status: true, notes: true, sourceTemplateStepId: true, completedAt: true, workRef: true },
   })
   let reopened = 0
   for (const task of tasksRelatedToWorkflowItem(item, done)) {
     const when = task.completedAt ? new Date(task.completedAt).toISOString().slice(0, 10) : 'earlier'
+    const forWhat = task.workRef ? ` for ${task.workRef}` : ''
     const result = await prisma.caseTask.updateMany({
       where: { id: task.id, status: 'done' },
       data: {
         status: 'open',
         completedAt: null,
-        notes: `${task.notes || ''}\nPreviously completed ${when}. ${STALE_APPROVAL_NOTE} Rerun the Demand Quality Audit and approve again.`.trim(),
+        notes: `${task.notes || ''}\nPreviously completed ${when}${forWhat}. ${why.note}`.trim(),
       },
     })
     reopened += result.count
@@ -610,12 +633,12 @@ async function reopenStaleDemandApproval(
   void recordCaseChange({
     assessmentId,
     source: 'reconcile',
-    action: 'demand_approval_invalidated',
+    action: why.action,
     entityType: 'demand',
-    summary: 'Demand approval reopened: the case changed after the attorney approved the letter.',
+    summary: `Demand approval reopened (${ctx.demandApprovalState}${ctx.demandRef ? `, now ${ctx.demandRef}` : ''}).`,
     actor: { type: 'system', label: 'Workflow' },
   })
-  logger.info('Reopened stale demand approval', { assessmentId, itemId: item.id, reopened })
+  logger.info('Reopened demand approval', { assessmentId, itemId: item.id, reopened, state: ctx.demandApprovalState })
   return reopened
 }
 
@@ -654,8 +677,8 @@ export async function reconcileWorkflowItemsFromCaseData(
       if (item.status === 'done' && EVIDENCE_RULE_IDS.has(rule.id)) {
         reopened += await reopenTasksClosedOnEvidence(assessmentId, item, rule)
       }
-      if (item.status === 'done' && rule.id === 'demand_approve' && ctx.demandApprovalStale && !ctx.demandSent) {
-        await reopenStaleDemandApproval(assessmentId, item)
+      if (item.status === 'done' && rule.id === 'demand_approve' && ctx.demandApprovalStale) {
+        await reopenStaleDemandApproval(assessmentId, item, ctx)
       }
       continue
     }
@@ -666,8 +689,9 @@ export async function reconcileWorkflowItemsFromCaseData(
       item,
       `Auto-completed from case data — ${rule.reason}`,
       undefined,
-      // The approval rule is satisfied only by an attorney's current gate approval.
-      { allowProtected: rule.id === 'demand_approve' },
+      // The approval rule is satisfied only by an attorney's current gate approval,
+      // and the task records which demand and version that approval covered.
+      rule.id === 'demand_approve' ? { allowProtected: true, workRef: ctx.demandRef } : {},
     )
     keys.push(rule.id)
   }

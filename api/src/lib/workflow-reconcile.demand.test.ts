@@ -1,45 +1,42 @@
 import { describe, expect, it } from 'vitest'
 import { WORKFLOW_RECONCILE_RULES, demandProgress, taskBelongsToWorkflowItem } from './workflow-reconcile'
 
-function decide(title: string, flags: Record<string, boolean>) {
+function decide(title: string, flags: Record<string, unknown>) {
   const rule = WORKFLOW_RECONCILE_RULES.find((r) => r.match(title))
   if (!rule) return null
   return rule.satisfied({ proven: { collection: new Set(), verification: new Set() }, ...flags } as any, title) ? rule.id : null
 }
 
+const as = (state: any) => ({ state, letterId: 'dl', ref: 'demand:dl@v1' })
+
 describe('demand progress from letters', () => {
   it('a generated draft is drafting, not approval', () => {
-    expect(demandProgress([{ status: 'DRAFT', approvedById: null, sentAt: null }])).toEqual({
+    expect(demandProgress([{ status: 'DRAFT', sentAt: null }])).toMatchObject({
       demandDrafted: true,
       demandApproved: false,
       demandSent: false,
-      demandApprovalStale: false,
+      demandApprovalState: 'unapproved',
     })
   })
 
-  it('approval needs an attorney finalize through the gate', () => {
-    expect(demandProgress([{ status: 'FINAL', approvedById: null }]).demandApproved).toBe(false)
-    expect(demandProgress([{ status: 'FINAL', approvedById: 'atty-1' }]).demandApproved).toBe(true)
-    expect(demandProgress([{ status: 'SENT', approvedById: 'atty-1', sentAt: new Date() }])).toEqual({
-      demandDrafted: true,
+  it('approval is the newest letter approved through the gate', () => {
+    expect(demandProgress([{ status: 'FINAL' }], 0, as('approved'))).toMatchObject({ demandApproved: true, demandRef: 'demand:dl@v1' })
+    expect(demandProgress([{ status: 'SENT', sentAt: new Date() }], 0, as('sent'))).toMatchObject({
       demandApproved: true,
       demandSent: true,
       demandApprovalStale: false,
     })
   })
 
-  it('a finalized letter whose approval went stale is no longer approved', () => {
-    expect(demandProgress([{ status: 'FINAL', approvedById: 'atty-1', approvalCurrent: false }])).toMatchObject({
-      demandApproved: false,
-      demandApprovalStale: true,
-    })
-    // A newer current approval covers it.
-    expect(
-      demandProgress([
-        { status: 'FINAL', approvedById: 'atty-1', approvalCurrent: false },
-        { status: 'FINAL', approvedById: 'atty-1', approvalCurrent: true },
-      ]),
-    ).toMatchObject({ demandApproved: true, demandApprovalStale: false })
+  it.each([
+    ['stale', true],
+    ['legacy', true],
+    ['unapproved', true],
+    ['unverifiable', false],
+    ['imported', false],
+    ['sent_ungated', false],
+  ])('%s is not approval; reopens a completed step: %s', (state, reopens) => {
+    expect(demandProgress([{ status: 'FINAL' }], 0, as(state))).toMatchObject({ demandApproved: false, demandApprovalStale: reopens })
   })
 
   it('a logged demand event counts as sent', () => {
@@ -58,7 +55,7 @@ describe('demand workflow rules', () => {
 
   it('a generated demand never completes attorney approval', () => {
     expect(decide('Attorney review & approve demand', drafted)).toBeNull()
-    expect(decide('Attorney review & approve demand', demandProgress([{ status: 'FINAL', approvedById: 'a' }]))).toBe(
+    expect(decide('Attorney review & approve demand', demandProgress([{ status: 'FINAL' }], 0, as('approved')))).toBe(
       'demand_approve',
     )
   })

@@ -37,6 +37,7 @@ const reconcile = require('../src/lib/workflow-reconcile')
 const gaps = require('../src/lib/gap-readiness')
 const lock = require('../src/lib/demand-generation-lock')
 const authority = require('../src/lib/data-authority')
+const sol = require('../src/lib/sol-lifecycle')
 /* eslint-enable @typescript-eslint/no-var-requires */
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -100,6 +101,19 @@ async function worker(role: string, ctx: Ctx, startAt: number, rounds: number) {
     } else if (role === 'reconcile') {
       await reconcile.reconcileWorkflowProgress(ctx.assessmentId)
       out.outcomes.push('reconciled')
+    } else if (role.startsWith('sol-')) {
+      // Each worker corrects to its own dates, so every correction is distinguishable.
+      const n = Number(role.slice(4))
+      const date = new Date(Date.UTC(2028, n, 1 + i))
+      await sol.amendSolDate(ctx.assessmentId, {
+        kind: 'corrected',
+        solDate: date,
+        reason: `harness worker ${n} round ${i}`,
+        actorRole: 'attorney',
+        actorName: `Attorney ${n}`,
+      })
+      if (i === 0) await sol.recordSolOutcome(ctx.assessmentId, { kind: 'filed', actorRole: 'staff', actorName: `Clerk ${n}` })
+      out.outcomes.push('corrected')
     }
   }
   await sleep(1500) // let fire-and-forget reconciles from recordCaseChange finish
@@ -225,6 +239,36 @@ async function main() {
 
   const slots = await prisma.$queryRaw`SELECT "openWorkSlot", count(*)::int AS n FROM case_tasks WHERE "assessmentId" = ${ctx.assessmentId} AND "openWorkSlot" IS NOT NULL GROUP BY 1 HAVING count(*) > 1`
   check('no slot held twice', (slots as any[]).length === 0)
+
+  console.log('\n— Phase 5: 4 attorneys (processes) × 6 rounds correct the same SOL date; staff report a filing')
+  await prisma.caseTask.create({
+    data: { assessmentId: ctx.assessmentId, title: 'Statute of limitations deadline', taskType: 'statute', deadlineType: 'sol', status: 'open', dueDate: new Date('2028-01-01') },
+  })
+  await sol.recordSolEvent(ctx.assessmentId, { kind: 'calculated', solDate: new Date('2028-01-01'), actorRole: 'system' })
+  await runWorkers([['sol-0', 6], ['sol-1', 6], ['sol-2', 6], ['sol-3', 6]], ctx)
+  const events = await sol.loadSolEvents(ctx.assessmentId)
+  const corrections = events.filter((e: any) => e.kind === 'corrected')
+  check('every correction recorded', corrections.length === 24, `${corrections.length} corrections`)
+  // Each correction's "previous" date is exactly the date in force just before it: no lost updates.
+  let chainBroken = 0
+  for (let i = 0; i < events.length; i++) {
+    if (events[i].kind !== 'corrected') continue
+    const before = sol.foldSolEvents(events.slice(0, i)).effectiveDate
+    if (String(before?.toISOString()) !== String(events[i].previousSolDate?.toISOString())) chainBroken += 1
+  }
+  check('correction history is a consistent chain', chainBroken === 0, `${chainBroken} corrections recorded a stale previous date`)
+  const life = sol.foldSolEvents(events)
+  const last = corrections[corrections.length - 1]
+  check('effective date is the last correction', life.effectiveDate?.toISOString() === new Date(last.solDate).toISOString())
+  const solTask = await prisma.caseTask.findFirst({ where: { assessmentId: ctx.assessmentId, deadlineType: 'sol' } })
+  check(
+    'SOL task due date matches the history',
+    solTask?.dueDate?.toISOString() === life.effectiveDate?.toISOString(),
+    `task ${solTask?.dueDate?.toISOString()} vs history ${life.effectiveDate?.toISOString()}`,
+  )
+  const reports = events.filter((e: any) => e.kind === 'filed')
+  check('staff filing reports do not retire the deadline', life.filed === null && life.outcomeNeedsAttorney && solTask?.status === 'open')
+  check('concurrent staff reports recorded once', reports.length === 1, `${reports.length} filed rows`)
 
   console.log(failures.length ? `\n${failures.length} check(s) failed` : '\nAll checks passed')
   await prisma.$disconnect()

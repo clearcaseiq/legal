@@ -393,6 +393,88 @@ describe('staff writes', () => {
     })
   })
 
+  describe('as the assigned attorney', () => {
+    const asAttorney = () => {
+      vi.mocked((prisma as any).attorney.findFirst).mockResolvedValue({ id: 'att-main', email: user.email, lawFirmId: null } as any)
+      vi.mocked((prisma as any).attorney.findUnique).mockResolvedValue({ id: 'att-main', email: user.email, lawFirmId: null } as any)
+    }
+    const patch = (body: Record<string, unknown>) =>
+      request(app).patch('/v1/attorney-dashboard/leads/lead-1/tasks/t-1').set(auth).send(body)
+
+    it('ticking the SOL task does not retire the deadline: it needs a recorded filing or resolution', async () => {
+      asAttorney()
+      vi.mocked((prisma as any).caseTask.findUnique).mockResolvedValue({
+        id: 't-1',
+        assessmentId: 'asm-1',
+        title: 'Statute of limitations deadline',
+        deadlineType: 'sol',
+        taskType: 'statute',
+        status: 'open',
+      } as any)
+      vi.mocked((prisma as any).caseSolEvent.findMany).mockResolvedValue([
+        { kind: 'verified', solDate: new Date('2028-03-10'), actorRole: 'attorney', createdAt: new Date('2026-01-01') },
+      ] as any)
+
+      const res = await patch({ status: 'done' })
+
+      expect(res.status).toBe(409)
+      expect(res.body.code).toBe('SOL_OUTCOME_REQUIRED')
+      expect((prisma as any).caseTask.update).not.toHaveBeenCalled()
+      expect((prisma as any).caseSolEvent.create).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ kind: 'resolved' }) }),
+      )
+    })
+
+    describe('demand approval', () => {
+      beforeEach(() => {
+        asAttorney()
+        vi.mocked((prisma as any).caseTask.findUnique).mockResolvedValue({
+          id: 't-1',
+          assessmentId: 'asm-1',
+          title: 'Attorney review & approve demand',
+          status: 'open',
+          notes: null,
+        } as any)
+        vi.mocked((prisma as any).demandLetter.findMany).mockResolvedValue([
+          { id: 'imp-1', status: 'SENT', origin: 'imported', importedFilePath: 'uploads/demand-imports/x.docx', approvedById: null, currentVersion: 1, createdAt: new Date() },
+        ] as any)
+        vi.mocked((prisma as any).caseTask.update).mockResolvedValue({ id: 't-1', title: 'Attorney review & approve demand', status: 'done' } as any)
+      })
+
+      it('an imported demand does not satisfy approval silently', async () => {
+        const res = await patch({ status: 'done' })
+
+        expect(res.status).toBe(409)
+        expect(res.body.code).toBe('PROTECTED_MILESTONE_ATTESTATION')
+        expect((prisma as any).caseTask.update).not.toHaveBeenCalled()
+      })
+
+      it('an attorney attestation completes it, bound to that demand, and is audited', async () => {
+        const res = await patch({ status: 'done', approvalAttestation: 'Reviewed the letter as sent on 12/01 and approve it.' })
+
+        expect(res.status).toBe(200)
+        const data = vi.mocked((prisma as any).caseTask.update).mock.calls[0]![0].data
+        expect(data.workRef).toBe('demand:imp-1@v1')
+        expect(data.notes).toMatch(/Approval attested by .* for demand:imp-1@v1: Reviewed the letter/)
+        expect((prisma as any).auditLog.create).toHaveBeenCalledWith(
+          expect.objectContaining({ data: expect.objectContaining({ action: 'demand_approval_attested' }) }),
+        )
+      })
+
+      it('an older approved, sent demand does not cover a newer unapproved draft', async () => {
+        vi.mocked((prisma as any).demandLetter.findMany).mockResolvedValue([
+          { id: 'dl-1', status: 'SENT', approvedById: 'att-main', approvedDraftHash: 'h', currentVersion: 1, createdAt: new Date('2026-10-01') },
+          { id: 'dl-2', status: 'DRAFT', approvedById: null, currentVersion: 2, createdAt: new Date('2026-12-01') },
+        ] as any)
+
+        const res = await patch({ status: 'done', approvalAttestation: 'Trying to attest a draft instead of the gate.' })
+
+        expect(res.status).toBe(409)
+        expect(res.body.code).toBe('PROTECTED_MILESTONE_GATE')
+      })
+    })
+  })
+
   it('holds case-data edits to manage_assigned_cases', async () => {
     asMember('intake_specialist')
 
