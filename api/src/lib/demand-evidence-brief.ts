@@ -34,7 +34,7 @@ import { loadLlmSubject } from './llm-subject'
 import { ENV } from '../env'
 import type { DemandCaseRecord, DemandExhibit } from './demand-letter'
 
-export const BRIEF_PROMPT_VERSION = 'brief-2.0'
+export const BRIEF_PROMPT_VERSION = 'brief-2.1'
 
 export const BRIEF_FACT_KINDS = [
   'official_finding',
@@ -582,7 +582,23 @@ ${facts
   )
   .join('\n')}
 
+Return exactly one verdict for each of the ${facts.length} item${facts.length === 1 ? '' : 's'} (${facts.map((f) => f.id).join(', ')}), in order.
+
 Respond with STRICT JSON only: {"verdicts": [{"id": "F1", "verdict": "supported" | "partial" | "unsupported", "reason": "one short sentence"}]}`
+}
+
+const SEMANTIC_BATCH = 10
+
+/** Verdicts for every fact the model will give one for: batched, and each missed fact asked about once more. */
+export async function semanticVerdicts(facts: Candidate[], ask: (batch: Candidate[]) => Promise<any>): Promise<{ verdicts: any[] }> {
+  const batches = (list: Candidate[]) => Array.from({ length: Math.ceil(list.length / SEMANTIC_BATCH) }, (_, i) => list.slice(i * SEMANTIC_BATCH, (i + 1) * SEMANTIC_BATCH))
+  const collect = async (list: Candidate[]) =>
+    (await Promise.all(batches(list).map(ask))).flatMap((r) => (Array.isArray(r?.verdicts) ? r.verdicts : []))
+  const verdicts = await collect(facts)
+  const answered = new Set(verdicts.filter((v) => ['supported', 'partial', 'unsupported'].includes(v?.verdict)).map((v) => v?.id))
+  const missed = facts.filter((f) => !answered.has(f.id))
+  if (missed.length) verdicts.push(...(await collect(missed)))
+  return { verdicts }
 }
 
 /** Apply the semantic verdicts. A fact with no verdict stays unchecked, so unusable. */
@@ -660,6 +676,7 @@ export interface BriefRunMetrics {
   latencyMs: number
   cached: boolean
   error?: string
+  stages?: Array<{ stage: 'extraction' | 'semantic'; ms: number; costUsd: number | null }>
 }
 
 async function jsonCall(
@@ -734,7 +751,12 @@ export async function extractEvidenceBrief(input: {
   if (!pages.length || !candidates.length) return done(base)
   const subject = await loadLlmSubject(input.assessmentId)
 
+  metrics.stages = []
+  const stage = (name: 'extraction' | 'semantic', t0: number, c0: number) =>
+    metrics.stages?.push({ stage: name, ms: Date.now() - t0, costUsd: metrics.costUsd == null ? null : metrics.costUsd - c0 })
+
   let proposals: ReturnType<typeof verifyProposals>
+  const t0 = Date.now()
   try {
     const { result, model } = await jsonCall('demand-evidence-brief', candidates, subject, EXTRACTION_SYSTEM, buildBriefPrompt(pages), 8000, metrics)
     metrics.model = model
@@ -744,19 +766,28 @@ export async function extractEvidenceBrief(input: {
     metrics.error = error?.message || String(error)
     logger.warn('Evidence brief extraction failed; drafting without it', { assessmentId: input.assessmentId, error: metrics.error })
     return done(base)
+  } finally {
+    stage('extraction', t0, 0)
   }
 
   let facts: Candidate[] = proposals.facts
   let semanticCheck: EvidenceBrief['semanticCheck'] = 'skipped'
   if (facts.length) {
+    const t1 = Date.now()
+    const c1 = metrics.costUsd ?? 0
     try {
-      const { result } = await jsonCall('demand-evidence-check', candidates, subject, SEMANTIC_SYSTEM, buildSemanticPrompt(facts, pages), 4000, metrics)
+      const result = await semanticVerdicts(facts, async (batch) => {
+        const { result } = await jsonCall('demand-evidence-check', candidates, subject, SEMANTIC_SYSTEM, buildSemanticPrompt(batch, pages), 2000, metrics)
+        return result
+      })
       facts = applySemanticVerdicts(facts, result)
       semanticCheck = 'ok'
     } catch (error: any) {
       semanticCheck = 'failed'
       metrics.error = `semantic check: ${error?.message || String(error)}`
       logger.warn('Evidence brief semantic check failed; no fact will be drafted from', { assessmentId: input.assessmentId, error: metrics.error })
+    } finally {
+      stage('semantic', t1, c1)
     }
   }
 
@@ -900,6 +931,7 @@ export function recordBriefRun(assessmentId: string, brief: EvidenceBrief, metri
       unverifiedIntake: brief.unverifiedIntake.length,
       warnings: brief.warnings.length,
       costUsd: metrics.costUsd,
+      stages: metrics.stages ?? [],
     },
     error: metrics.error ?? null,
   })

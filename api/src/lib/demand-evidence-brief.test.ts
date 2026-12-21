@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   EMPTY_BRIEF,
   applySemanticVerdicts,
+  semanticVerdicts,
   briefFingerprint,
   buildBriefPrompt,
   buildSemanticPrompt,
@@ -189,6 +190,17 @@ describe('evidence brief: semantic verification', () => {
     const brief: EvidenceBrief = { ...EMPTY_BRIEF, facts: judged.map(({ key: _k, ...f }) => f), semanticCheck: 'ok' }
     expect(citableFacts(brief).map((f) => f.id)).toEqual(['F1'])
     expect(citableFacts({ ...brief, semanticCheck: 'failed' })).toEqual([])
+  })
+
+  it('asks again, once, about each fact the checker skipped', async () => {
+    const asked: string[][] = []
+    const result = await semanticVerdicts(candidates(), async (batch) => {
+      asked.push(batch.map((f) => f.id))
+      return { verdicts: asked.length === 1 ? [{ id: 'F1', verdict: 'supported' }] : [{ id: 'F2', verdict: 'partial' }] }
+    })
+    expect(asked).toEqual([['F1', 'F2', 'F3'], ['F2', 'F3']])
+    expect(applySemanticVerdicts(candidates(), result).map((f) => f.verification.semantic)).toEqual(['supported', 'partial', 'unchecked'])
+    expect(buildSemanticPrompt(candidates(), pages)).toContain('exactly one verdict for each of the 3 items (F1, F2, F3)')
   })
 
   it('shows the checker the attribution, the statement, the quote and its page context', () => {

@@ -51,7 +51,8 @@ import {
   loadOrBuildEvidenceBrief,
   type EvidenceBrief,
 } from './demand-evidence-brief'
-import { draftFromBrief, recordBriefDraftRun, type BriefDraft } from './demand-brief-draft'
+import { draftFromBrief, recordBriefDraftRun, type BriefDraft, type BriefDraftContext } from './demand-brief-draft'
+import { groundingReport, proposeDemandEvidenceTasks, type GroundingReport } from './demand-grounding'
 import { resolveLlmDemandCandidates } from './llm-client'
 
 export type { TreatmentLedger, TreatmentLedgerEntry }
@@ -395,6 +396,8 @@ export interface DraftedDemand {
   template: typeof SUPER_DEMAND_TEMPLATE | null
   /** The firm demand template used; null for the platform default or the standard letter. */
   demandStyleId: string | null
+  /** Super Demand drafted with AI: what the evidence did and did not support. Internal; never in the letter. */
+  grounding?: GroundingReport
 }
 
 function parseJson(raw: unknown): any {
@@ -595,11 +598,43 @@ export async function draftDemandForAssessment(options: {
     return { content: render(sections), targetAmount, recipient, source: 'deterministic', template, demandStyleId }
   }
 
-  // The Super Demand's argued sections are drafted from the evidence brief;
-  // the narrated record-built sections stay underneath as the fallback for any
-  // section the brief cannot support. Both run at once.
-  const [narrated, grounded] = await Promise.all([
-    narrateDemandLetter(sections, {
+  // The Super Demand's argued sections are drafted from the evidence brief
+  // only. A section the brief cannot support keeps the record-built text,
+  // which states what the case record holds and nothing more; the unchecked
+  // narration is never the fallback.
+  if (useSuper) {
+    const grounded = await groundedDraft(inputs, style, options.guidance ?? null)
+    const grounding = groundingReport({
+      brief: grounded?.brief ?? null,
+      briefDraft: grounded?.briefDraft ?? null,
+      briefFailed: !grounded || grounded.briefFailed,
+      files: assessment.evidenceFiles,
+      caseRecord: inputs.caseRecord,
+    })
+    void recordAiRun({
+      kind: 'demand_grounding',
+      assessmentId: options.assessmentId,
+      provider: 'internal',
+      model: null,
+      status: grounding.brief === 'model_failure' ? 'error' : 'ok',
+      latencyMs: 0,
+      outputSummary: { ...grounding, gaps: grounding.gaps, sectionGaps: (sections.gaps ?? []).map((g) => `${g.tier}:${g.key}`) },
+      error: null,
+    })
+    await proposeDemandEvidenceTasks(options.assessmentId, grounding.tasks)
+    const draftedAny = Object.keys(grounded?.briefDraft?.sections ?? {}).length > 0
+    return {
+      content: renderSuperDemand(superDemandContext(inputs, sections, style, grounded ?? undefined)),
+      targetAmount,
+      recipient,
+      source: draftedAny ? 'ai' : 'deterministic',
+      template,
+      demandStyleId,
+      grounding,
+    }
+  }
+
+  const narrated = await narrateDemandLetter(sections, {
       assessmentId: options.assessmentId,
       claimType: assessment.claimType,
       venue: venueLabel(assessment.venueCounty, assessment.venueState),
@@ -607,9 +642,7 @@ export async function draftDemandForAssessment(options: {
       extraGuidance: options.guidance ?? null,
       tone: style ? toneInstruction(style.config.tone) : null,
       houseStyle: style?.config.houseStyle ?? null,
-    }),
-    useSuper ? groundedDraft(inputs, style, options.guidance ?? null) : Promise.resolve(null),
-  ])
+  })
   const m = narrated.metrics
   void recordAiRun({
     kind: 'demand_draft',
@@ -632,14 +665,42 @@ export async function draftDemandForAssessment(options: {
     error: m.error ?? null,
   })
 
-  const draftedAny = Object.keys(grounded?.briefDraft?.sections ?? {}).length > 0
   return {
-    content: useSuper ? renderSuperDemand(superDemandContext(inputs, narrated.sections, style, grounded ?? undefined)) : render(narrated.sections),
+    content: render(narrated.sections),
     targetAmount,
     recipient,
-    source: draftedAny ? 'ai' : narrated.source,
+    source: narrated.source,
     template,
     demandStyleId,
+  }
+}
+
+/** What the brief drafter is told about the case beyond the facts: names, dates and counts from the record. */
+export function briefDraftContextFor(
+  inputs: { assessment: { id: string; claimType?: string | null }; facts: any; caseRecord: DemandCaseRecord },
+  style: ResolvedDemandStyle | undefined,
+  guidance: string | null,
+): BriefDraftContext {
+  const record = inputs.caseRecord
+  const entries = (record.medical?.entries ?? []).filter((e) => !e.isFuture && e.startDate)
+  const providers = new Set(entries.map((e) => e.provider.toLowerCase())).size
+  const dates = entries.map((e) => String(e.startDate).slice(0, 10)).sort()
+  return {
+    assessmentId: inputs.assessment.id,
+    clientName: record.clientName ?? null,
+    defendantName: record.liability?.defendantName ?? null,
+    carrierName: record.claim?.carrierName ?? null,
+    claimType: inputs.assessment.claimType ?? null,
+    incidentDate: typeof inputs.facts?.incident?.date === 'string' ? inputs.facts.incident.date : null,
+    caseFigures: [
+      ...(entries.length ? [{ label: 'Documented treatment encounters', value: String(entries.length) }] : []),
+      ...(providers ? [{ label: 'Treating providers', value: String(providers) }] : []),
+      ...(dates.length ? [{ label: 'Treatment dates', value: `${dates[0]} to ${dates[dates.length - 1]}` }] : []),
+    ],
+    tone: style ? toneInstruction(style.config.tone) : null,
+    houseStyle: style?.config.houseStyle ?? null,
+    extraGuidance: guidance,
+    attorneyLiabilityTheory: record.liability?.faultTheory ?? null,
   }
 }
 
@@ -653,33 +714,14 @@ async function groundedDraft(
   inputs: NonNullable<Awaited<ReturnType<typeof loadDemandInputs>>>,
   style: ResolvedDemandStyle | undefined,
   guidance: string | null,
-): Promise<{ brief: EvidenceBrief; briefDraft: BriefDraft | null } | null> {
+): Promise<{ brief: EvidenceBrief; briefDraft: BriefDraft | null; briefFailed: boolean } | null> {
   try {
-    const { brief } = await loadOrBuildEvidenceBrief(briefInputs(inputs))
-    if (!citableFacts(brief).length) return { brief, briefDraft: null }
-    const record = inputs.caseRecord
-    const entries = (record.medical?.entries ?? []).filter((e) => !e.isFuture && e.startDate)
-    const providers = new Set(entries.map((e) => e.provider.toLowerCase())).size
-    const dates = entries.map((e) => String(e.startDate).slice(0, 10)).sort()
-    const { draft, metrics } = await draftFromBrief(brief, {
-      assessmentId: inputs.assessment.id,
-      clientName: record.clientName ?? null,
-      defendantName: record.liability?.defendantName ?? null,
-      carrierName: record.claim?.carrierName ?? null,
-      claimType: inputs.assessment.claimType ?? null,
-      incidentDate: typeof inputs.facts?.incident?.date === 'string' ? inputs.facts.incident.date : null,
-      caseFigures: [
-        ...(entries.length ? [{ label: 'Documented treatment encounters', value: String(entries.length) }] : []),
-        ...(providers ? [{ label: 'Treating providers', value: String(providers) }] : []),
-        ...(dates.length ? [{ label: 'Treatment dates', value: `${dates[0]} to ${dates[dates.length - 1]}` }] : []),
-      ],
-      tone: style ? toneInstruction(style.config.tone) : null,
-      houseStyle: style?.config.houseStyle ?? null,
-      extraGuidance: guidance,
-      attorneyLiabilityTheory: record.liability?.faultTheory ?? null,
-    })
+    const { brief, metrics: briefMetrics } = await loadOrBuildEvidenceBrief(briefInputs(inputs))
+    const briefFailed = briefMetrics.status === 'error' || brief.semanticCheck === 'failed'
+    if (!citableFacts(brief).length) return { brief, briefDraft: null, briefFailed }
+    const { draft, metrics } = await draftFromBrief(brief, briefDraftContextFor(inputs, style, guidance))
     recordBriefDraftRun(inputs.assessment.id, draft, metrics)
-    return { brief, briefDraft: draft }
+    return { brief, briefDraft: draft, briefFailed }
   } catch (error: any) {
     logger.warn('Evidence-grounded drafting failed; using the record-built letter', { assessmentId: inputs.assessment.id, error: error?.message })
     return null

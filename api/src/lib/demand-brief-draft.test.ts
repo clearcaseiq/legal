@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
   acceptBriefDraft,
+  briefSectionProblem,
   briefSectionRejection,
   buildBriefDraftPrompt,
   inventedInjury,
   renderBriefCitations,
   requestedSections,
   sentencesOf,
+  strikeSentences,
+  checkBriefSection,
   unsupportedIntensifier,
   type BriefDraftContext,
 } from './demand-brief-draft'
@@ -126,6 +129,44 @@ describe('brief draft guard', () => {
     // Argument sentences that cite nothing are held to the same standard.
     expect(reject('liability', LIABILITY.replace('has failed', 'is solely responsible and has failed'))).toBe('intensifier "solely" not in the cited facts')
     expect(unsupportedIntensifier('severe pain', 'Patient reports severe pain')).toBeNull()
+    expect(unsupportedIntensifier('an extensive course of care', 'PT 2x weekly for 6 weeks')).toBe('extensive')
+  })
+
+  it('holds a summary sentence that cites nothing to everything its section cites', () => {
+    const impact = `Our client recorded in a journal that sleep was disrupted after the collision, waking through the night [F5]. Those effects on sleep are part of the harm this claim compensates.`
+    expect(reject('impact', impact)).toBeNull()
+    expect(reject('impact', `${impact} Our client recorded being unable to sleep more than four hours [F5]. They also kept our client from household chores.`)).toBe(
+      'undocumented impact: daily-life limitations',
+    )
+  })
+
+  it('accepts surgery when the cited operative record names the procedure', () => {
+    const operative: EvidenceBrief = {
+      ...brief,
+      facts: [
+        ...brief.facts,
+        { ...brief.facts[2], id: 'F9', kind: 'treatment', text: 'Open reduction and internal fixation of the left ankle was performed.', quote: 'Procedure: ORIF left ankle' },
+      ],
+    }
+    const text = 'The treating physician recorded a cervical strain [F3]. Two days later our client underwent surgery to repair the ankle, an open reduction and internal fixation [F9].'
+    expect(checkBriefSection('medical', text, operative, ctx).failures.map((f) => f.reason)).toEqual([])
+    const surgeon = 'The treating physician recorded a cervical strain [F3]. The orthopedic surgeon recorded pain at 7/10 [F4].'
+    expect(checkBriefSection('medical', surgeon, brief, ctx).failures.map((f) => f.reason)).toEqual([])
+  })
+
+  it('reads "more likely than not" as the causation standard, not speculation', () => {
+    const causation = 'The treating physician recorded a cervical strain [F3]. The physician found the strain more likely than not caused by the collision, which degenerative changes do not explain [F3].'
+    expect(checkBriefSection('medical', causation, brief, ctx).failures.map((f) => f.reason)).not.toContain('speculative medical outcome')
+  })
+
+  it('reports citation density as a diagnostic, and rejects "no evidence to the contrary" in a contested case', () => {
+    const thin = `The officer recorded the impact [F1]. The insured failed to exercise due care at the intersection. The insured's conduct fell below the standard expected of a driver. It is reasonable to conclude the insured caused this collision.`
+    // Density alone neither passes nor fails a section; the independent check decides whether uncited sentences state facts.
+    expect(checkBriefSection('liability', thin, brief, ctx)).toMatchObject({ fatal: null, failures: [], citedShare: 0.25 })
+    const contrary = `${LIABILITY} There is no evidence to the contrary.`
+    expect(reject('liability', contrary)).toBeNull()
+    const disputed: EvidenceBrief = { ...brief, conflicts: [{ id: 'C1', description: 'The drivers give different signal phases.', factIds: ['F1'], source: 'documents' }] }
+    expect(briefSectionRejection('liability', contrary, disputed, ctx)).toBe('calls liability uncontested though a document disputes it')
   })
 
   it('rejects speculation and causation no provider opinion supports', () => {
@@ -172,6 +213,37 @@ describe('brief draft rendering', () => {
     expect(draft.uncited).toBe(1)
     expect(draft.rejected.map((r) => r.section)).toEqual(['facts', 'impact', 'valuation'])
     expect(renderBriefCitations('One [F1][F2].', brief)).toBe('One (Ex. 1, p. 1).')
+  })
+
+  it('sends a rejected section back once with the rule it broke and the sentence at fault', () => {
+    const bad = `${LIABILITY} The insured is solely responsible for this crash.`
+    const problem = briefSectionProblem('liability', bad, brief, ctx)
+    expect(problem).toEqual({ reason: 'intensifier "solely" not in the cited facts', sentence: 'The insured is solely responsible for this crash.' })
+    expect(briefSectionProblem('impact', `${MEDICAL} Our client lost $2,856 in wages [F5].`, brief, ctx)?.sentence).toBe('Our client lost $2,856 in wages [F5].')
+    const prompt = buildBriefDraftPrompt(brief, ctx, [{ section: 'liability', ...problem! }])
+    expect(prompt).toContain('REVISION')
+    expect(prompt).toContain('The insured is solely responsible for this crash.')
+    expect(prompt).toContain('{"liability": "..."}')
+    expect(prompt).not.toContain('"medical": Medical Progression')
+    expect(acceptBriefDraft({ liability: LIABILITY, medical: MEDICAL }, brief, ctx, ['liability']).rejected).toEqual([])
+  })
+
+  it('strikes failing sentences and what leans on them, then revalidates what is left', () => {
+    const bad = 'The insured is solely responsible for this crash.'
+    const leaning = 'This alone establishes fault.'
+    const text = `${LIABILITY} ${bad} ${leaning}`
+    expect(strikeSentences('liability', text, [{ sentence: bad, reason: 'intensifier', by: 'guard' }], brief, ctx)).toEqual({
+      text: LIABILITY,
+      struck: [
+        { sentence: bad, reason: 'intensifier', by: 'guard' },
+        { sentence: leaning, reason: 'depends on a struck sentence', by: 'coherence' },
+      ],
+    })
+    // Less than half would survive.
+    const gutted = 'The officer recorded the impact [F1]. The insured was speeding. The insured was on the phone.'
+    expect(strikeSentences('liability', gutted, ['The insured was speeding.', 'The insured was on the phone.'].map((sentence) => ({ sentence, reason: 'x' })), brief, ctx)).toBeNull()
+    // What is left must pass the guard on its own.
+    expect(strikeSentences('medical', `${MEDICAL.replace('7/10', '8/10')} ${bad}`, [{ sentence: bad, reason: 'x' }], brief, ctx)).toBeNull()
   })
 
   it('splits sentences without breaking on abbreviations or detaching citations', () => {

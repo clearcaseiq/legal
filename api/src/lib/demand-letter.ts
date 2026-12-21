@@ -602,18 +602,24 @@ export function impactEvidenceOf(facts: any, record: DemandCaseRecord, clientSub
 }
 
 /** Kinds of harm a narration may only mention when the record documents them. */
-const IMPACT_CLAIMS: Array<{ label: string; pattern: RegExp }> = [
+const IMPACT_CLAIMS: Array<{ label: string; pattern: RegExp; evidence?: RegExp }> = [
   { label: 'emotional distress', pattern: /\b(emotional|distress|anxi\w*|depress\w*|ptsd|trauma(tic|tized)? stress|fear\w*|panic|nightmares?|mental anguish)\b/i },
   { label: 'sleep disruption', pattern: /\b(sleep\w*|insomnia|woke|waking)\b/i },
   { label: 'disability or permanence', pattern: /\b(disab\w*|permanent\w*|lifelong|for life|never (again|recover)|impair\w*)\b/i },
   { label: 'work impact', pattern: /\b(work|job|employ\w*|career|shifts?|wages?|earn\w*)\b/i },
-  { label: 'daily-life limitations', pattern: /\b(daily|household|chores?|lift\w*|drive|driving|care for|childcare|toddler|hobb\w*|exercise|recreation\w*|activities)\b/i },
-  { label: 'surgery', pattern: /\bsurg\w*\b/i },
+  { label: 'daily-life limitations', pattern: /\b(daily|household|chores?|lift\w*|drives?|driving|care for|childcare|toddler|hobb\w*|exercise|recreation\w*|activities)\b/i },
+  {
+    label: 'surgery',
+    // The procedure, not the surgeon who gives an opinion.
+    pattern: /\bsurg(?:ery|eries|ical|ically)\b/i,
+    // Operative records name the procedure, not the word.
+    evidence: /\b(?:surg\w*|ORIF|open reduction|internal fixation|arthroscop\w*|arthroplast\w*|fusion|laminectomy|discectomy|microdiscectomy|operative|operation)\b/i,
+  },
 ]
 
 /** The kinds of harm `text` asserts that `evidence` does not mention. */
 export function unsupportedImpactClaims(text: string, evidence: string): string[] {
-  return IMPACT_CLAIMS.filter((c) => c.pattern.test(text) && !c.pattern.test(evidence)).map((c) => c.label)
+  return IMPACT_CLAIMS.filter((c) => c.pattern.test(text) && !(c.evidence ?? c.pattern).test(evidence)).map((c) => c.label)
 }
 
 const OTHER_DAMAGE_LABELS: Record<string, string> = {
