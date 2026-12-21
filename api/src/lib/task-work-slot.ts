@@ -41,14 +41,37 @@ export function workRefFromSource(sourceTemplateStepId: string | null | undefine
   return m ? m[1]! : null
 }
 
+/**
+ * A reference that makes the same objective separate work: an insurance policy
+ * (two carriers, two limits requests). A demand reference only records which
+ * version an approval covered; it does not make a second approval task.
+ */
+function slotScope(workRef: string | null): string | null {
+  return workRef && !workRef.startsWith('demand:') ? workRef : null
+}
+
+/**
+ * The slot an open automated task holds. Once-per-case work has one canonical
+ * slot whichever engine raised it: a workflow step, Rose and the readiness
+ * checklist asking for "Send retainer" are the same task. Other sources keep
+ * their own slot, because their source names distinct work (one follow-up per
+ * insurance letter, one question group, one grounding proposal), and work that
+ * legitimately repeats (records per provider, recurring check-ins) is not
+ * single-instance, so it is never folded by objective alone.
+ */
 export function computeWorkIdentity(row: SlotSource): { workKey: string | null; workRef: string | null; slot: string | null } {
   const workKey = resolveTaskWorkKey(row)
   const workRef = row.workRef ?? workRefFromSource(row.sourceTemplateStepId)
   const open = !CLOSED_STATUSES.has(String(row.status || 'open')) && !row.mergedIntoId
   let slot: string | null = null
   if (open && !row.createdById) {
-    if (row.sourceTemplateStepId) slot = `src:${row.sourceTemplateStepId}`
-    else if (isSingleInstanceWork(workKey)) slot = `key:${workKey}${workRef ? `:${workRef}` : ''}`
+    const source = row.sourceTemplateStepId || null
+    const scope = slotScope(workRef)
+    if (isSingleInstanceWork(workKey) && (!source || source.startsWith('wfitem:'))) {
+      slot = `key:${workKey}${scope ? `:${scope}` : ''}`
+    } else if (source) {
+      slot = `src:${source}`
+    }
   }
   return { workKey, workRef, slot }
 }
@@ -90,7 +113,7 @@ const ROW_SELECT = {
   openWorkSlot: true,
 } as const
 
-type SlotClient = Pick<PrismaClient, 'caseTask'>
+type SlotClient = Pick<PrismaClient, 'caseTask'> & { auditLog?: { create: (args: any) => Promise<unknown> } }
 
 /** Give an open automated task its slot if it is free. Returns true when claimed. */
 export async function claimOpenWorkSlot(client: SlotClient, id: string): Promise<boolean> {
@@ -128,6 +151,115 @@ export async function claimOpenWorkSlotsForCase(client: SlotClient, assessmentId
   let claimed = 0
   for (const row of rows) if (await claimOpenWorkSlot(client, row.id)) claimed += 1
   return claimed
+}
+
+const RECONCILE_SELECT = {
+  ...ROW_SELECT,
+  assignedUserId: true,
+  assignedTo: true,
+  createdAt: true,
+} as const
+
+/** Which of several open tasks for one slot keeps it: the holder, else the one furthest along, assigned, oldest. */
+function keeperOrder(a: any, b: any, slot: string): number {
+  return (
+    Number(b.openWorkSlot === slot) - Number(a.openWorkSlot === slot) ||
+    Number(b.status === 'in_progress') - Number(a.status === 'in_progress') ||
+    Number(Boolean(b.assignedUserId)) - Number(Boolean(a.assignedUserId)) ||
+    new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime() ||
+    String(a.id).localeCompare(String(b.id))
+  )
+}
+
+/**
+ * Leave no open automated work without its slot. Tasks whose stored slot is no
+ * longer canonical (created before identities were unified, or inside a
+ * transaction) are re-slotted; where two open tasks are the same work, the
+ * extra one is folded into the keeper the way a manual merge does it: closed
+ * with `mergedIntoId`, never deleted, its assignee and notes recorded on the
+ * keeper, and a `task_merged_away` audit row written. Hand-made tasks and
+ * work without a slot (per-provider records, recurring work) are untouched.
+ */
+export async function reconcileOpenWorkSlots(
+  client: SlotClient,
+  assessmentId: string,
+): Promise<{ claimed: number; released: number; folded: number }> {
+  const rows: any[] = await (client.caseTask as any)
+    .findMany({
+      where: { assessmentId, mergedIntoId: null, createdById: null, status: { notIn: [...CLOSED_STATUSES] } },
+      select: RECONCILE_SELECT,
+      orderBy: { createdAt: 'asc' },
+    })
+    .catch(() => [])
+  const groups = new Map<string, any[]>()
+  let released = 0
+  for (const row of rows) {
+    const { workKey, workRef, slot } = computeWorkIdentity(row)
+    if (row.openWorkSlot && row.openWorkSlot !== slot) {
+      // Release before anyone claims, so a stale slot never blocks its rightful holder.
+      await (client.caseTask as any).update({ where: { id: row.id }, data: { openWorkSlot: null, workKey, workRef } })
+      row.openWorkSlot = null
+      released += 1
+    }
+    if (slot) groups.set(slot, [...(groups.get(slot) || []), row])
+  }
+
+  let claimed = 0
+  let folded = 0
+  for (const [slot, members] of groups) {
+    const [keeper, ...extras] = [...members].sort((a, b) => keeperOrder(a, b, slot))
+    const keeperHeldSlot = keeper.openWorkSlot === slot
+    for (const dupe of extras) {
+      if (dupe.openWorkSlot === slot) continue
+      const result = await (client.caseTask as any).updateMany({
+        where: { id: dupe.id, mergedIntoId: null, status: { notIn: [...CLOSED_STATUSES] } },
+        data: { status: 'done', completedAt: new Date(), mergedIntoId: keeper.id, openWorkSlot: null },
+      })
+      if (!result?.count) continue
+      folded += 1
+      const carried = [
+        `Merged duplicate "${dupe.title}" (${dupe.id}) into this task.`,
+        dupe.assignedTo || dupe.assignedUserId ? `It was assigned to ${dupe.assignedTo || dupe.assignedUserId}.` : '',
+      ]
+        .filter(Boolean)
+        .join(' ')
+      // The keeper takes over the duplicate's workflow step, so the step follows it.
+      const carryLink =
+        String(dupe.sourceTemplateStepId || '').startsWith('wfitem:') && !String(keeper.sourceTemplateStepId || '').startsWith('wfitem:')
+          ? { sourceTemplateStepId: dupe.sourceTemplateStepId }
+          : {}
+      const notes = `${keeper.notes || ''}\n${carried}`.trim()
+      await (client.caseTask as any).update({ where: { id: keeper.id }, data: { notes, ...carryLink } })
+      keeper.notes = notes
+      if (carryLink.sourceTemplateStepId) keeper.sourceTemplateStepId = carryLink.sourceTemplateStepId
+      await client.auditLog
+        ?.create({
+          data: {
+            action: 'task_merged_away',
+            entityType: 'case_task',
+            entityId: dupe.id,
+            metadata: JSON.stringify({
+              into: keeper.id,
+              intoTitle: keeper.title,
+              title: dupe.title,
+              slot,
+              status: dupe.status,
+              assignedUserId: dupe.assignedUserId ?? null,
+              assignedTo: dupe.assignedTo ?? null,
+              source: 'slot_reconcile',
+            }),
+          },
+        })
+        .catch(() => undefined)
+    }
+    if (!keeperHeldSlot) {
+      // Updating the keeper's notes above may already have claimed it through the middleware.
+      await claimOpenWorkSlot(client, keeper.id)
+      const after = await (client.caseTask as any).findUnique({ where: { id: keeper.id }, select: { openWorkSlot: true } }).catch(() => null)
+      if (after?.openWorkSlot === slot) claimed += 1
+    }
+  }
+  return { claimed, released, folded }
 }
 
 export function caseTaskSlotMiddleware(client: SlotClient): Prisma.Middleware {

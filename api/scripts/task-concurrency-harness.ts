@@ -38,7 +38,9 @@ const gaps = require('../src/lib/gap-readiness')
 const lock = require('../src/lib/demand-generation-lock')
 const authority = require('../src/lib/data-authority')
 const sol = require('../src/lib/sol-lifecycle')
+const workSlots = require('../src/lib/task-work-slot')
 /* eslint-enable @typescript-eslint/no-var-requires */
+const RETAINER_TITLE = 'Send retainer to client'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const POLICE_TITLE = 'Request police / incident report'
@@ -114,6 +116,20 @@ async function worker(role: string, ctx: Ctx, startAt: number, rounds: number) {
       })
       if (i === 0) await sol.recordSolOutcome(ctx.assessmentId, { kind: 'filed', actorRole: 'staff', actorName: `Clerk ${n}` })
       out.outcomes.push('corrected')
+    } else if (role === 'engines') {
+      // The same once-per-case work from every engine and write path at once.
+      const a = ctx.assessmentId
+      await prisma.caseTask.create({ data: { assessmentId: a, title: RETAINER_TITLE, status: 'open', sourceTemplateStepId: `wfitem:${ctx.items.retainer}` } })
+      await prisma.caseTask.create({ data: { assessmentId: a, title: 'Get the retainer signed', status: 'open', taskType: 'coach', notes: 'coachKey=send_retainer' } })
+      await prisma.caseTask.create({ data: { assessmentId: a, title: 'Retainer', status: 'open', checkpointType: 'send_retainer' } })
+      await prisma.caseTask.createMany({ data: [{ assessmentId: a, title: RETAINER_TITLE, status: 'open' }] })
+      await prisma.$transaction(async (tx: any) => {
+        await tx.caseTask.create({ data: { assessmentId: a, title: RETAINER_TITLE, status: 'open' } })
+      })
+      out.outcomes.push('raised')
+    } else if (role === 'sweep') {
+      const r = await workSlots.reconcileOpenWorkSlots(prisma, ctx.assessmentId)
+      out.outcomes.push(`folded:${r.folded}`)
     }
   }
   await sleep(1500) // let fire-and-forget reconciles from recordCaseChange finish
@@ -162,6 +178,7 @@ async function setup(): Promise<Ctx> {
     ['draft', 'Draft demand letter'],
     ['approve', APPROVE_TITLE],
     ['send', 'Send demand to carrier'],
+    ['retainer', 'Send retainer to client'],
   ]) {
     const item = await prisma.caseWorkflowItem.create({
       data: { caseWorkflowId: wf.id, stageName: 'Demand', title, status: 'pending', stepType: 'task' },
@@ -269,6 +286,23 @@ async function main() {
   const reports = events.filter((e: any) => e.kind === 'filed')
   check('staff filing reports do not retire the deadline', life.filed === null && life.outcomeNeedsAttorney && solTask?.status === 'open')
   check('concurrent staff reports recorded once', reports.length === 1, `${reports.length} filed rows`)
+
+  console.log('\n— Phase 6: 4 processes raise the same retainer work by every path (workflow, Rose, readiness, createMany, transaction) while 2 sweep')
+  const manual = await prisma.caseTask.create({ data: { assessmentId: ctx.assessmentId, title: RETAINER_TITLE, status: 'open', createdById: ctx.userId } })
+  await runWorkers([['engines', 5], ['engines', 5], ['engines', 5], ['engines', 5], ['sweep', 10], ['sweep', 10]], ctx)
+  await workSlots.reconcileOpenWorkSlots(prisma, ctx.assessmentId)
+  const retainer = (await tasks()).filter((t: any) => t.workKey === 'send_retainer')
+  const openAuto = retainer.filter((t: any) => t.status === 'open' && !t.createdById)
+  const merged = retainer.filter((t: any) => t.mergedIntoId)
+  check('one open automated retainer task after the sweep', openAuto.length === 1, `${openAuto.length} open, ${merged.length} folded, ${retainer.length} rows`)
+  check('it holds the canonical slot', openAuto[0]?.openWorkSlot === 'key:send_retainer')
+  check('every folded task points at the survivor', merged.every((t: any) => t.mergedIntoId === openAuto[0]?.id))
+  const mergeAudits = await prisma.auditLog.count({ where: { action: 'task_merged_away', entityId: { in: merged.map((t: any) => t.id) } } })
+  check('every folded task has an audit row', mergeAudits >= merged.length, `${mergeAudits} audit rows for ${merged.length} folds`)
+  const manualAfter = await prisma.caseTask.findUnique({ where: { id: manual.id } })
+  check('the hand-made copy is untouched', manualAfter?.status === 'open' && !manualAfter?.mergedIntoId)
+  const doubled = await prisma.$queryRaw`SELECT "openWorkSlot" FROM case_tasks WHERE "assessmentId" = ${ctx.assessmentId} AND "openWorkSlot" IS NOT NULL GROUP BY 1 HAVING count(*) > 1`
+  check('no slot held twice after phase 6', (doubled as any[]).length === 0)
 
   console.log(failures.length ? `\n${failures.length} check(s) failed` : '\nAll checks passed')
   await prisma.$disconnect()

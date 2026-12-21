@@ -10,6 +10,8 @@ import {
   decideProtectedEdit,
   demandApprovalFromLetters,
   letterApprovalState,
+  DEMAND_ATTESTATION_STATEMENT,
+  type DemandAttestation,
   type DemandApproval,
   type DemandApprovalState,
 } from './protected-milestones'
@@ -46,7 +48,12 @@ describe('protected milestone completion', () => {
   })
 
   it('a legacy approval (no fingerprints) is its own state and needs re-approval, not a checkbox', () => {
-    const d = decideProtectedCompletion({ workKey: 'demand_approve', isAttorney: true, demandApproval: approval('legacy'), attestation: 'I approved this in 2025.' })
+    const d = decideProtectedCompletion({
+      workKey: 'demand_approve',
+      isAttorney: true,
+      demandApproval: approval('legacy'),
+      attestation: { statementAccepted: true, reason: 'I approved this letter in 2025 already.', demandRef: 'demand:dl-2@v3' },
+    })
     expect(d).toMatchObject({ ok: false, status: 409, code: 'PROTECTED_MILESTONE_LEGACY' })
   })
 
@@ -61,18 +68,34 @@ describe('protected milestone completion', () => {
         ok: false,
         code: 'PROTECTED_MILESTONE_ATTESTATION',
       })
-      expect(
-        decideProtectedCompletion({ workKey: 'demand_approve', isAttorney: true, demandApproval: approval(state), attestation: 'ok' }),
-      ).toMatchObject({ ok: false })
-      expect(
+      const attest = (over: Partial<DemandAttestation>) =>
         decideProtectedCompletion({
           workKey: 'demand_approve',
           isAttorney: true,
           demandApproval: approval(state),
-          attestation: 'Reviewed the letter sent 12/01 and approve it.',
-        }),
-      ).toEqual({ ok: true, workKey: 'demand_approve', demandRef: 'demand:dl-2@v3', attested: true })
+          attestation: { statementAccepted: true, reason: 'Reviewed the letter sent 12/01 and approve it.', demandRef: 'demand:dl-2@v3', ...over },
+        })
+      expect(attest({ statementAccepted: false })).toMatchObject({ ok: false, code: 'PROTECTED_MILESTONE_ATTESTATION' })
+      expect(attest({ reason: 'ok' })).toMatchObject({ ok: false, code: 'PROTECTED_MILESTONE_ATTESTATION' })
+      expect(attest({ demandRef: 'demand:dl-2@v2' })).toMatchObject({ ok: false, code: 'PROTECTED_MILESTONE_ATTESTATION_STALE' })
+      expect(attest({})).toEqual({ ok: true, workKey: 'demand_approve', demandRef: 'demand:dl-2@v3', attested: true })
     }
+  })
+
+  it('an attestation never completes a draft, a stale or a legacy approval', () => {
+    for (const state of ['unapproved', 'stale', 'legacy', 'unverifiable', 'none'] as const) {
+      const d = decideProtectedCompletion({
+        workKey: 'demand_approve',
+        isAttorney: true,
+        demandApproval: approval(state),
+        attestation: { statementAccepted: true, reason: 'Reviewed it carefully, approve it as sent.', demandRef: 'demand:dl-2@v3' },
+      })
+      expect(d.ok).toBe(false)
+    }
+  })
+
+  it('the attestation statement says no quality audit was run', () => {
+    expect(DEMAND_ATTESTATION_STATEMENT).toMatch(/did not run its Super Demand quality audit/)
   })
 
   it('the limitations deadline is attorney-only', () => {

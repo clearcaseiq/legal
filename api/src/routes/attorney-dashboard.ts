@@ -347,6 +347,9 @@ import {
   closesTask,
   decideProtectedEdit,
   workflowItemIsProtected,
+  parseDemandAttestation,
+  demandApprovalView,
+  DEMAND_ATTESTATION_STATEMENT,
 } from '../lib/protected-milestones'
 import {
   amendSolDate,
@@ -16080,8 +16083,8 @@ router.patch('/leads/:leadId/tasks/:id', authMiddleware, async (req: any, res) =
       return res.status(editDecision.status).json({ error: editDecision.error, code: editDecision.code })
     }
     let protectedClosing: string | null = null
-    let approvalBinding: { workRef: string | null; note: string; attested: boolean } | null = null
-    const attestation = typeof req.body?.approvalAttestation === 'string' ? req.body.approvalAttestation.trim() : ''
+    let approvalBinding: { workRef: string | null; note: string; attested: boolean; attestedAt: string } | null = null
+    const attestation = parseDemandAttestation(req.body?.approvalAttestation)
     if (closesTask(status) && !closesTask(existing.status)) {
       // A task tied to the approval (or SOL) step closes that step too, whatever it is called.
       const linkedStep = /^wfitem:(.+)$/.exec(String(existing.sourceTemplateStepId || ''))?.[1]
@@ -16099,11 +16102,13 @@ router.patch('/leads/:leadId/tasks/:id', authMiddleware, async (req: any, res) =
       protectedClosing = decision.workKey ?? null
       if (protectedClosing === 'demand_approve') {
         const who = actorDisplayName(req) || 'an attorney'
+        const attestedAt = new Date().toISOString()
         approvalBinding = {
           workRef: decision.demandRef ?? null,
           attested: Boolean(decision.attested),
+          attestedAt,
           note: decision.attested
-            ? `Approval attested by ${who} for ${decision.demandRef}: ${attestation}`
+            ? `Approval attested by ${who} on ${attestedAt} for ${decision.demandRef} (not audited by the Super Demand quality audit). Reason: ${attestation?.reason}`
             : `Approved by ${who} for ${decision.demandRef}.`,
         }
       }
@@ -16195,7 +16200,21 @@ router.patch('/leads/:leadId/tasks/:id', authMiddleware, async (req: any, res) =
         action: approvalBinding.attested ? 'demand_approval_attested' : 'demand_approval_task_completed',
         entityType: 'case_task',
         entityId: record.id,
-        metadata: { demandRef: approvalBinding.workRef, attestation: attestation || null },
+        metadata: {
+          demandRef: approvalBinding.workRef,
+          attestation: approvalBinding.attested
+            ? {
+                statement: DEMAND_ATTESTATION_STATEMENT,
+                statementAccepted: true,
+                reason: attestation?.reason ?? null,
+                attorneyId: auth.attorney?.id ?? null,
+                attorneyName: actorDisplayName(req) || null,
+                userId: req.user?.id ?? null,
+                attestedAt: approvalBinding.attestedAt,
+                qualityAudit: 'not_performed',
+              }
+            : null,
+        },
       })
     }
 
@@ -17194,6 +17213,34 @@ router.get('/leads/:leadId/sol', authMiddleware, async (req: any, res) => {
   } catch (error: any) {
     logger.error('Failed to load SOL lifecycle', { error: error.message })
     res.status(500).json({ error: 'Failed to load the limitations history' })
+  }
+})
+
+/** The demand approval step: its state, why, and whether this user may attest. Read-only. */
+router.get('/leads/:leadId/demand-approval', authMiddleware, async (req: any, res) => {
+  try {
+    const auth = await getAuthorizedLead(req, req.params.leadId, { allowFirmMember: true, caseInHand: true })
+    if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
+    const view = await demandApprovalView(auth.lead.assessmentId)
+    const attested = view.ref
+      ? await prisma.auditLog
+          .findFirst({
+            where: { action: 'demand_approval_attested', metadata: { contains: `"demandRef":"${view.ref}"` } },
+            orderBy: { createdAt: 'desc' },
+            select: { metadata: true, createdAt: true },
+          })
+          .catch(() => null)
+      : null
+    let attestation: Record<string, unknown> | null = null
+    try {
+      attestation = attested?.metadata ? JSON.parse(attested.metadata)?.attestation ?? null : null
+    } catch {
+      attestation = null
+    }
+    res.json({ ...view, canAttest: Boolean(auth.attorney) && view.attestable, attestation })
+  } catch (error: any) {
+    logger.error('Failed to load demand approval', { error: error.message })
+    res.status(500).json({ error: 'Failed to load the demand approval' })
   }
 })
 

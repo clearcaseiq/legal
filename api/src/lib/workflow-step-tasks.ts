@@ -151,6 +151,18 @@ async function dedupeStepTasks(assessmentId: string, key: string) {
     where: { id: { in: mergeable.map((t) => t.id) } },
     data: { status: 'done', completedAt: new Date(), mergedIntoId: survivor.id, reviewStatus: null },
   })
+  for (const t of mergeable) {
+    await prisma.auditLog
+      .create({
+        data: {
+          action: 'task_merged_away',
+          entityType: 'case_task',
+          entityId: t.id,
+          metadata: JSON.stringify({ into: survivor.id, title: t.title, status: t.status, source: 'workflow_step_dedupe', step: key }),
+        },
+      })
+      .catch(() => undefined)
+  }
   logger.info('Merged duplicate workflow step tasks', { assessmentId, key, survivorId: survivor.id, merged: extras.length })
   return survivor
 }

@@ -26,6 +26,7 @@ export type ProtectedCode =
   | 'PROTECTED_MILESTONE_LEGACY'
   | 'PROTECTED_MILESTONE_UNVERIFIABLE'
   | 'PROTECTED_MILESTONE_ATTESTATION'
+  | 'PROTECTED_MILESTONE_ATTESTATION_STALE'
   | 'PROTECTED_MILESTONE_IDENTITY'
   | 'PROTECTED_MILESTONE_SOL_DATE'
 
@@ -94,12 +95,58 @@ const GATE_ERROR: Partial<Record<DemandApprovalState, { code: ProtectedCode; err
   },
 }
 
+/**
+ * What an attorney affirms to close the approval for a letter that never went
+ * through the gate. It says plainly that no quality audit was run.
+ */
+export const DEMAND_ATTESTATION_STATEMENT =
+  'I personally reviewed this demand as it was sent and approve it as the firm’s demand. ' +
+  'ClearCaseIQ did not run its Super Demand quality audit on this letter, and this attestation does not represent that it did.'
+
+export const ATTESTATION_REASON_MIN = 20
+
+export type DemandAttestation = {
+  /** The attorney accepted DEMAND_ATTESTATION_STATEMENT. */
+  statementAccepted: boolean
+  /** Why this letter is approved without the gate, e.g. where and when it was reviewed. */
+  reason: string
+  /** The letter and version the attorney reviewed; must match the current demand. */
+  demandRef: string
+}
+
+export function parseDemandAttestation(body: unknown): DemandAttestation | null {
+  if (!body || typeof body !== 'object') return null
+  const b = body as Record<string, unknown>
+  return {
+    statementAccepted: b.statementAccepted === true,
+    reason: typeof b.reason === 'string' ? b.reason.trim() : '',
+    demandRef: typeof b.demandRef === 'string' ? b.demandRef.trim() : '',
+  }
+}
+
+function attestationProblem(attestation: DemandAttestation | null | undefined, ref: string | null): { code: ProtectedCode; error: string } | null {
+  if (!attestation) return null
+  if (!attestation.statementAccepted) {
+    return { code: 'PROTECTED_MILESTONE_ATTESTATION', error: 'Confirm the attestation statement to approve this demand outside the gate.' }
+  }
+  if (attestation.reason.length < ATTESTATION_REASON_MIN) {
+    return { code: 'PROTECTED_MILESTONE_ATTESTATION', error: `Give the reason this demand is approved outside the gate (at least ${ATTESTATION_REASON_MIN} characters).` }
+  }
+  if (!ref || attestation.demandRef !== ref) {
+    return {
+      code: 'PROTECTED_MILESTONE_ATTESTATION_STALE',
+      error: `The demand changed since you opened the attestation (now ${ref ?? 'none'}). Review the current version and attest again.`,
+    }
+  }
+  return null
+}
+
 export function decideProtectedCompletion(args: {
   workKey: string | null
   isAttorney: boolean
   demandApproval?: DemandApproval | null
-  /** An attorney's written statement that they reviewed and approved an imported or ungated letter. */
-  attestation?: string | null
+  /** An attorney's attestation that they reviewed and approved an imported or ungated letter. */
+  attestation?: DemandAttestation | null
 }): ProtectedDecision {
   if (!args.workKey) return { ok: true }
   if (!args.isAttorney) {
@@ -116,7 +163,9 @@ export function decideProtectedCompletion(args: {
   if (args.workKey !== 'demand_approve') return { ok: true, workKey: args.workKey }
   const approval = args.demandApproval ?? { state: 'none' as const, letterId: null, ref: null }
   if (DEMAND_APPROVED_STATES.has(approval.state)) return { ok: true, workKey: args.workKey, demandRef: approval.ref }
-  if (DEMAND_ATTESTABLE_STATES.has(approval.state) && String(args.attestation || '').trim().length >= 10) {
+  if (DEMAND_ATTESTABLE_STATES.has(approval.state) && args.attestation) {
+    const problem = attestationProblem(args.attestation, approval.ref)
+    if (problem) return { ok: false, status: 409, ...problem }
     return { ok: true, workKey: args.workKey, demandRef: approval.ref, attested: true }
   }
   const specific = GATE_ERROR[approval.state]
@@ -239,11 +288,75 @@ export async function demandApprovalFor(assessmentId: string): Promise<DemandApp
   return demandApprovalFromLetters(letters as ApprovalLetter[])
 }
 
+/** What the attorney sees about the demand approval step, in plain terms. */
+const APPROVAL_EXPLANATION: Record<DemandApprovalState, string> = {
+  approved: 'Approved through the Super Demand approval gate for this version.',
+  sent: 'Approved through the approval gate and sent.',
+  stale: 'Approved, but the letter or the case data changed afterwards. Rerun the quality audit and approve this version.',
+  unverifiable: 'The approval could not be checked against the current letter. Rerun the quality audit and approve again.',
+  legacy:
+    'This demand was approved before ClearCaseIQ recorded exactly what an approval covered, so the approval cannot be checked against the letter. ' +
+    'The original approval, its date and the approved amount are kept unchanged. Nothing has been regenerated or sent. ' +
+    'Rerun the quality audit on this letter and re-approve it through the approval gate before it is sent.',
+  imported:
+    'This demand was written outside ClearCaseIQ and imported after it was sent, so it never went through the approval gate or the quality audit. ' +
+    'An attorney can record that they reviewed and approved it.',
+  sent_ungated:
+    'This demand was sent before the approval gate existed, so no gate approval or quality audit is on record. ' +
+    'An attorney can record that they reviewed and approved it.',
+  unapproved: 'No attorney has approved the current demand. Approve it from the demand letter once the quality audit passes.',
+  none: 'There is no demand letter on this case yet.',
+}
+
+export type DemandApprovalView = DemandApproval & {
+  version: number | null
+  status: string | null
+  origin: string | null
+  sentAt: string | null
+  finalizedAt: string | null
+  finalizedByName: string | null
+  approvedDemandAmount: number | null
+  explanation: string
+  attestable: boolean
+  reReviewRequired: boolean
+  attestationStatement: string | null
+  attestationReasonMin: number
+}
+
+/** The approval step's state with the facts an attorney needs to act on it. Read-only. */
+export async function demandApprovalView(assessmentId: string): Promise<DemandApprovalView> {
+  const letters = (await prisma.demandLetter.findMany({
+    where: { assessmentId },
+    select: { ...DEMAND_APPROVAL_LETTER_SELECT, finalizedAt: true, finalizedByName: true, approvedDemandAmount: true },
+  })) as Array<ApprovalLetter & { finalizedAt?: Date | null; finalizedByName?: string | null; approvedDemandAmount?: number | null; sentAt?: Date | null }>
+  const letter = relevantDemand(letters)
+  const state = letter ? await letterApprovalState(letter).catch(() => 'unverifiable' as const) : 'none'
+  const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString() : null)
+  const attestable = DEMAND_ATTESTABLE_STATES.has(state)
+  return {
+    state,
+    letterId: letter?.id ?? null,
+    ref: letter ? demandRef(letter) : null,
+    version: letter?.currentVersion ?? null,
+    status: letter?.status ?? null,
+    origin: letter?.origin ?? null,
+    sentAt: iso(letter?.sentAt),
+    finalizedAt: iso(letter?.finalizedAt),
+    finalizedByName: letter?.finalizedByName ?? null,
+    approvedDemandAmount: letter?.approvedDemandAmount ?? null,
+    explanation: APPROVAL_EXPLANATION[state],
+    attestable,
+    reReviewRequired: ['legacy', 'stale', 'unverifiable'].includes(state),
+    attestationStatement: attestable ? DEMAND_ATTESTATION_STATEMENT : null,
+    attestationReasonMin: ATTESTATION_REASON_MIN,
+  }
+}
+
 export async function checkProtectedCompletion(
   assessmentId: string,
   source: ProtectedIdentitySource,
   isAttorney: boolean,
-  opts: { attestation?: string | null } = {},
+  opts: { attestation?: DemandAttestation | null } = {},
 ): Promise<ProtectedDecision> {
   const workKey = protectedWorkKey(source)
   if (!workKey) return { ok: true }

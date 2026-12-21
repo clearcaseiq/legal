@@ -449,16 +449,53 @@ describe('staff writes', () => {
         expect((prisma as any).caseTask.update).not.toHaveBeenCalled()
       })
 
-      it('an attorney attestation completes it, bound to that demand, and is audited', async () => {
-        const res = await patch({ status: 'done', approvalAttestation: 'Reviewed the letter as sent on 12/01 and approve it.' })
+      const attestation = (over: Record<string, unknown> = {}) => ({
+        statementAccepted: true,
+        reason: 'Reviewed the letter as sent on 12/01 and approve it.',
+        demandRef: 'demand:imp-1@v1',
+        ...over,
+      })
+
+      it('an attorney attestation completes it, bound to that demand, and is audited with identity and time', async () => {
+        const res = await patch({ status: 'done', approvalAttestation: attestation() })
 
         expect(res.status).toBe(200)
         const data = vi.mocked((prisma as any).caseTask.update).mock.calls[0]![0].data
         expect(data.workRef).toBe('demand:imp-1@v1')
-        expect(data.notes).toMatch(/Approval attested by .* for demand:imp-1@v1: Reviewed the letter/)
-        expect((prisma as any).auditLog.create).toHaveBeenCalledWith(
-          expect.objectContaining({ data: expect.objectContaining({ action: 'demand_approval_attested' }) }),
-        )
+        expect(data.notes).toMatch(/Approval attested by .* for demand:imp-1@v1 \(not audited by the Super Demand quality audit\)\. Reason: Reviewed the letter/)
+        const audit = vi.mocked((prisma as any).auditLog.create).mock.calls.find((c: any) => c[0].data.action === 'demand_approval_attested')
+        expect(audit).toBeTruthy()
+        const meta = JSON.parse(audit![0].data.metadata)
+        expect(meta.attestation).toMatchObject({
+          statementAccepted: true,
+          reason: 'Reviewed the letter as sent on 12/01 and approve it.',
+          qualityAudit: 'not_performed',
+        })
+        expect(meta.attestation.attestedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+        expect(meta.attestation.statement).toMatch(/did not run its Super Demand quality audit/)
+      })
+
+      it('refuses an attestation without the statement, without a reason, or for another version', async () => {
+        for (const [over, code] of [
+          [{ statementAccepted: false }, 'PROTECTED_MILESTONE_ATTESTATION'],
+          [{ reason: 'ok' }, 'PROTECTED_MILESTONE_ATTESTATION'],
+          [{ demandRef: 'demand:imp-1@v0' }, 'PROTECTED_MILESTONE_ATTESTATION_STALE'],
+        ] as const) {
+          const res = await patch({ status: 'done', approvalAttestation: attestation(over) })
+          expect(res.status).toBe(409)
+          expect(res.body.code).toBe(code)
+        }
+        expect((prisma as any).caseTask.update).not.toHaveBeenCalled()
+      })
+
+      it('staff cannot attest', async () => {
+        vi.mocked((prisma as any).attorney.findFirst).mockResolvedValue(null)
+        vi.mocked((prisma as any).attorney.findUnique).mockResolvedValue(null)
+        asMember('case_manager')
+        staffed(true)
+        const res = await patch({ status: 'done', approvalAttestation: attestation() })
+        expect(res.status).toBe(403)
+        expect((prisma as any).caseTask.update).not.toHaveBeenCalled()
       })
 
       it('an older approved, sent demand does not cover a newer unapproved draft', async () => {
@@ -467,7 +504,10 @@ describe('staff writes', () => {
           { id: 'dl-2', status: 'DRAFT', approvedById: null, currentVersion: 2, createdAt: new Date('2026-12-01') },
         ] as any)
 
-        const res = await patch({ status: 'done', approvalAttestation: 'Trying to attest a draft instead of the gate.' })
+        const res = await patch({
+          status: 'done',
+          approvalAttestation: { statementAccepted: true, reason: 'Trying to attest a draft instead of the gate.', demandRef: 'demand:dl-2@v2' },
+        })
 
         expect(res.status).toBe(409)
         expect(res.body.code).toBe('PROTECTED_MILESTONE_GATE')
