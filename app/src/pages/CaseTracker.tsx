@@ -668,6 +668,9 @@ export default function CaseTracker({ embedded = false, onOpenCase }: CaseTracke
                               <div>
                                 <span className="font-medium text-gray-700">{t('caseTracker.medicalPaid')}</span>
                                 <p className="text-gray-900">{formatCurrency(facts.damages.med_paid)}</p>
+                                {facts.damages.med_paid_basis === 'estimated_from_charges' && (
+                                  <p className="text-xs text-gray-500">{t('caseTracker.medicalPaidEstimate')}</p>
+                                )}
                               </div>
                             )}
                             {facts.damages.wage_loss !== undefined && (

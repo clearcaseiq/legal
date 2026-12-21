@@ -219,7 +219,12 @@ export default function Demand() {
                 <div><span className="font-medium">Medical Bills:</span> {formatCurrency(assessment.facts.damages.med_charges)}</div>
               )}
               {assessment.facts?.damages?.med_paid && (
-                <div><span className="font-medium">Medical Paid:</span> {formatCurrency(assessment.facts.damages.med_paid)}</div>
+                <div>
+                  <span className="font-medium">Medical Paid:</span> {formatCurrency(assessment.facts.damages.med_paid)}
+                  {assessment.facts.damages.med_paid_basis === 'estimated_from_charges' && (
+                    <span className="text-gray-500"> (estimate, not a documented payment)</span>
+                  )}
+                </div>
               )}
               {assessment.facts?.damages?.wage_loss && (
                 <div><span className="font-medium">Lost Wages:</span> {formatCurrency(assessment.facts.damages.wage_loss)}</div>

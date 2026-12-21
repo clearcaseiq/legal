@@ -36,8 +36,12 @@ import {
 } from './demand-style'
 import { venueLabel } from './venue-consistency'
 import { caseAttribution, withoutExcludedConditions } from './clinical-attribution'
-import { citableFacts, citeFact, type BriefFact, type EvidenceBrief } from './demand-evidence-brief'
+import { citableFacts, citeFact, normalizeForMatch, storedSourcePages, type BriefFact, type EvidenceBrief } from './demand-evidence-brief'
+import { scanMaterialEvidence } from './demand-material-evidence'
 import type { BriefDraft } from './demand-brief-draft'
+import { CLINICAL_EVENT_LABELS, classifyClinicalEvents, type ClinicalTimeline } from './demand-clinical-events'
+import { formatUsd, wageBreakdownFromFiles } from './demand-wage-loss'
+import { detectSyntheticMarkers } from './medical-text-hygiene'
 
 export const SUPER_DEMAND_TEMPLATE = 'super'
 
@@ -215,6 +219,16 @@ export interface SuperDemandContext {
   briefDraft?: BriefDraft | null
   /** The correspondence date printed under the letterhead. Defaults to today. */
   letterDate?: Date
+  /** The case's files, for the employer's wage breakdown and for synthetic-data markings. */
+  sourceFiles?: Array<{ id: string; category?: string | null; ocrText?: string | null; originalName?: string | null }>
+}
+
+/** Printed above and below a letter built from synthetic or test documents. */
+export const SYNTHETIC_BANNER = 'SYNTHETIC TEST DATA \u2014 FICTIONAL CASE \u2014 NOT A REAL CLAIM \u2014 DO NOT SEND'
+
+/** Whether any of the case's documents marks itself as synthetic or test material. */
+export function isSyntheticCase(files: SuperDemandContext['sourceFiles']): boolean {
+  return (files ?? []).some((f) => detectSyntheticMarkers(f.ocrText).length > 0)
 }
 
 /** The sections this letter carries, in order, with their numbered headings. */
@@ -484,17 +498,135 @@ function providerTable(ctx: SuperDemandContext): string[] {
 const VISIT_TYPES: Record<string, string> = { er: 'Emergency care', initial_eval: 'Evaluation', follow_up: 'Follow-up', imaging: 'Imaging' }
 const visitTypeLabel = (v: string) => VISIT_TYPES[v] ?? v.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
 
-/** The documented measures (pain, range of motion, disability index) in date order. */
-function measuresTable(brief: EvidenceBrief | null | undefined): string[] {
-  const facts = factsOf(brief, 'clinical_measure').filter((f) => f.date).sort(byDate)
-  if (facts.length < 3) return []
-  return pipeTable(['Date', 'Documented finding', 'Source'], facts.slice(0, 12).map((f) => [shortDate(f.date) as string, f.text.replace(/\.$/, ''), citeFact(f) as string]))
+const MEASURE_KINDS: Array<[string, RegExp]> = [
+  ['Pain score', /\b\d+(?:\.\d+)?\s*\/\s*10\b|\bpain (?:score|level|rating)\b|\bVAS\b|\bNPRS\b/i],
+  ['Range of motion', /\b(?:flexion|extension|rotation|abduction|lateral bending|range of motion|ROM)\b|\bdegrees\b|\u00b0/i],
+  ['Disability index', /\b(?:disability index|oswestry|NDI|ODI|quickdash|LEFS)\b/i],
+  ['Strength', /\bstrength\b|\b\d\/5\b/i],
+]
+const measureKind = (f: BriefFact) => MEASURE_KINDS.find(([, re]) => re.test(`${f.text} ${f.quote}`))?.[0] ?? 'Other finding'
+
+const SENTENCE_DATE = /\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/
+
+/**
+ * Measured findings the records print that the brief did not extract, quoted
+ * verbatim. Only a sentence that states its own date is used, so a finding is
+ * never dated by guesswork; the rest are left to the attorney's review.
+ */
+function scannedMeasures(ctx: SuperDemandContext): Array<{ kind: string; date: string; text: string; source: string }> {
+  const brief = ctx.brief
+  const known = (brief ? citableFacts(brief) : []).filter((f) => f.kind === 'clinical_measure').map((f) => normalizeForMatch(f.quote))
+  const citeRecord = sourceCiter(ctx.caseRecord.exhibits)
+  return scanMaterialEvidence(storedSourcePages(ctx.sourceFiles ?? []))
+    .filter((c) => c.category === 'objective_finding')
+    .flatMap((c) => {
+      const m = c.quote.match(SENTENCE_DATE)
+      const quote = normalizeForMatch(c.quote)
+      const source = citeRecord({ sourceFileId: c.fileId, sourcePage: c.page ?? 1 }).replace(/^\s*\(|\)\s*$/g, '').trim()
+      if (!m || !source || known.some((k) => k && (quote.includes(k) || k.includes(quote)))) return []
+      const kinds = MEASURE_KINDS.filter(([, re]) => re.test(c.quote)).map(([name]) => name)
+      return [{ kind: kinds.join('; ') || 'Other finding', date: `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`, text: `\u201C${c.quote.replace(/\.$/, '')}\u201D`, source }]
+    })
+}
+
+/** The documented measures as a progression: grouped by kind of measure, each in date order. */
+function measuresTable(ctx: SuperDemandContext): string[] {
+  const facts = factsOf(ctx.brief, 'clinical_measure').filter((f) => f.date)
+  const rows = [
+    ...facts.map((f) => ({ kind: measureKind(f), date: f.date as string, text: f.text.replace(/\.$/, ''), source: citeFact(f) as string })),
+    ...scannedMeasures(ctx),
+  ]
+  if (rows.length < 3) return []
+  const order = (k: string) => {
+    const i = MEASURE_KINDS.findIndex(([name]) => k.startsWith(name))
+    return i < 0 ? MEASURE_KINDS.length : i
+  }
+  rows.sort((a, b) => order(a.kind) - order(b.kind) || a.date.localeCompare(b.date))
+  return pipeTable(['Measure', 'Date', 'Documented finding', 'Source'], rows.slice(0, 16).map((r) => [r.kind, shortDate(r.date) as string, r.text, r.source]))
+}
+
+/** The course of care as classified events: onset, imaging, discharges told apart, MMI, future care. */
+function courseOfCareTable(timeline: ClinicalTimeline, brief: EvidenceBrief | null | undefined): string[] {
+  const facts = new Map((brief ? citableFacts(brief) : []).map((f) => [f.id, f]))
+  const events = timeline.events.filter((e) => e.factId && facts.has(e.factId) && e.type !== 'date_of_service')
+  if (!events.length) return []
+  const rows = events.slice(0, 16).map((e) => {
+    const f = facts.get(e.factId as string) as BriefFact
+    const label = `${CLINICAL_EVENT_LABELS[e.type]}${e.dateQualifier === 'by' ? ' (by this date)' : ''}${e.status && e.type !== 'future_treatment' ? ` (${e.status})` : ''}`
+    return [e.date ? (shortDate(e.date) as string) : 'Undated', label, e.provider ?? '', f.text.replace(/\.$/, ''), citeFact(f) as string]
+  })
+  return pipeTable(['Date', 'Event', 'Provider', 'Documented', 'Source'], rows)
+}
+
+/** The case's visits in the form the clinical classifier reads. */
+function clinicalVisits(ctx: SuperDemandContext) {
+  return (ctx.caseRecord.medical?.entries ?? [])
+    .filter((e) => !e.isFuture && e.startDate)
+    .map((e) => ({ provider: e.provider, date: String(e.startDate).slice(0, 10), visitType: e.visitType, sourceFileId: e.sourceFileId ?? null }))
+}
+
+const sumOrNull = (values: Array<number | null | undefined>) => (values.every((v) => v != null && Number.isFinite(Number(v))) ? values.reduce<number>((s, v) => s + Number(v), 0) : null)
+
+/**
+ * Past medical expenses when the ledger records payments: billed, paid,
+ * adjusted and outstanding by provider. A figure no document shows is "not
+ * documented", never inferred.
+ */
+function paymentTable(ctx: SuperDemandContext, items: NonNullable<DemandCaseRecord['damageItems']>): string[] {
+  const citeRecord = sourceCiter(ctx.caseRecord.exhibits)
+  const byProvider = new Map<string, typeof items>()
+  for (const i of items) {
+    const key = i.provider?.trim() || i.description
+    byProvider.set(key, [...(byProvider.get(key) ?? []), i])
+  }
+  const cells = (lines: typeof items) => {
+    const billed = lines.reduce((s, l) => s + (Number(l.billed ?? l.amount) || 0), 0)
+    const paid = sumOrNull(lines.map((l) => l.paidAmount))
+    const adjusted = sumOrNull(lines.map((l) => l.adjustedAmount))
+    const outstanding = paid != null && adjusted != null ? Math.max(0, billed - paid - adjusted) : null
+    const shown = (v: number | null) => (v == null ? 'not documented' : money(v))
+    return [money(billed), shown(paid), shown(adjusted), shown(outstanding)]
+  }
+  const rows = [...byProvider.entries()]
+    .map(([provider, lines]) => {
+      const times = lines.map((l) => (l.incurredAt ? new Date(l.incurredAt as any).getTime() : NaN)).filter(Number.isFinite)
+      const when = times.length
+        ? Math.min(...times) === Math.max(...times)
+          ? shortDate(new Date(Math.min(...times)))
+          : `${shortDate(new Date(Math.min(...times)))} \u2013 ${shortDate(new Date(Math.max(...times)))}`
+        : ''
+      const sources = [...new Set(lines.map((l) => citeRecord(l).replace(/^\s*\(|\)\s*$/g, '').trim()).filter(Boolean))].join('; ')
+      return { first: times.length ? Math.min(...times) : Infinity, row: [provider, when as string, String(lines.length), ...cells(lines), sources] }
+    })
+    .sort((a, b) => a.first - b.first)
+  return pipeTable(
+    ['Provider', 'Dates of service', 'Charges', 'Billed', 'Paid', 'Adjusted', 'Outstanding', 'Source'],
+    [...rows.map((r) => r.row), ['Total', '', String(items.length), ...cells(items), '']],
+  )
+}
+
+/** The employer's breakdown of the loss (rate, absences, hours), shown only when it reconciles to the amount claimed. */
+function wageBreakdownLines(ctx: SuperDemandContext, lostWages: number): string[] {
+  const w = wageBreakdownFromFiles(ctx.sourceFiles ?? [])
+  if (!w || !w.reconciles || Math.abs(w.total - lostWages) >= 1) return []
+  const cite = sourceCiter(ctx.caseRecord.exhibits)({ sourceFileId: w.fileId, sourcePage: w.page ?? 1 })
+  const unit = w.rateUnit === 'day' ? 'days' : 'hours'
+  const per = w.rateUnit === 'day' ? 'day' : 'hour'
+  const table = w.segments.length
+    ? pipeTable(['Absence', 'Days', `${unit[0].toUpperCase()}${unit.slice(1)} each`, unit[0].toUpperCase() + unit.slice(1)], w.segments.map((g) => [g.label, String(g.dates.length), g.unitsEach == null ? '' : String(g.unitsEach), String(g.units)]))
+    : []
+  return [
+    'The employer documents the loss as follows:',
+    ...table,
+    `${w.totalUnits} ${unit} \u00d7 ${formatUsd(w.rate)} per ${per} = ${formatUsd(w.total)}${cite}.`,
+  ]
 }
 
 /** Past medical expenses by provider, with the total. Built only from the itemized ledger. */
 function expenseTable(ctx: SuperDemandContext): string[] {
   const items = (ctx.caseRecord.damageItems ?? []).filter((i) => i.category === 'medical' && Number(i.amount) > 0)
   if (!items.length) return []
+  if (items.some((i) => i.paidAmount != null || i.adjustedAmount != null)) return paymentTable(ctx, items)
   const paidOrOwed = ctx.caseRecord.medicalSpecialsMeasure === 'paid_or_owed'
   const showBilled = paidOrOwed && items.some((i) => i.billed != null && Math.abs(Number(i.billed) - (Number(i.amount) || 0)) >= 0.5)
   const citeRecord = sourceCiter(ctx.caseRecord.exhibits)
@@ -551,9 +683,11 @@ function wageArithmetic(ctx: SuperDemandContext, lostWages: number): string[] {
   return ['The loss is documented as follows:', ...facts.slice(0, 6).map((f) => `- ${f.text.replace(/\.$/, '')}${cited(f)}.`)]
 }
 
-/** What the treating providers documented at discharge and about future care. */
-function prognosisLines(ctx: SuperDemandContext): string[] {
+/** What the treating providers documented at the end of care and about future care; a single provider's discharge is not that. */
+function prognosisLines(ctx: SuperDemandContext, clinical: ClinicalTimeline): string[] {
+  const providerOnly = new Set(clinical.events.filter((e) => e.type === 'provider_discharge').map((e) => e.factId))
   return factsOf(ctx.brief, 'discharge', 'prognosis')
+    .filter((f) => !providerOnly.has(f.id))
     .sort(byDate)
     .slice(-3)
     .map((f) => `${f.text.replace(/\.$/, '')}${cited(f)}.`)
@@ -634,7 +768,12 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
   const accepted = contested ? null : acceptedLiability(brief)
   const citation = contested ? null : factsOf(brief, 'citation')[0] ?? null
   const conditions = consolidatedDiagnoses(ctx)
-  const discharge = dischargeFromCare(factsOf(brief, 'discharge'), lastTreatmentDate(visits))
+  const clinical = classifyClinicalEvents({ facts: brief ? citableFacts(brief) : [], visits: clinicalVisits(ctx) })
+  const finalDischarge = clinical.finalDischarge?.factId ? (brief ? citableFacts(brief) : []).find((f) => f.id === clinical.finalDischarge?.factId) ?? null : null
+  const dischargeLine =
+    finalDischarge && clinical.finalDischarge?.date
+      ? ` Discharged from care${clinical.finalDischarge.provider ? ` by ${clinical.finalDischarge.provider}` : ''} on ${longDate(clinical.finalDischarge.date)}${cited(finalDischarge)}.`
+      : ''
   const providerCount = new Set(visits.map((v) => v.provider.toLowerCase())).size
   const executive = [
     `- Date of loss: ${incidentDate}.`,
@@ -658,7 +797,7 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
       ? `- Injuries: ${(conditions.length ? conditions.map((c) => c.label) : injuries).join('; ')}.`
       : null,
     visits.length
-      ? `- Treatment: ${visits.length} documented encounter${visits.length === 1 ? '' : 's'} with ${providerCount} provider${providerCount === 1 ? '' : 's'} from ${longDate(visits[0].date)} through ${longDate(lastTreatmentDate(visits)!)} (see Appendix A).${discharge ? ` Discharged from care${cited(discharge)}.` : ''}`
+      ? `- Treatment: ${visits.length} documented encounter${visits.length === 1 ? '' : 's'} with ${providerCount} provider${providerCount === 1 ? '' : 's'} from ${longDate(visits[0].date)} through ${longDate(lastTreatmentDate(visits)!)} (see Appendix A).${dischargeLine}`
       : null,
     totals.specials > 0 ? `- Economic damages to date: ${money(totals.specials)}.` : null,
     `- Settlement demand: ${money(totals.demand)}.`,
@@ -694,10 +833,12 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
   const visitLines = timeline.filter((l) => /^- /.test(l))
   const timelineProse = timeline.filter((l) => l.trim() && !/^- /.test(l))
   const providers = providerTable(ctx)
-  const measures = measuresTable(brief)
+  const measures = measuresTable(ctx)
+  const course = courseOfCareTable(clinical, brief)
   const medicalBody = [
     drafted.medical || timelineProse.join('\n\n'),
     providers.length ? ['Treating providers:', ...providers].join('\n') : '',
+    course.length ? ['Course of care:', ...course].join('\n') : '',
     measures.length ? ['Documented clinical measures:', ...measures].join('\n') : '',
     visitLines.length ? 'A visit-by-visit chronology, with a record citation for each encounter, is set out in Appendix A.' : '',
   ]
@@ -715,7 +856,7 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
         .join('\n\n')
     : sectionBody(s.medicalBills)
 
-  const prognosis = prognosisLines(ctx)
+  const prognosis = prognosisLines(ctx, clinical)
   const futureBody =
     sectionBody(s.futureMedicalCare) ||
     [
@@ -724,7 +865,8 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
       'Our client reserves the right to supplement this demand should further treatment be recommended.',
     ].join(' ')
 
-  const wageLines = totals.lostWages > 0 ? wageArithmetic(ctx, totals.lostWages) : []
+  const breakdown = totals.lostWages > 0 ? wageBreakdownLines(ctx, totals.lostWages) : []
+  const wageLines = breakdown.length ? breakdown : totals.lostWages > 0 ? wageArithmetic(ctx, totals.lostWages) : []
   const liabilityRecord = briefLiabilityEvidence(brief)
 
   const groups = groupedEnclosures(record.exhibits ?? [])
@@ -773,8 +915,10 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
   }
   const sectionsText: Array<[string, string]> = letterSections(ctx).map((sec) => [sec.heading, bodies[sec.key]])
   const appendix = visitLines.length ? ['', '', 'APPENDIX A \u2014 TREATMENT CHRONOLOGY', ...visitLines] : []
+  const synthetic = isSyntheticCase(ctx.sourceFiles)
 
   return [
+    ...(synthetic ? [SYNTHETIC_BANNER, ''] : []),
     ...titleBlock(style, record, ctx.assessment.venueState),
     '',
     longDate(ctx.letterDate ?? new Date()) as string,
@@ -787,6 +931,7 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
     ...sectionsText.flatMap(([heading, body]) => ['', heading, (body || '').trim()]),
     ...(s.disclaimer ? ['', s.disclaimer] : []),
     ...appendix,
+    ...(synthetic ? ['', SYNTHETIC_BANNER] : []),
   ]
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')

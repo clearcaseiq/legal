@@ -1533,6 +1533,7 @@
     "damagesSummary": "Damages Summary",
     "medicalCharges": "Medical Charges:",
     "medicalPaid": "Medical Paid:",
+    "medicalPaidEstimate": "Estimate, not a documented payment",
     "wageLoss": "Wage Loss:",
     "services": "Services:",
     "insuranceInfo": "Insurance Information",
