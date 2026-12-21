@@ -4995,8 +4995,11 @@ export async function updateLeadTask(leadId: string, taskId: string, payload: an
   return data
 }
 
-export async function deleteLeadTask(leadId: string, taskId: string) {
-  const { data } = await api.delete(`/v1/attorney-dashboard/leads/${leadId}/tasks/${taskId}`)
+export type TaskDismissReason = 'not_relevant' | 'already_done' | 'wrong_timing' | 'wrong_assignee' | 'duplicate' | 'other'
+
+/** Soft delete; `reason` records why a Rose suggestion was dismissed. */
+export async function deleteLeadTask(leadId: string, taskId: string, reason?: TaskDismissReason) {
+  const { data } = await api.delete(`/v1/attorney-dashboard/leads/${leadId}/tasks/${taskId}`, reason ? { data: { reason } } : undefined)
   return data
 }
 
@@ -5047,6 +5050,93 @@ export async function updateCaseName(leadId: string, caseName: string) {
 export async function createLeadSolTask(leadId: string) {
   const { data } = await api.post(`/v1/attorney-dashboard/leads/${leadId}/tasks/sol`)
   return data
+}
+
+type SolStamp = { at: string; by: string | null; role: string; reason?: string | null }
+
+export type SolLifecycle = {
+  stage: 'uncalculated' | 'calculated' | 'verified' | 'calendared' | 'filed' | 'resolved'
+  calculatedDate: string | null
+  effectiveDate: string | null
+  dateSource: 'calculated' | 'verified' | 'corrected' | null
+  verified: (SolStamp & { date: string }) | null
+  needsReverification: boolean
+  calendared: (SolStamp & { date: string }) | null
+  calendarStale: boolean
+  /** Attorney-confirmed; only these retire the deadline. */
+  filed: SolStamp | null
+  resolved: SolStamp | null
+  /** Reported by staff, or by closing the case; awaits an attorney's confirmation. */
+  reportedOutcome: (SolStamp & { kind: 'filed' | 'resolved' }) | null
+  outcomeNeedsAttorney: boolean
+}
+
+export type SolEventRow = {
+  id: string
+  kind: string
+  solDate: string | null
+  previousSolDate: string | null
+  reason: string | null
+  actorName: string | null
+  actorRole: string
+  createdAt: string
+}
+
+export type DemandApprovalState =
+  | 'approved'
+  | 'sent'
+  | 'stale'
+  | 'unverifiable'
+  | 'legacy'
+  | 'imported'
+  | 'sent_ungated'
+  | 'unapproved'
+  | 'none'
+
+export interface DemandApprovalView {
+  state: DemandApprovalState
+  letterId: string | null
+  /** `demand:<letterId>@v<version>` — what an approval or attestation covers. */
+  ref: string | null
+  version: number | null
+  status: string | null
+  origin: string | null
+  sentAt: string | null
+  finalizedAt: string | null
+  finalizedByName: string | null
+  approvedDemandAmount: number | null
+  explanation: string
+  attestable: boolean
+  reReviewRequired: boolean
+  canAttest: boolean
+  attestationStatement: string | null
+  attestationReasonMin: number
+  attestation: { reason?: string | null; attorneyName?: string | null; attestedAt?: string | null } | null
+}
+
+export async function getLeadDemandApproval(leadId: string) {
+  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/demand-approval`)
+  return data as DemandApprovalView
+}
+
+export interface DemandAttestationPayload {
+  statementAccepted: boolean
+  reason: string
+  demandRef: string
+}
+
+export async function getLeadSol(leadId: string) {
+  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/sol`)
+  return data as { lifecycle: SolLifecycle; events: SolEventRow[] }
+}
+
+export async function postLeadSolAction(
+  leadId: string,
+  action: 'verify' | 'correct' | 'resolve',
+  body: { solDate?: string; reason?: string; outcome?: 'filed' | 'resolved' },
+) {
+  const { data } = await api.post(`/v1/attorney-dashboard/leads/${leadId}/sol/${action}`, body)
+  return data as { lifecycle: SolLifecycle; events: SolEventRow[] }
 }
 
 // Approve an AI-generated task that is pending case-manager review (assigns it
