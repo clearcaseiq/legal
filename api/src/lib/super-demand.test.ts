@@ -9,6 +9,8 @@ import {
   updateApprovalGate,
   APPROVAL_GATE_ITEMS,
   treatmentGaps,
+  conditionsIn,
+  dischargeFromCare,
   type SuperDemandContext,
 } from './super-demand'
 import { normalizeStyleConfig, type ResolvedDemandStyle } from './demand-style'
@@ -163,11 +165,20 @@ describe('renderSuperDemand', () => {
     }
     const sections = buildDemandLetterSections({ assessment, facts, targetAmount: 50000, recipient: { name: 'Sam Adjuster', address: 'Acme Mutual' }, caseRecord: record })
     const letter = renderSuperDemand(context({ sections, caseRecord: record }))
-    expect(letter).toContain('- Treatment: 2 documented encounters with 2 providers from March 4, 2026 through October 20, 2026.')
+    expect(letter).toContain('- Treatment: 2 documented encounters with 2 providers from March 4, 2026 through October 20, 2026 (see Appendix A).')
     const start = letter.indexOf('Diagnoses documented by the treating providers')
     const diagnoses = letter.slice(start, letter.indexOf('\n\n', start))
     expect(diagnoses).toContain('TBI deficits')
     expect(diagnoses).not.toContain('Hardware removal')
+  })
+})
+
+describe('conditionsIn', () => {
+  it('keeps a body site with its condition and leaves the procedure out of the diagnosis', () => {
+    expect(conditionsIn('Displaced trimalleolar fracture, left ankle (ORIF)')).toEqual(['Displaced trimalleolar fracture, left ankle'])
+    expect(conditionsIn('Cervical strain; thoracic strain')).toEqual(['Cervical strain', 'Thoracic strain'])
+    expect(conditionsIn('Rotator cuff tear, right shoulder, cervical strain')).toEqual(['Rotator cuff tear, right shoulder', 'Cervical strain'])
+    expect(conditionsIn('Lumbar strain, left lumbar radiculopathy')).toEqual(['Lumbar strain', 'Left lumbar radiculopathy'])
   })
 })
 
@@ -474,5 +485,19 @@ describe('treatment gaps', () => {
       { date: d('2026-09-15'), end: d('2026-09-15'), provider: 'Pain Management' },
     ]
     expect(treatmentGaps(visits)).toEqual([{ from: d('2026-07-10'), to: d('2026-09-15'), days: 67 }])
+  })
+})
+
+describe('dischargeFromCare', () => {
+  const d = (id: string, date: string, text: string) => ({ id, kind: 'discharge', date, text, quote: text }) as any
+  const end = new Date('2026-07-18T00:00:00Z')
+  it('ignores a hospital discharge in the middle of treatment', () => {
+    expect(dischargeFromCare([d('F8', '2026-02-16', 'The client was discharged from the hospital non-weight-bearing in a splint.')], end)).toBeNull()
+  })
+  it('ignores a discharge from an earlier episode of care, and keeps the one that ended this course', () => {
+    const prior = d('F2', '2024-04-30', 'Discharged with low back pain resolved.')
+    const final = d('F9', '2026-06-26', 'Discharged to home program; goals met.')
+    expect(dischargeFromCare([prior], end)).toBeNull()
+    expect(dischargeFromCare([prior, final], end)?.id).toBe('F9')
   })
 })

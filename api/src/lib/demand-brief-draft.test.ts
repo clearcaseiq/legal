@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   acceptBriefDraft,
+  aggregateOnTooFewRecords,
   briefSectionProblem,
   briefSectionRejection,
   buildBriefDraftPrompt,
@@ -248,5 +249,39 @@ describe('brief draft rendering', () => {
 
   it('splits sentences without breaking on abbreviations or detaching citations', () => {
     expect(sentencesOf('Seen by Dr. Example on day one [F3]. Pain was 7/10 [F4].')).toEqual(['Seen by Dr. Example on day one [F3].', 'Pain was 7/10 [F4].'])
+  })
+})
+
+describe('aggregateOnTooFewRecords', () => {
+  const records = new Map([
+    ['F7', fact('F7', { fileId: 'f-pcp' })],
+    ['F8', fact('F8', { fileId: 'f-pt' })],
+  ])
+  it('rejects a multi-provider visit total cited to one record', () => {
+    expect(aggregateOnTooFewRecords('Treatment spanned 17 documented encounters with four different providers [F7].', records)).toBe('treatment totals across 4 providers cited to 1 record')
+  })
+  it('accepts the total when each provider record is cited, and ignores single-provider counts', () => {
+    expect(aggregateOnTooFewRecords('She attended 9 visits with 2 providers [F7][F8].', records)).toBeNull()
+    expect(aggregateOnTooFewRecords('She attended 12 physical therapy visits [F8].', records)).toBeNull()
+  })
+})
+
+describe('aggregateOnTooFewRecords with an unnumbered provider count', () => {
+  it('treats "multiple providers" as more than one record', () => {
+    const records = new Map([['F7', fact('F7', { fileId: 'f-pcp' })]])
+    expect(aggregateOnTooFewRecords('Care involved multiple providers and 17 documented treatment encounters [F7].', records)).toBe('treatment totals across 2 providers cited to 1 record')
+  })
+})
+
+describe('guard: party labels and hospital admission', () => {
+  const ctx = { incidentDate: null, caseFigures: [] } as any
+  const b = { ...brief, facts: [fact('F1', { text: 'V2 struck the rear of V1.', quote: 'V2 struck the rear of V1, which was stopped for the red signal' }), fact('F6', { kind: 'treatment', standing: 'medical_record', category: 'medical_records', fileId: 'f-ed', text: 'The client was admitted to orthopedics.', quote: 'Admitted to orthopedics' })] } as EvidenceBrief
+  const reasons = (text: string, key: any = 'liability') => checkBriefSection(key, text, b, ctx).failures.map((f) => f.reason)
+  it('does not read "Vehicle 2" as an unsupported figure', () => {
+    expect(reasons('The officer recorded that the driver of Vehicle 2 struck the rear of the stopped vehicle [F1]. The report places the impact at the rear of the stopped vehicle [F1]. The report places the point of impact at the rear bumper of the stopped vehicle [F1]. The officer recorded the vehicles at rest in the lane of travel [F1].')).toEqual([])
+  })
+  it('does not read admission to a hospital service as an admission of fault, but still catches a fault admission', () => {
+    expect(reasons('After the collision the client was admitted to orthopedics for further care [F6]. The officer recorded a rear-end impact [F1]. The report places the point of impact at the rear bumper of the stopped vehicle [F1]. The officer recorded the vehicles at rest in the lane of travel [F1].', 'facts')).toEqual([])
+    expect(reasons('The other driver admitted to looking at a phone [F1]. The officer recorded a rear-end impact [F1]. The report places the point of impact at the rear bumper of the stopped vehicle [F1]. The officer recorded the vehicles at rest in the lane of travel [F1].')).toContain('admission or accepted liability without a fact that records it')
   })
 })

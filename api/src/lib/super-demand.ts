@@ -364,12 +364,23 @@ const DX_NOISE =
  * thoracic strain after MVC" and "Cervical strain and thoracic strain" are the
  * same two conditions.
  */
+/** A qualifier naming where, not what: no condition of its own. */
+const BODY_SITE = /^(?:left|right|bilateral|upper|lower|mid|anterior|posterior)\b(?![^()]*\b(?:fracture|strain|sprain|tear|contusion|radiculopathy|herniat\w*|protrusion|bulge|dislocation|concussion|laceration|syndrome|injury)\b)/i
+/** "(ORIF)", "(s/p ORIF)": the procedure that treated it, recorded where it was done, not a diagnosis. */
+const PROCEDURE_NOTE = /\s*\((?:s\/p\s+)?(?:ORIF|open reduction[^)]*|arthroscop[^)]*|post-?op[^)]*)\)/gi
+
 export function conditionsIn(dx: string): string[] {
-  const parts = dx
+  const parts: string[] = []
+  for (const p of dx
     .replace(DX_NOISE, ' ')
+    .replace(PROCEDURE_NOTE, ' ')
     .split(/;|,(?![^()]*\))/)
     .map((p) => p.replace(/\s{2,}/g, ' ').replace(/^[\s,.\-]+|[\s,.\-]+$/g, '').trim())
-    .filter(Boolean)
+    .filter(Boolean)) {
+    // "Displaced trimalleolar fracture, left ankle": the site belongs to the condition before it.
+    if (parts.length && BODY_SITE.test(p)) parts[parts.length - 1] = `${parts[parts.length - 1]}, ${p}`
+    else parts.push(p)
+  }
   const out: string[] = []
   for (const part of parts) {
     const pieces = part.split(/\s+and\s+/i).map((p) => p.trim()).filter(Boolean)
@@ -422,6 +433,20 @@ const factsOf = (brief: EvidenceBrief | null | undefined, ...kinds: BriefFact['k
   (brief ? citableFacts(brief) : []).filter((f) => kinds.includes(f.kind) && f.favors !== 'defendant')
 const cited = (f: BriefFact) => ` (${citeFact(f)})`
 const byDate = (a: BriefFact, b: BriefFact) => (a.date ?? '9999').localeCompare(b.date ?? '9999')
+
+const INPATIENT_DISCHARGE = /\b(?:hospital|inpatient|emergency department|ED|ER|admission)\b/i
+const DISCHARGE_WINDOW_MS = 45 * 24 * 60 * 60 * 1000
+
+/** The discharge that ended care: not a hospital discharge mid-treatment, nor one from an earlier episode. */
+export function dischargeFromCare(discharges: BriefFact[], lastTreatment: Date | null): BriefFact | null {
+  if (!lastTreatment) return null
+  const latest = discharges
+    .filter((f) => f.date && !INPATIENT_DISCHARGE.test(`${f.text} ${f.quote}`))
+    .filter((f) => Date.parse(f.date as string) >= lastTreatment.getTime() - DISCHARGE_WINDOW_MS)
+    .sort(byDate)
+    .pop()
+  return latest ?? null
+}
 
 /** The liability record in the documents' own words, grouped by who said it. */
 export function briefLiabilityEvidence(brief: EvidenceBrief | null | undefined): string | null {
@@ -609,7 +634,7 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
   const accepted = contested ? null : acceptedLiability(brief)
   const citation = contested ? null : factsOf(brief, 'citation')[0] ?? null
   const conditions = consolidatedDiagnoses(ctx)
-  const discharge = factsOf(brief, 'discharge').filter((f) => f.date).sort(byDate).pop() ?? null
+  const discharge = dischargeFromCare(factsOf(brief, 'discharge'), lastTreatmentDate(visits))
   const providerCount = new Set(visits.map((v) => v.provider.toLowerCase())).size
   const executive = [
     `- Date of loss: ${incidentDate}.`,
@@ -633,7 +658,7 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
       ? `- Injuries: ${(conditions.length ? conditions.map((c) => c.label) : injuries).join('; ')}.`
       : null,
     visits.length
-      ? `- Treatment: ${visits.length} documented encounter${visits.length === 1 ? '' : 's'} with ${providerCount} provider${providerCount === 1 ? '' : 's'} from ${longDate(visits[0].date)} through ${longDate(lastTreatmentDate(visits)!)}${discharge ? `; discharged from care${cited(discharge)}` : ''}.`
+      ? `- Treatment: ${visits.length} documented encounter${visits.length === 1 ? '' : 's'} with ${providerCount} provider${providerCount === 1 ? '' : 's'} from ${longDate(visits[0].date)} through ${longDate(lastTreatmentDate(visits)!)} (see Appendix A).${discharge ? ` Discharged from care${cited(discharge)}.` : ''}`
       : null,
     totals.specials > 0 ? `- Economic damages to date: ${money(totals.specials)}.` : null,
     `- Settlement demand: ${money(totals.demand)}.`,

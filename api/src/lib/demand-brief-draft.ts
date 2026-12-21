@@ -261,6 +261,11 @@ const FIRST_PERSON = /\b(?:I|I'm|I've|I'd|I'll)\b|\b(?:me|my|mine|myself)\b/i
 const GENDERED = /\b(?:he|she|him|his|her|hers|himself|herself)\b/i
 const SPEED = /\b(?:mph|miles per hour|km\/h|speed|speeding|fast)\b/i
 const ADMISSION = /\badmi(?:t|ts|tted|tting|ssion)\b|\baccept(?:ed|s|ing)?\b[^.]{0,40}\bliabilit|\bconced/i
+/** Admission to a hospital or service, not an admission of fault. */
+const ADMITTED_TO_CARE =
+  /\badmi(?:ssion|tted|ts)\s+(?:to|into)\s+(?:the\s+)?(?:hospital|inpatient|ICU|intensive care|trauma|observation|orthop(?:a)?edic\w*|surg\w*|rehab\w*|(?:[a-z]+\s+)?(?:unit|ward|floor|service))\b/gi
+/** "Vehicle 2", "V1", "Driver 2": a party's label in the report, not a figure. */
+const PARTY_LABEL = /\b(?:Vehicle|Veh\.?|Driver|Unit|Party|V|D)\s*#?\s*\d\b/gi
 const PERMANENCE = /\b(?:permanent\w*|lifelong|chronic|lasting|will (?:require|need)|(?:future|ongoing|continu\w*) (?:surgery|care|treatment|medical))\b/i
 const AUTHORITY = /§|\b[A-Z][A-Za-z.]+ v\. [A-Z]|\bCode\b|\bU\.S\.C\b/
 const ATTRIBUTION = /\b(?:report\w*|record\w*|journal|wrote|writes|describ\w*|not\w*|stat\w*|log\w*|kept)\b/i
@@ -380,10 +385,25 @@ export function checkBriefSection(key: BriefSection, text: unknown, brief: Evide
                 ? 'calls liability uncontested though a document disputes it'
                 : misquoted
                   ? 'quotation not in a cited fact'
-                  : sentenceProblem(key, sentence, facts, header, sectionSupport)
+                  : aggregateOnTooFewRecords(sentence, facts) ?? sentenceProblem(key, sentence, facts, header, sectionSupport)
     if (reason) failures.push({ sentence, reason })
   }
   return { fatal: null, failures, sentences, citedShare }
+}
+
+const WORD_COUNT: Record<string, number> = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 }
+const WORD_COUNT_VAGUE: Record<string, number> = { multiple: 2, several: 2, various: 2 }
+const PROVIDER_COUNT = /\b(\d+|two|three|four|five|six|seven|eight|nine|ten|multiple|several|various)\s+(?:different\s+|separate\s+|treating\s+)*providers\b/i
+const VISIT_COUNT = /\b(?:\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(?:documented\s+|treatment\s+|medical\s+)*(?:encounters|visits|appointments)\b/i
+
+/** A visit count across several providers rests on several records; one cited page cannot carry it. */
+export function aggregateOnTooFewRecords(sentence: string, facts: Map<string, BriefFact>): string | null {
+  const m = sentence.match(PROVIDER_COUNT)
+  if (!m || !VISIT_COUNT.test(sentence)) return null
+  const providers = WORD_COUNT[m[1].toLowerCase()] ?? WORD_COUNT_VAGUE[m[1].toLowerCase()] ?? Number(m[1])
+  if (!(providers > 1)) return null
+  const files = new Set(idsIn(sentence).map((id) => facts.get(id)?.fileId).filter(Boolean))
+  return files.size < providers ? `treatment totals across ${providers} providers cited to ${files.size} record${files.size === 1 ? '' : 's'}` : null
 }
 
 function sentenceProblem(key: BriefSection, sentence: string, facts: Map<string, BriefFact>, header: Set<string>, sectionSupport: string): string | null {
@@ -392,12 +412,12 @@ function sentenceProblem(key: BriefSection, sentence: string, facts: Map<string,
     const claim = sentence.replace(/\[F\d+(?:\s*,\s*F\d+)*\]/g, ' ')
     const support = cited.map((f) => `${f.text}\n${f.quote}`).join('\n')
     const allowed = new Set([...header, ...numbersIn(support), ...cited.flatMap((f) => [...numbersIn(f.date ?? '')])])
-    const stray = [...numbersIn(claim)].find((n) => !allowed.has(n))
+    const stray = [...numbersIn(claim.replace(PARTY_LABEL, ' '))].find((n) => !allowed.has(n))
     if (stray) return `number ${stray} not in the cited facts`
     // "Admitted" and "fast" mean something else in a medical paragraph.
     const argued = key === 'facts' || key === 'liability' || key === 'valuation'
     if (argued && SPEED.test(unquoted(claim)) && !SPEED.test(support)) return 'speed not in the cited facts'
-    if (argued && ADMISSION.test(unquoted(claim)) && !cited.some((f) => f.standing === 'admission' || f.standing === 'carrier_record')) {
+    if (argued && ADMISSION.test(unquoted(claim).replace(ADMITTED_TO_CARE, ' ')) && !cited.some((f) => f.standing === 'admission' || f.standing === 'carrier_record')) {
       return 'admission or accepted liability without a fact that records it'
     }
     if (PERMANENCE.test(unquoted(claim)) && !PERMANENCE.test(support)) return 'permanence or future care not in the cited facts'
