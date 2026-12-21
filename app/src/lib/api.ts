@@ -5082,6 +5082,49 @@ export type SolEventRow = {
   createdAt: string
 }
 
+export type DemandApprovalState =
+  | 'approved'
+  | 'sent'
+  | 'stale'
+  | 'unverifiable'
+  | 'legacy'
+  | 'imported'
+  | 'sent_ungated'
+  | 'unapproved'
+  | 'none'
+
+export interface DemandApprovalView {
+  state: DemandApprovalState
+  letterId: string | null
+  /** `demand:<letterId>@v<version>` — what an approval or attestation covers. */
+  ref: string | null
+  version: number | null
+  status: string | null
+  origin: string | null
+  sentAt: string | null
+  finalizedAt: string | null
+  finalizedByName: string | null
+  approvedDemandAmount: number | null
+  explanation: string
+  attestable: boolean
+  reReviewRequired: boolean
+  canAttest: boolean
+  attestationStatement: string | null
+  attestationReasonMin: number
+  attestation: { reason?: string | null; attorneyName?: string | null; attestedAt?: string | null } | null
+}
+
+export async function getLeadDemandApproval(leadId: string) {
+  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/demand-approval`)
+  return data as DemandApprovalView
+}
+
+export interface DemandAttestationPayload {
+  statementAccepted: boolean
+  reason: string
+  demandRef: string
+}
+
 export async function getLeadSol(leadId: string) {
   const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/sol`)
   return data as { lifecycle: SolLifecycle; events: SolEventRow[] }

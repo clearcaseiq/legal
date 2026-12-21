@@ -94,6 +94,14 @@ export function matchesFilter(t: WorkspaceTask, filter: TaskFilter, ctx: { userI
   }
 }
 
+/**
+ * An open attorney milestone shown although it does not match the filter. It
+ * is listed so it is never out of sight, but it is not counted in the filter.
+ */
+export function isPinnedMilestone(t: WorkspaceTask, filter: TaskFilter, ctx: { userId?: string | null; now?: Date }): boolean {
+  return Boolean(t.protectedMilestone) && !isClosedTask(t) && !isAwaitingReview(t) && !matchesFilter(t, filter, ctx)
+}
+
 export function filterCounts(tasks: WorkspaceTask[], ctx: { userId?: string | null; now?: Date }): Record<TaskFilter, number> {
   const counts = { open: 0, mine: 0, unassigned: 0, overdue: 0, waiting: 0 } as Record<TaskFilter, number>
   for (const t of tasks) for (const f of TASK_FILTERS) if (matchesFilter(t, f.id, ctx)) counts[f.id] += 1
@@ -188,7 +196,7 @@ export function milestoneLock(t: WorkspaceTask, isAttorney: boolean): MilestoneL
       checkbox: true,
       structural: !isAttorney,
       reason: isAttorney
-        ? 'Completes when you finalize the demand: the quality audit passes and the approval gate is signed.'
+        ? 'Completes when you finalize the demand: the quality audit passes and the approval gate is signed. An imported or pre-gate letter is attested from the Demand approval panel.'
         : 'Attorney approval. Completes when an attorney finalizes the demand through the approval gate.',
     }
   }

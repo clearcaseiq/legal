@@ -3,6 +3,7 @@ import {
   filterCounts,
   groupByParent,
   isAwaitingReview,
+  isPinnedMilestone,
   matchesFilter,
   milestoneLock,
   waitingLabel,
@@ -56,6 +57,30 @@ describe('filters', () => {
 
   it('My tasks matches nothing when signed-in user is unknown', () => {
     expect(matchesFilter(task({ id: 'x', assignedUserId: null }), 'mine', { now })).toBe(false)
+  })
+})
+
+describe('filtered counts match displayed work', () => {
+  const tasks = [
+    task({ id: 'mine', assignedUserId: 'me', parent: medical }),
+    task({ id: 'theirs', assignedUserId: 'pat', parent: medical }),
+    task({ id: 'approve', parent: demand, protectedMilestone: 'demand_approve', assignedUserId: 'atty' }),
+    task({ id: 'sol', parent: { key: 'deadlines', label: 'Deadlines' }, protectedMilestone: 'sol', assignedUserId: 'me' }),
+  ]
+
+  it('every filter: shown rows = counted rows + pinned milestones, and pinned rows are never counted', () => {
+    for (const f of ['open', 'mine', 'unassigned', 'overdue', 'waiting'] as const) {
+      const shown = groupByParent(tasks, f, ctx).flatMap((g) => g.open)
+      const pinned = shown.filter((t) => isPinnedMilestone(t, f, ctx))
+      expect(shown.length - pinned.length).toBe(filterCounts(tasks, ctx)[f])
+      expect(pinned.every((t) => t.protectedMilestone)).toBe(true)
+    }
+  })
+
+  it('a milestone that matches the filter is counted, not pinned', () => {
+    expect(isPinnedMilestone(tasks[3], 'mine', ctx)).toBe(false)
+    expect(isPinnedMilestone(tasks[2], 'mine', ctx)).toBe(true)
+    expect(filterCounts(tasks, ctx).mine).toBe(2)
   })
 })
 

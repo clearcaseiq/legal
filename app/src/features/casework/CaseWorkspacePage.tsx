@@ -161,6 +161,7 @@ import TaskDetailModal from './TaskDetailModal'
 import TaskOriginBadge, { isAiTask, isRoseTask } from './TaskOriginBadge'
 import RoseRecommendationsTray from './RoseRecommendationsTray'
 import SolLifecyclePanel from './SolLifecyclePanel'
+import DemandApprovalPanel from './DemandApprovalPanel'
 import {
   TASK_FILTERS,
   filterCounts,
@@ -168,6 +169,7 @@ import {
   isAwaitingReview,
   matchesFilter,
   milestoneLock,
+  isPinnedMilestone,
   waitingLabel,
   type TaskFilter,
 } from './taskWorkspace'
@@ -5615,6 +5617,7 @@ function TasksPanel({
     const taskDone = isDone(t)
     const rowBusy = busy === t.id
     const lock = milestoneLock(t, isAttorney)
+    const pinned = isPinnedMilestone(t, filter, filterCtx)
     return (
       <li key={t.id} className={`group flex items-start gap-3 px-4 py-3 ${selected.has(t.id) ? 'bg-brand-50/60' : ''}`}>
         <input
@@ -5705,6 +5708,14 @@ function TasksPanel({
                 title={lock?.reason ?? 'Attorney milestone'}
               >
                 <Lock className="h-3 w-3" /> Attorney milestone
+              </span>
+            ) : null}
+            {pinned ? (
+              <span
+                className="inline-flex shrink-0 items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600 ring-1 ring-inset ring-slate-200"
+                title="Attorney milestones stay visible under every filter. Not counted in this filter."
+              >
+                Pinned · not in filter
               </span>
             ) : null}
             {t.waitingOn && !taskDone ? (
@@ -6272,6 +6283,19 @@ function TasksPanel({
                         <div className="border-b border-slate-100 p-3">
                           <SolLifecyclePanel leadId={leadId} isAttorney={isAttorney} reloadKey={tasks} onChanged={load} />
                         </div>
+                      ) : null}
+                      {g.key === 'demand' ? (
+                        <DemandApprovalPanel
+                          leadId={leadId}
+                          approvalTaskId={g.open.find((t) => t.protectedMilestone === 'demand_approve')?.id ?? null}
+                          attorneyName={(() => {
+                            const u = getStoredUser<{ firstName?: string; lastName?: string }>('user')
+                            return [u?.firstName, u?.lastName].filter(Boolean).join(' ') || null
+                          })()}
+                          reloadKey={tasks}
+                          onChanged={load}
+                          onOpenDemand={() => navigate(`/attorney-dashboard/cases/${leadId}/demand`)}
+                        />
                       ) : null}
                       {renderTaskList(key, [...g.open, ...g.completed])}
                     </>
