@@ -194,7 +194,11 @@ export function milestoneLock(t: WorkspaceTask, isAttorney: boolean): MilestoneL
   }
   if (t.protectedMilestone === 'sol') {
     return isAttorney
-      ? { checkbox: false, structural: false, reason: 'Limitations deadline. Completing it records the claim as resolved in the SOL history.' }
+      ? {
+          checkbox: true,
+          structural: false,
+          reason: 'Limitations deadline. Retire it from the SOL panel by recording that suit was filed or the claim resolved; that closes this task.',
+        }
       : { checkbox: true, structural: true, reason: 'Limitations deadline. Only an attorney can verify, correct or retire it.' }
   }
   return null

@@ -128,7 +128,9 @@ describe('protected milestones', () => {
 
   it('the SOL deadline is locked for staff and open to attorneys', () => {
     expect(milestoneLock(sol, false)).toMatchObject({ checkbox: true, structural: true })
-    expect(milestoneLock(sol, true)).toMatchObject({ checkbox: false, structural: false })
+    // Ticking it is not a filing or a resolution; the SOL panel is.
+    expect(milestoneLock(sol, true)).toMatchObject({ checkbox: true, structural: false })
+    expect(milestoneLock(sol, true)?.reason).toMatch(/SOL panel/)
   })
 
   it('ordinary work has no lock', () => {

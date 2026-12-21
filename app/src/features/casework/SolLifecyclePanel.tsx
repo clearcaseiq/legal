@@ -119,9 +119,10 @@ export default function SolLifecyclePanel({
             ) : (
               <li>Not docketed yet.</li>
             )}
-            {s.outcomeNeedsAttorney ? (
+            {s.reportedOutcome ? (
               <li className="font-semibold text-amber-700">
-                {s.filed ? 'Filing' : 'Resolution'} recorded by staff; an attorney must confirm it before the deadline is retired.
+                {s.reportedOutcome.kind === 'filed' ? 'Filing' : 'Resolution'} reported by {s.reportedOutcome.by || 'staff'}
+                {s.reportedOutcome.reason ? ` (${s.reportedOutcome.reason})` : ''}. The deadline stays live until an attorney confirms it.
               </li>
             ) : null}
           </ul>
@@ -153,7 +154,7 @@ export default function SolLifecyclePanel({
               <button
                 type="button"
                 onClick={() => {
-                  setOutcome(s.filed ? 'filed' : 'resolved')
+                  setOutcome(s.reportedOutcome?.kind ?? 'resolved')
                   setMode((m) => (m === 'resolve' ? null : 'resolve'))
                 }}
                 className="inline-flex h-7 items-center rounded-md border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"

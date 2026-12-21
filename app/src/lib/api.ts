@@ -5063,8 +5063,11 @@ export type SolLifecycle = {
   needsReverification: boolean
   calendared: (SolStamp & { date: string }) | null
   calendarStale: boolean
+  /** Attorney-confirmed; only these retire the deadline. */
   filed: SolStamp | null
   resolved: SolStamp | null
+  /** Reported by staff, or by closing the case; awaits an attorney's confirmation. */
+  reportedOutcome: (SolStamp & { kind: 'filed' | 'resolved' }) | null
   outcomeNeedsAttorney: boolean
 }
 
