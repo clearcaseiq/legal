@@ -482,7 +482,59 @@ function heuristicSectionAction(task: TaskLike): TaskPrimaryAction | null {
   return null
 }
 
+/** The task's own verb, for the button, when it is one a person would click. */
+const TITLE_VERBS: Array<[RegExp, string]> = [
+  [/^(attorney\s+)?(review|re-?review)\b/i, 'Review'],
+  [/^(verify|validate|confirm|check)\b/i, 'Verify'],
+  [/^approve\b/i, 'Approve'],
+  [/^(draft|write|prepare|compile|build)\b/i, 'Draft'],
+  [/^(send|serve|mail|email)\b/i, 'Send'],
+  [/^(request|order)\b/i, 'Request'],
+  [/^(collect|obtain|gather|secure|get)\b/i, 'Collect'],
+  [/^(call|contact|follow[- ]?up|reach out|notify)\b/i, 'Contact'],
+  [/^(log|record|enter|add)\b/i, 'Log'],
+  [/^(update|edit|revise|correct)\b/i, 'Update'],
+  [/^(calculate|compute|estimate|value)\b/i, 'Calculate'],
+  [/^(schedule|calendar|docket|set)\b/i, 'Schedule'],
+  [/^(evaluate|assess|analy[sz]e|consider|decide)\b/i, 'Evaluate'],
+  [/^(identify|locate|find|research|investigate)\b/i, 'Identify'],
+  [/^(file)\b/i, 'File'],
+  [/^(negotiate|counter|respond)\b/i, 'Respond'],
+  [/^(monitor|track)\b/i, 'Check'],
+]
+
+/** Where the button goes, when the title gives no verb. */
+const KIND_LABELS: Partial<Record<TaskPrimaryActionKind, string>> = {
+  open_overview: 'Overview',
+  open_client_info: 'Client info',
+  open_evidence: 'Files',
+  collect_item: 'Request',
+  open_medical: 'Medical',
+  open_liability: 'Liability',
+  open_damages: 'Damages',
+  open_demand: 'Demand',
+  open_negotiation: 'Negotiate',
+  open_settlement: 'Settlement',
+  open_workflow: 'Workflow',
+  open_signatures: 'Signatures',
+  open_insurance: 'Insurance',
+  open_task_detail: 'Details',
+}
+
+/** Replace a generic "Open" with what the button does for this task. */
+export function contextActionLabel(task: TaskLike, action: TaskPrimaryAction): string {
+  if (action.label !== 'Open') return action.label
+  const title = String(task.title || '').trim()
+  const verb = TITLE_VERBS.find(([re]) => re.test(title))?.[1]
+  return verb || KIND_LABELS[action.kind] || 'Details'
+}
+
 export function resolveTaskPrimaryAction(task: TaskLike): TaskPrimaryAction | null {
+  const action = resolveTaskPrimaryActionKind(task)
+  return action ? { ...action, label: contextActionLabel(task, action) } : null
+}
+
+function resolveTaskPrimaryActionKind(task: TaskLike): TaskPrimaryAction | null {
   const title = String(task.title || '')
   if (!title.trim()) return null
 

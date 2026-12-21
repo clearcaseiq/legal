@@ -24,6 +24,7 @@ import {
   Gavel,
   Handshake,
   History,
+  Hourglass,
   Image as ImageIcon,
   Info,
   LayoutDashboard,
@@ -131,6 +132,7 @@ import { createEchoSafeRefetch } from '../../lib/echoSafeRefetch'
 import { createCoalescedRefresh, type CoalescedRefresh, type CoalescedRefreshOptions } from '../../lib/coalescedRefresh'
 import { markCaseLoad } from '../../lib/caseLoadTiming'
 import { useVisibilityPoll } from '../../hooks/useVisibilityPoll'
+import { useRefetchOnReturn } from '../../hooks/useRefetchOnReturn'
 import { joinClaimantName, resolveClaimantContact } from '../../lib/claimantContact'
 import ChatDrawer from '../../components/ChatDrawer'
 import ConfirmDialog from '../../components/ConfirmDialog'
@@ -157,6 +159,18 @@ import CaseNotesPanel from './CaseNotesPanel'
 import CaseHealthCard from './CaseHealthCard'
 import TaskDetailModal from './TaskDetailModal'
 import TaskOriginBadge, { isAiTask, isRoseTask } from './TaskOriginBadge'
+import RoseRecommendationsTray from './RoseRecommendationsTray'
+import SolLifecyclePanel from './SolLifecyclePanel'
+import {
+  TASK_FILTERS,
+  filterCounts,
+  groupByParent,
+  isAwaitingReview,
+  matchesFilter,
+  milestoneLock,
+  waitingLabel,
+  type TaskFilter,
+} from './taskWorkspace'
 import MergeTasksDialog from './MergeTasksDialog'
 import {
   resolveTaskHelpTooltip,
@@ -173,7 +187,7 @@ import CaseNameEditor from './CaseNameEditor'
 import StartVideoCallButton from './StartVideoCallButton'
 import DemandLetterWorkspace from './DemandLetterWorkspace'
 import AttorneyPredictionReviewPanel from '../../components/AttorneyPredictionReviewPanel'
-import { getStoredRole } from '../../lib/auth'
+import { getStoredRole, getStoredUser } from '../../lib/auth'
 import { useFirmAccess, type FirmAction } from '../../hooks/useFirmAccess'
 import { STAFF_CASES_ROUTE } from '../shared/AttorneyWorkspaceLayout'
 
@@ -408,6 +422,12 @@ interface TaskRow {
   objectiveKey?: string | null
   /** Parent workflow that groups related objectives (retainer, defendant insurance, …). */
   objectiveGroup?: { key: string; label: string } | null
+  /** Canonical parent work item (Retainer, Medical records & bills, Demand, Deadlines, …). */
+  parent?: { key: string; label: string } | null
+  /** 'demand_approve' | 'sol': an attorney milestone the checkbox cannot complete. */
+  protectedMilestone?: string | null
+  /** Set while the firm waits on someone outside it (an open request, an unsigned envelope). */
+  waitingOn?: { who: string; what: string; since: string } | null
 }
 
 interface CaseDetailVM {
@@ -594,12 +614,13 @@ export default function CaseWorkspacePage() {
   }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // One refresh while the tab is visible. Focus and visibility used to each
-  // fire their own request on top of this interval. Tasks ride the same tick
-  // so a dropped live update shows up without a request per socket event.
+  // fire their own request on top of this interval.
   useVisibilityPoll((signal) => {
     void reloadCc({ signal, fresh: false })
-    void reloadTasks()
   }, 30_000, { immediate: false })
+  // Tasks arrive by push (tasks:updated, with a refetch on reconnect); returning
+  // to the tab covers anything missed while it was in the background.
+  useRefetchOnReturn(() => void reloadTasks())
 
   useCaseChanged(leadId, () => reloadCc(), { cooldownMs: 3000 })
 
@@ -1798,6 +1819,8 @@ function WorkstreamPanel({
           reload={reloadTasks}
           caseLabel={`${detail.client} · ${detail.type}`}
           canManage={!staffLacks('manage')}
+          isAttorney={!isStaff}
+          userId={getStoredUser<{ id?: string }>('user')?.id ?? null}
         />
       </div>
     )
@@ -4949,6 +4972,8 @@ function TasksPanel({
   reload,
   caseLabel,
   canManage = true,
+  isAttorney = true,
+  userId = null,
 }: {
   leadId: string
   tasks: TaskRow[]
@@ -4956,6 +4981,10 @@ function TasksPanel({
   caseLabel?: string | null
   /** False makes the panel view-only: tasks can be opened and read, but not created, completed, edited, assigned or commented on. */
   canManage?: boolean
+  /** Attorney milestones (demand approval, SOL) lock for everyone else. */
+  isAttorney?: boolean
+  /** For "My tasks". */
+  userId?: string | null
 }) {
   const navigate = useNavigate()
   const [msg, setMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null)
@@ -4968,7 +4997,10 @@ function TasksPanel({
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [mergeOpen, setMergeOpen] = useState(false)
   const [merging, setMerging] = useState(false)
-  const [groupBy, setGroupBy] = useState<'workflow' | 'due'>('workflow')
+  const [groupBy, setGroupBy] = useState<'work' | 'workflow' | 'due'>('work')
+  const [filter, setFilter] = useState<TaskFilter>('open')
+  // Parents expand by default while they hold open work; completed work stays behind each parent's "Show completed".
+  const [parentOpen, setParentOpen] = useState<Record<string, boolean>>({})
   // Explicit open/closed choices per section; unset sections collapse once every task is done.
   const [sectionOpenOverride, setSectionOpenOverride] = useState<Record<string, boolean>>({})
   const [showDoneFor, setShowDoneFor] = useState<Record<string, boolean>>({})
@@ -5429,8 +5461,16 @@ function TasksPanel({
     }
   }
 
-  const active = tasks.filter((t) => !isDone(t))
-  const done = tasks.filter(isDone)
+  const filterCtx = { userId }
+  // Rose's suggestions are not work until someone accepts them: they live in the tray.
+  const suggestions = tasks.filter(isAwaitingReview)
+  const work = tasks.filter((t) => !isAwaitingReview(t))
+  const counts = filterCounts(work, filterCtx)
+  // Under All open, completed tasks stay in their groups behind "Show completed"; other filters are about open work.
+  const listed = work.filter((t) =>
+    isDone(t) ? filter === 'open' : matchesFilter(t, filter, filterCtx) || Boolean(t.protectedMilestone),
+  )
+  const parents = groupByParent(work, filter, filterCtx)
 
   // Open first, then by due date (soonest/overdue first), then priority, then
   // title. Done tasks stay in the same groups — they just sort below open ones.
@@ -5445,7 +5485,7 @@ function TasksPanel({
 
   const listedByDay = DAY_GROUPS.map((g) => ({
     ...g,
-    items: sortListed(tasks.filter((t) => dayGroupOf(t.dueDate) === g.key)),
+    items: sortListed(listed.filter((t) => dayGroupOf(t.dueDate) === g.key)),
   })).filter((g) => g.items.length)
 
   type WorkflowStageGroup = { stage: string; stageOrder: number; items: TaskRow[] }
@@ -5453,7 +5493,7 @@ function TasksPanel({
 
   const listedByWorkflow: WorkflowPhaseGroup[] = (() => {
     const phaseMap = new Map<string, WorkflowPhaseGroup>()
-    for (const t of tasks) {
+    for (const t of listed) {
       const phase = (t.workflowPhase || '').trim() || OTHER_TASKS_SECTION
       const phaseOrder = typeof t.workflowPhaseOrder === 'number' ? t.workflowPhaseOrder : 999
       const stage = (t.workflowStage || '').trim() || (phase === OTHER_TASKS_SECTION ? OTHER_TASKS_SECTION : 'Tasks')
@@ -5565,16 +5605,7 @@ function TasksPanel({
   const toggleSection = (key: string, items: TaskRow[]) =>
     setSectionOpenOverride((prev) => ({ ...prev, [key]: !sectionIsOpen(key, items) }))
 
-  const now = new Date()
-  now.setHours(0, 0, 0, 0)
-  const overdueCount = active.filter((t) => t.dueDate && Date.parse(t.dueDate) < now.getTime()).length
-  const dueSoonCount = active.filter((t) => {
-    if (!t.dueDate) return false
-    const diff = Math.floor((new Date(Date.parse(t.dueDate)).setHours(0, 0, 0, 0) - now.getTime()) / 86_400_000)
-    return diff >= 0 && diff <= 7
-  }).length
-
-  // Fixed footprint so Run / Send / Collect / Open / Approve all align in the column.
+  // Fixed footprint so Run / Send / Collect / Review / Approve all align in the column.
   const taskActionBtn =
     'inline-flex h-7 w-[5.5rem] shrink-0 items-center justify-center gap-1 rounded-md px-1.5 text-[11px] font-semibold transition'
 
@@ -5583,13 +5614,14 @@ function TasksPanel({
     const chip = dueChip(t.dueDate)
     const taskDone = isDone(t)
     const rowBusy = busy === t.id
+    const lock = milestoneLock(t, isAttorney)
     return (
       <li key={t.id} className={`group flex items-start gap-3 px-4 py-3 ${selected.has(t.id) ? 'bg-brand-50/60' : ''}`}>
         <input
           type="checkbox"
           checked={selected.has(t.id)}
           onChange={() => toggleSelected(t.id)}
-          disabled={!canManage || t.taskType === 'question'}
+          disabled={!canManage || t.taskType === 'question' || Boolean(lock?.structural)}
           aria-label={`Select ${t.title}`}
           title={
             t.taskType === 'question'
@@ -5598,12 +5630,17 @@ function TasksPanel({
           }
           className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 text-brand-600 focus:ring-brand-400 disabled:opacity-40"
         />
+        {lock?.checkbox && !taskDone ? (
+          <span className="mt-0.5 shrink-0 text-amber-500" title={lock.reason} aria-label={lock.reason}>
+            <Lock className="h-5 w-5" />
+          </span>
+        ) : (
         <button
           onClick={() => toggleDone(t)}
-          disabled={rowBusy || !canManage}
+          disabled={rowBusy || !canManage || (taskDone && Boolean(lock?.structural))}
           className="mt-0.5 shrink-0 text-slate-300 transition hover:text-emerald-500 disabled:opacity-50"
           aria-label={taskDone ? 'Mark task open' : 'Mark task done'}
-          title={taskDone ? 'Mark as open' : 'Mark as done'}
+          title={lock?.reason ?? (taskDone ? 'Mark as open' : 'Mark as done')}
         >
           {rowBusy ? (
             <Loader2 className="h-5 w-5 animate-spin text-slate-400" />
@@ -5613,6 +5650,7 @@ function TasksPanel({
             <Circle className="h-5 w-5" />
           )}
         </button>
+        )}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             {(() => {
@@ -5661,6 +5699,22 @@ function TasksPanel({
               </span>
             ) : null}
             <TaskOriginBadge taskType={t.taskType} />
+            {t.protectedMilestone && !taskDone ? (
+              <span
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200"
+                title={lock?.reason ?? 'Attorney milestone'}
+              >
+                <Lock className="h-3 w-3" /> Attorney milestone
+              </span>
+            ) : null}
+            {t.waitingOn && !taskDone ? (
+              <span
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 ring-1 ring-inset ring-amber-200"
+                title={`Waiting on ${t.waitingOn.who} since ${formatDate(t.waitingOn.since)}`}
+              >
+                <Hourglass className="h-3 w-3" /> {waitingLabel(t.waitingOn)}
+              </span>
+            ) : null}
             {t.reviewStatus === 'pending' ? (
               <span
                 className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 ring-1 ring-inset ring-amber-200"
@@ -5823,7 +5877,7 @@ function TasksPanel({
           >
             <Pencil className="h-3.5 w-3.5" />
           </button>
-          {canManage && (
+          {canManage && !lock?.structural && (
             <button
               onClick={() => remove(t)}
               disabled={rowBusy}
@@ -5870,11 +5924,35 @@ function TasksPanel({
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="grid flex-1 grid-cols-2 gap-2 sm:max-w-lg sm:grid-cols-4">
-          <TaskStat label="Open" value={active.length} tone="text-slate-900" />
-          <TaskStat label="Done" value={done.length} tone={done.length ? 'text-emerald-600' : 'text-slate-900'} />
-          <TaskStat label="Overdue" value={overdueCount} tone={overdueCount ? 'text-rose-600' : 'text-slate-900'} />
-          <TaskStat label="Due ≤ 7d" value={dueSoonCount} tone={dueSoonCount ? 'text-amber-600' : 'text-slate-900'} />
+        <div className="flex flex-1 flex-wrap items-center gap-1.5" role="tablist" aria-label="Filter tasks">
+          {TASK_FILTERS.map((f) => {
+            const on = filter === f.id
+            const n = counts[f.id]
+            const alert = !on && n > 0 && (f.id === 'overdue' || f.id === 'unassigned')
+            return (
+              <button
+                key={f.id}
+                type="button"
+                role="tab"
+                aria-selected={on}
+                onClick={() => setFilter(f.id)}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold ring-1 ring-inset transition ${
+                  on
+                    ? 'bg-slate-900 text-white ring-slate-900'
+                    : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50 hover:text-slate-800'
+                }`}
+              >
+                {f.label}
+                <span
+                  className={`rounded-full px-1.5 text-[11px] tabular-nums ${
+                    on ? 'bg-white/20 text-white' : alert ? (f.id === 'overdue' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700') : 'bg-slate-100 text-slate-500'
+                  }`}
+                >
+                  {n}
+                </span>
+              </button>
+            )
+          })}
         </div>
         <div className={`flex flex-wrap items-center gap-2 ${canManage ? '' : 'hidden'}`}>
           <span className="group relative inline-flex items-center">
@@ -6106,8 +6184,27 @@ function TasksPanel({
         Completing a task updates Workflow automatically. Use the Workflow tab for pipeline progress.
       </p>
 
-      {tasks.length && hasWorkflowGroups ? (
-        <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-semibold">
+      <RoseRecommendationsTray
+        leadId={leadId}
+        suggestions={suggestions}
+        canManage={canManage}
+        onReview={setDetailTaskId}
+        onChanged={load}
+        onMessage={flash}
+      />
+
+      {work.length ? (
+        <div className="flex w-fit items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => setGroupBy('work')}
+            className={`rounded-md px-2.5 py-1.5 transition ${
+              groupBy === 'work' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            By work item
+          </button>
+          {hasWorkflowGroups ? (
           <button
             type="button"
             onClick={() => setGroupBy('workflow')}
@@ -6117,6 +6214,7 @@ function TasksPanel({
           >
             By workflow
           </button>
+          ) : null}
           <button
             type="button"
             onClick={() => setGroupBy('due')}
@@ -6130,8 +6228,59 @@ function TasksPanel({
       ) : null}
 
       {/* Done tasks stay in their group but are hidden behind "Show N completed". */}
-      {tasks.length ? (
-        groupBy === 'workflow' && hasWorkflowGroups ? (
+      {work.length ? (
+        groupBy === 'work' ? (
+          <div className="space-y-3">
+            {parents.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">
+                Nothing matches {TASK_FILTERS.find((f) => f.id === filter)?.label.toLowerCase()}.
+              </p>
+            ) : null}
+            {parents.map((g) => {
+              const key = `parent:${g.key}`
+              const open = parentOpen[key] ?? (g.open.length > 0 || g.key === 'deadlines')
+              const allDone = g.open.length === 0 && g.total > 0
+              return (
+                <div key={key} className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                  <button
+                    type="button"
+                    onClick={() => setParentOpen((prev) => ({ ...prev, [key]: !open }))}
+                    aria-expanded={open}
+                    className={`flex w-full items-center justify-between gap-3 bg-slate-50/80 px-4 py-2.5 text-left transition hover:bg-slate-100/80 ${open ? 'border-b border-slate-100' : ''}`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      {open ? (
+                        <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
+                      )}
+                      <h4 className="truncate text-sm font-semibold text-slate-800">{g.label}</h4>
+                      {g.hasProtected ? <Lock className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-label="Contains an attorney milestone" /> : null}
+                      {!open && g.next ? (
+                        <span className="hidden truncate text-xs font-normal text-slate-500 sm:inline">Next: {g.next.title}</span>
+                      ) : null}
+                    </span>
+                    <span
+                      className={`shrink-0 text-[11px] font-semibold tabular-nums ${allDone ? 'text-emerald-600' : 'text-slate-500'}`}
+                    >
+                      {g.doneCount} of {g.total} done
+                    </span>
+                  </button>
+                  {open ? (
+                    <>
+                      {g.key === 'deadlines' ? (
+                        <div className="border-b border-slate-100 p-3">
+                          <SolLifecyclePanel leadId={leadId} isAttorney={isAttorney} reloadKey={tasks} onChanged={load} />
+                        </div>
+                      ) : null}
+                      {renderTaskList(key, [...g.open, ...g.completed])}
+                    </>
+                  ) : null}
+                </div>
+              )
+            })}
+          </div>
+        ) : groupBy === 'workflow' && hasWorkflowGroups ? (
           <div className="space-y-4">
             {listedByWorkflow.map((phase) => {
               const key = `wf:${phase.phaseOrder}:${phase.phase}`
