@@ -381,6 +381,7 @@ model Assessment {
   liabilityDefendants     LiabilityDefendant[]
   liabilityEvidence       LiabilityEvidenceItem[]
   documentFindings        DocumentFinding[]
+  demandEvidenceBriefs    DemandEvidenceBrief[]
   medicalEntries          MedicalTreatmentEntry[]
   medicalRecord           MedicalCaseRecord?
   caseTasks               CaseTask[]
@@ -744,6 +745,27 @@ model DocumentFinding {
   @@index([evidenceFileId])
   @@index([assessmentId, fingerprint])
   @@map("document_findings")
+}
+
+// The evidence brief a demand was drafted from: page-cited, verified facts read
+// from the case's documents. Keyed by a fingerprint of the source files, their
+// exhibit numbering, the intake account and the accepted record, so a changed
+// document yields a new brief and the old row is deleted.
+model DemandEvidenceBrief {
+  id            String     @id @default(cuid())
+  assessmentId  String
+  assessment    Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  fingerprint   String
+  promptVersion String
+  model         String?
+  // JSON EvidenceBrief.
+  brief         String     @db.Text
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  @@unique([assessmentId, fingerprint])
+  @@index([assessmentId, createdAt])
+  @@map("demand_evidence_briefs")
 }
 
 // Living liability analysis — one evolving record per case. Captures the

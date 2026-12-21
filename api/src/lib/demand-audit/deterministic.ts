@@ -6,8 +6,8 @@
  */
 import { isHardIdentityMismatch, parseIdentityCheck } from '../claimant-identity-check'
 import {
+  CONFIDENTIALITY_LEGENDS,
   PLACEHOLDER_PATTERNS,
-  SUPER_DEMAND_CONFIDENTIAL,
   diagnosesOf,
   incidentDateOf,
   pinpointCitations,
@@ -20,6 +20,7 @@ import { normalizeCaCounty } from '../ca-counties'
 import { incidentPlace, venueConflicts } from '../venue-consistency'
 import type { AuditEvidence, DraftFinding } from './rules'
 import { accidentDatesIn, documentedFigures, structuredFactRules } from './structured'
+import { integrityRules } from './integrity'
 import {
   US_STATES,
   datesIn,
@@ -945,7 +946,7 @@ const COURT_RULE = /\b(?:Fed\.\s?R\.\s?(?:Evid|Civ\.\s?P|App\.\s?P)\.|Cal\.\s?Ru
  * checked once for the single proposition each legend states; the same
  * authority cited anywhere else in the letter is still flagged.
  */
-const VERIFIED_LEGENDS = [SUPER_DEMAND_CONFIDENTIAL]
+const VERIFIED_LEGENDS = CONFIDENTIALITY_LEGENDS
 
 function inVerifiedLegend(content: string, index: number): boolean {
   return VERIFIED_LEGENDS.some((legend) => {
@@ -1073,5 +1074,6 @@ export function runDeterministicRules(input: DeterministicInput): DraftFinding[]
   exhibitRules(input, out)
   structuredFactRules(input, out)
   textRules(input, out)
+  integrityRules(input, out)
   return out
 }

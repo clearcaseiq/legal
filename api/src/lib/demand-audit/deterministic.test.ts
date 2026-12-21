@@ -294,7 +294,7 @@ describe('Demand Quality Audit: general acceptance', () => {
     expect(rulesOf(baseInput({ content: legend })).filter((f) => f.ruleId === 'DQA-405')).toEqual([])
     const reused = legend.replace('Please respond', 'Under Cal. Evid. Code §§ 1152, 1154, the carrier must pay. Please respond')
     expect(rulesOf(baseInput({ content: reused })).filter((f) => f.ruleId === 'DQA-405').map((f) => f.title)).toEqual(['Verify the authority: Cal. Evid. Code §§ 1152, 1154'])
-    const edited = legend.replace('and state equivalents', 'and Texas equivalents')
+    const edited = legend.replace('\u00a7\u00a7 1152, 1154)', '\u00a7\u00a7 1152, 1154 and Texas equivalents)')
     expect(rulesOf(baseInput({ content: edited })).filter((f) => f.ruleId === 'DQA-405').length).toBe(2)
   })
 

@@ -41,7 +41,7 @@ export const DEFAULT_SECTION_TITLES: Record<DemandSectionKey, string> = {
   liability: 'Liability Analysis',
   liability_evidence: 'Evidence Supporting Liability',
   injuries: 'Injuries and Diagnoses',
-  chronology: 'Medical Treatment Chronology',
+  chronology: 'Medical Treatment',
   specials: 'Medical Specials',
   future_medical: 'Future Medical Care',
   wages: 'Lost Wages and Earning Capacity',
@@ -49,7 +49,9 @@ export const DEFAULT_SECTION_TITLES: Record<DemandSectionKey, string> = {
   non_economic: 'Non-Economic Damages',
   damages_summary: 'Summary of Damages',
   settlement_demand: 'Settlement Demand',
-  reservation: 'Time-Limited Response and Reservation of Rights',
+  // An ordinary demand. A statutory time-limited demand (e.g. Cal. Code Civ. Proc. § 999) needs a
+  // jurisdiction-specific, attorney-approved template; see `statutoryDemand` on the style.
+  reservation: 'Response and Reservation of Rights',
   enclosures: 'Enclosure Index',
 }
 
@@ -97,6 +99,21 @@ export interface DemandStyleConfig {
   closingText: string | null
   /** House-style instructions passed to the narration, e.g. "never use the word 'catastrophic'". */
   houseStyle: string | null
+  /**
+   * Set only on a template an attorney approved as a statutory time-limited
+   * demand for one jurisdiction. Without it a letter is an ordinary settlement
+   * demand, and the audit flags time-limited language in it.
+   */
+  statutoryDemand: StatutoryDemandApproval | null
+}
+
+export interface StatutoryDemandApproval {
+  /** Two-letter state the template was approved for. */
+  jurisdiction: string
+  /** The statute the template satisfies, e.g. "Cal. Code Civ. Proc. § 999". */
+  statute: string
+  approvedByName: string
+  approvedAt: string
 }
 
 export const DEFAULT_STYLE_CONFIG: DemandStyleConfig = {
@@ -109,6 +126,16 @@ export const DEFAULT_STYLE_CONFIG: DemandStyleConfig = {
   openingText: null,
   closingText: null,
   houseStyle: null,
+  statutoryDemand: null,
+}
+
+function statutoryApproval(v: any): StatutoryDemandApproval | null {
+  const jurisdiction = text(v?.jurisdiction, 2)?.toUpperCase()
+  const statute = text(v?.statute, 120)
+  const approvedByName = text(v?.approvedByName, 120)
+  const approvedAt = text(v?.approvedAt, 40)
+  if (!jurisdiction || !/^[A-Z]{2}$/.test(jurisdiction) || !statute || !approvedByName || !approvedAt || isNaN(new Date(approvedAt).getTime())) return null
+  return { jurisdiction, statute, approvedByName, approvedAt }
 }
 
 const text = (v: unknown, max: number) => {
@@ -152,6 +179,7 @@ export function normalizeStyleConfig(raw: unknown): DemandStyleConfig {
     openingText: text(input?.openingText, 2000),
     closingText: text(input?.closingText, 2000),
     houseStyle: text(input?.houseStyle, 1000),
+    statutoryDemand: statutoryApproval(input?.statutoryDemand),
   }
 }
 

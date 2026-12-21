@@ -89,7 +89,7 @@ const openaiChatClient = ENV.OPENAI_API_KEY
   ? withPromptSanitizer(new OpenAI({ apiKey: ENV.OPENAI_API_KEY }))
   : null
 
-type LlmChatResolved = {
+export type LlmChatResolved = {
   client: OpenAI
   model: string
   provider: 'openai'
