@@ -88,6 +88,7 @@ import {
   getLead,
   getLeadCommandCenter,
   getLeadEvidenceFiles,
+  getLeadHealth,
   type MedicalSharingStatus,
   getLeadMedicalChronologySummary,
   getLeadMedicalTimeline,
@@ -149,12 +150,18 @@ import CaseWorkflowPanel from './CaseWorkflowPanel'
 import CaseTimePanel from './CaseTimePanel'
 import CaseBillingPanel from './CaseBillingPanel'
 import CaseReferralsPanel from './CaseReferralsPanel'
-import CaseIntelligencePanel from './CaseIntelligencePanel'
+import { useCaseIntelligence } from './CaseIntelligencePanel'
+import NeedsAttention from './NeedsAttention'
+import CaseSnapshot from './CaseSnapshot'
+import RecentActivity, { type ActivityEntry } from './RecentActivity'
+import DetailedAssessment from './DetailedAssessment'
+import CaseMoreActions from './CaseMoreActions'
+import { buildAttentionItems, isSolTask } from './caseAttention'
 import CaseCopilotPanel from './CaseCopilotPanel'
 import CaseRosePanel from './CaseRosePanel'
 import ConsultSchedulerModal from './ConsultSchedulerModal'
 import CaseNotesPanel from './CaseNotesPanel'
-import CaseHealthCard from './CaseHealthCard'
+import type { CaseHealth } from './CaseHealthCard'
 import TaskDetailModal from './TaskDetailModal'
 import TaskOriginBadge, { isAiTask, isRoseTask } from './TaskOriginBadge'
 import MergeTasksDialog from './MergeTasksDialog'
@@ -379,6 +386,30 @@ function daysOpen(value?: string | null) {
   return String(Math.max(0, Math.floor((Date.now() - t) / 86_400_000)))
 }
 
+const OPENED_BASIS_LABEL: Record<string, string> = {
+  retainer: 'Retainer signed',
+  retained: 'Retained',
+  created: 'Opened',
+}
+
+function daysUntilLabel(value: string) {
+  const t = Date.parse(value)
+  if (Number.isNaN(t)) return ''
+  const today = new Date()
+  const due = new Date(t)
+  const days = Math.round(
+    (new Date(due.getFullYear(), due.getMonth(), due.getDate()).getTime() -
+      new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()) /
+      86_400_000,
+  )
+  if (days < 0) return `passed ${-days}d ago`
+  if (days === 0) return 'today'
+  return `${days}d left`
+}
+
+const isOpenTask = (t: { status?: string | null }) =>
+  !['done', 'completed', 'cancelled'].includes(String(t.status || '').toLowerCase())
+
 interface TaskRow {
   id: string
   title: string
@@ -426,7 +457,12 @@ interface CaseDetailVM {
   claimType: string
   venue: string
   stage: string
+  /** Litigation track or closed state, shown beside the stage. */
+  stageBadge: string | null
+  stageSince: string | null
   caseValue: number
+  caseValueLow: number | null
+  caseValueHigh: number | null
   policyLimit: number | null
   /** Coverage confirmed by a declarations page. */
   policyLimitConfirmed: boolean
@@ -434,9 +470,13 @@ interface CaseDetailVM {
   demand: number | null
   demandLabel: string
   daysOpen: string
+  openedAt: string | null
+  openedBasis: string | null
   adjuster: string
   adjusterContact: string | null
   defendant: string
+  /** True while the name is only the intake answer, not a recorded party. */
+  defendantFromIntake: boolean
   defendantCarrier: string
   claimNumber: string
   evidenceFiles: any[]
@@ -742,6 +782,9 @@ export default function CaseWorkspacePage() {
     const adjusterContact = overview?.adjuster ? [overview.adjuster.email, overview.adjuster.phone].filter(Boolean).join(' · ') || null : null
     const approvedDemand = overview?.approvedDemand ?? null
     const sentDemand = cc?.negotiationSummary?.latestDemand ?? null
+    const recordedDefendants = overview?.defendants
+    const lifecycle = overview?.lifecycle
+    const opened = overview?.opened?.at ?? lead.submittedAt ?? a.createdAt ?? null
     return {
       assessmentId: lead.assessmentId || a.id || null,
       caseName: resolveCaseName(a, 'Client'),
@@ -758,16 +801,25 @@ export default function CaseWorkspacePage() {
       type: claimLabel(claimType),
       claimType,
       venue: [a.venueCounty, a.venueState].filter(Boolean).join(', ') || '—',
-      stage: cc?.stage?.title || STATUS_LABEL[lead.status] || lead.status,
+      stage: lifecycle?.label || STATUS_LABEL[lead.status] || lead.status,
+      stageBadge: lifecycle?.litigationStatus && !lifecycle.closed ? `Litigation: ${lifecycle.litigationStatus.replace(/_/g, ' ')}` : null,
+      stageSince: lifecycle?.closed ? lifecycle.closedAt : lifecycle?.enteredAt ?? null,
       caseValue,
+      caseValueLow: cc?.valueStory?.low || null,
+      caseValueHigh: cc?.valueStory?.high || null,
       policyLimit: overview ? overview.policyLimit : cc?.coverageStory?.policyLimit ?? null,
       policyLimitConfirmed: Boolean(overview?.policyLimitConfirmed),
       demand: approvedDemand?.amount ?? sentDemand,
       demandLabel: approvedDemand ? 'Approved demand' : sentDemand != null ? 'Demand sent' : 'Demand',
-      daysOpen: daysOpen(lead.submittedAt || a.createdAt),
+      daysOpen: daysOpen(opened),
+      openedAt: opened,
+      openedBasis: overview?.opened?.basis ?? null,
       adjuster: adjusterName || 'Not yet assigned',
       adjusterContact,
-      defendant: defendant || 'Not yet identified',
+      defendant: recordedDefendants
+        ? recordedDefendants.map((d) => d.name).join(', ') || 'Not yet identified'
+        : defendant || 'Not yet identified',
+      defendantFromIntake: recordedDefendants ? recordedDefendants.every((d) => d.source === 'intake') && recordedDefendants.length > 0 : Boolean(defendant),
       defendantCarrier: defendantCarrier || 'Unknown',
       claimNumber: claimNumber || 'Not yet identified',
       evidenceFiles: (a.evidenceFiles || a.files || []) as any[],
@@ -776,6 +828,8 @@ export default function CaseWorkspacePage() {
       painJournal: Array.isArray(facts?.painJournal) ? facts.painJournal : [],
     }
   }, [lead, cc, contactOverride])
+
+  const docketedSol = useMemo(() => tasks.filter(isSolTask).find(isOpenTask) ?? null, [tasks])
 
   // Remember this case as "recently opened" once it resolves, so the Case
   // Workspace launcher can offer quick re-entry (Continue working / Recent).
@@ -895,9 +949,22 @@ export default function CaseWorkspacePage() {
                 </p>
               </div>
               <div className="flex flex-col items-end gap-2">
-                <span className="inline-flex rounded-full bg-emerald-50 px-3 py-1 text-sm font-semibold text-emerald-700">
-                  {detail.stage}
-                </span>
+                <div className="flex flex-wrap items-center justify-end gap-1.5" aria-label="Case stage">
+                  <span
+                    className="inline-flex rounded-full bg-emerald-50 px-3 py-1 text-sm font-semibold text-emerald-700"
+                    title={detail.stageSince ? `Since ${formatDate(detail.stageSince)}` : undefined}
+                  >
+                    {detail.stage}
+                    {detail.stageSince ? (
+                      <span className="ml-1.5 font-normal text-emerald-600">· {relativeTime(detail.stageSince)}</span>
+                    ) : null}
+                  </span>
+                  {detail.stageBadge ? (
+                    <span className="inline-flex rounded-full bg-violet-50 px-3 py-1 text-sm font-semibold capitalize text-violet-700">
+                      {detail.stageBadge}
+                    </span>
+                  ) : null}
+                </div>
                 {(!isStaff || can('message')) && (
                   <button
                     type="button"
@@ -910,16 +977,24 @@ export default function CaseWorkspacePage() {
                 )}
                 {!isStaff && <StartVideoCallButton leadId={leadId} />}
                 {!isStaff && (
-                  <button
-                    type="button"
-                    onClick={() => void downloadCaseFile()}
-                    disabled={caseFileLoading}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60"
-                  >
-                    {caseFileLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-                    {caseFileLoading ? 'Preparing ZIP…' : 'Download case ZIP'}
-                  </button>
+                  <CaseMoreActions
+                    actions={[
+                      {
+                        key: 'case-zip',
+                        label: 'Download case ZIP',
+                        busyLabel: 'Preparing ZIP…',
+                        icon: <Download className="h-4 w-4" />,
+                        busy: caseFileLoading,
+                        onSelect: () => void downloadCaseFile(),
+                      },
+                    ]}
+                  />
                 )}
+                {caseFileLoading ? (
+                  <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Preparing ZIP…
+                  </span>
+                ) : null}
               </div>
             </div>
             {caseFileError && (
@@ -928,14 +1003,29 @@ export default function CaseWorkspacePage() {
               </p>
             )}
 
-            <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
-              <Metric label="Case value (median)" value={detail.caseValue ? money(detail.caseValue) : 'Pending valuation'} accent />
+            <div className="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-5">
+              <Metric
+                label="Case value"
+                value={detail.caseValue ? money(detail.caseValue) : 'Pending valuation'}
+                sub={detail.caseValueLow && detail.caseValueHigh ? `Range ${money(detail.caseValueLow)} – ${money(detail.caseValueHigh)}` : undefined}
+                accent
+              />
               <Metric
                 label={detail.policyLimit != null && !detail.policyLimitConfirmed ? 'Policy limit (unconfirmed)' : 'Policy limit'}
                 value={money(detail.policyLimit)}
               />
               <Metric label={detail.demandLabel} value={money(detail.demand)} />
-              <Metric label="Days open" value={detail.daysOpen} />
+              <Metric
+                label="Statute of limitations"
+                value={docketedSol?.dueDate ? formatDate(docketedSol.dueDate) : 'Not docketed'}
+                sub={docketedSol?.dueDate ? `Docketed · ${daysUntilLabel(docketedSol.dueDate)}` : 'Verify and docket it'}
+                warn={!docketedSol?.dueDate}
+              />
+              <Metric
+                label="Days open"
+                value={detail.daysOpen}
+                sub={detail.openedAt ? `${OPENED_BASIS_LABEL[detail.openedBasis ?? ''] ?? 'Opened'} ${formatDate(detail.openedAt)}` : undefined}
+              />
             </div>
 
             <div className="mt-4 flex flex-wrap gap-x-6 gap-y-1 border-t border-slate-100 pt-3 text-sm text-slate-500">
@@ -960,6 +1050,12 @@ export default function CaseWorkspacePage() {
               </span>
               <span>
                 Defendant: <span className="text-slate-700">{detail.defendant}</span>
+                {detail.defendantFromIntake ? (
+                  <span className="text-slate-400" title="Only the intake answer so far. Add the defendant on the Parties tab.">
+                    {' '}
+                    (intake)
+                  </span>
+                ) : null}
               </span>
               <span>
                 Defendant carrier: <span className="text-slate-700">{detail.defendantCarrier}</span>
@@ -1830,10 +1926,16 @@ function WorkstreamPanel({
 
     return (
       <div className="space-y-4">
-        {/* AI Case Intelligence — Summary first so attorneys see the case at a glance */}
-        <CaseIntelligencePanel leadId={lead.id} onUpdated={() => void reloadCc()} onGoSection={goToSection} />
-        {!isStaff && <AttorneyPredictionReviewPanel leadId={lead.id} />}
-        <CaseHealthCard leadId={lead.id} canSave={!isStaff || can('manage')} />
+        <OverviewCommandCenter
+          lead={lead}
+          detail={detail}
+          cc={cc}
+          tasks={tasks}
+          reloadCc={reloadCc}
+          onGoSection={goToSection}
+          canReview={!isStaff}
+          canSaveHealth={!isStaff || can('manage')}
+        />
 
         {actionMsg ? (
           <div
@@ -1858,6 +1960,108 @@ function WorkstreamPanel({
       </div>
     )
   }
+}
+
+const DEMAND_OUT_STAGES = new Set(['DEMAND_SENT', 'NEGOTIATION', 'SETTLEMENT_PENDING', 'DISBURSEMENT', 'CLOSED'])
+
+function OverviewCommandCenter({
+  lead,
+  detail,
+  cc,
+  tasks,
+  reloadCc,
+  onGoSection,
+  canReview,
+  canSaveHealth,
+}: {
+  lead: any
+  detail: CaseDetailVM
+  cc: CaseCommandCenter | null
+  tasks: TaskRow[]
+  reloadCc: () => Promise<void> | void
+  onGoSection: (section: string) => void
+  canReview: boolean
+  canSaveHealth: boolean
+}) {
+  const intel = useCaseIntelligence(lead.id, () => void reloadCc())
+  const [health, setHealth] = useState<CaseHealth | null>(null)
+  const [healthLoading, setHealthLoading] = useState(true)
+
+  useEffect(() => {
+    let alive = true
+    setHealth(null)
+    setHealthLoading(true)
+    getLeadHealth(lead.id)
+      .then((data) => {
+        if (alive) setHealth(data as CaseHealth)
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (alive) setHealthLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [lead.id])
+
+  const lifecycle = cc?.caseOverview?.lifecycle
+  const demandPending =
+    !lifecycle?.closed &&
+    !(lifecycle?.stage && DEMAND_OUT_STAGES.has(lifecycle.stage)) &&
+    cc?.negotiationSummary?.latestDemand == null
+
+  const items = useMemo(
+    () =>
+      buildAttentionItems({
+        gaps: intel.intel?.gaps ?? [],
+        tasks,
+        healthAlerts: health?.alerts ?? [],
+        demandBlockers: cc?.demandGate?.blockers ?? [],
+        demandPending,
+        sol: intel.intel?.summary.sol ?? null,
+      }),
+    [intel.intel, tasks, health, cc?.demandGate, demandPending],
+  )
+
+  const loaded = useMemo<ActivityEntry[]>(() => {
+    const a = lead?.assessment || {}
+    const out: ActivityEntry[] = []
+    if (detail.openedAt) out.push({ date: detail.openedAt, title: 'Matter opened' })
+    if (lifecycle?.enteredAt && lifecycle.label) out.push({ date: lifecycle.enteredAt, title: `Moved to ${lifecycle.label}` })
+    if (lead?.lastContactAt) out.push({ date: lead.lastContactAt, title: 'Client contact made' })
+    const ns = cc?.negotiationSummary
+    if (ns?.latestEventDate)
+      out.push({
+        date: ns.latestEventDate,
+        title: ns.latestEventType === 'demand' ? `Demand sent · ${money(ns.latestDemand)}` : `Negotiation · ${ns.latestStatus || 'update'}`,
+      })
+    if (cc?.treatmentMonitor?.latestTreatmentDate) out.push({ date: cc.treatmentMonitor.latestTreatmentDate, title: 'Latest treatment recorded' })
+    ;(a.evidenceFiles || []).forEach((f: any) => {
+      if (f.createdAt) out.push({ date: f.createdAt, title: `Uploaded ${f.filename || 'document'}` })
+    })
+    return out.sort((x, y) => Date.parse(y.date) - Date.parse(x.date))
+  }, [lead, detail.openedAt, lifecycle, cc?.negotiationSummary, cc?.treatmentMonitor])
+
+  return (
+    <>
+      <NeedsAttention items={items} loading={intel.loading || healthLoading} intel={intel} onGoSection={onGoSection} />
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <CaseSnapshot overview={cc?.caseOverview} liabilityLabel={cc?.liabilityStory?.label ?? null} intel={intel.intel} />
+        <RecentActivity caseRef={detail.assessmentId} loaded={loaded} onOpenAll={() => onGoSection('timeline')} />
+      </div>
+      <DetailedAssessment
+        leadId={lead.id}
+        cc={cc}
+        intel={intel}
+        health={health}
+        onHealthSaved={setHealth}
+        canSaveHealth={canSaveHealth}
+        onGoSection={onGoSection}
+      >
+        {canReview ? <AttorneyPredictionReviewPanel leadId={lead.id} /> : null}
+      </DetailedAssessment>
+    </>
+  )
 }
 
 const UPLOAD_CATEGORIES = [
@@ -4748,25 +4952,38 @@ function OverviewCollapsible({
 function Metric({
   label,
   value,
+  sub,
+  warn = false,
   accent = false,
   onClick,
   title,
 }: {
   label: string
   value: ReactNode
+  sub?: string
+  warn?: boolean
   accent?: boolean
   onClick?: () => void
   title?: string
 }) {
   const cls = `min-w-0 overflow-hidden rounded-xl border px-4 py-3 text-left ${
-    accent ? 'border-brand-100 bg-brand-50/50' : 'border-slate-200 bg-slate-50/60'
+    warn ? 'border-amber-200 bg-amber-50/60' : accent ? 'border-brand-100 bg-brand-50/50' : 'border-slate-200 bg-slate-50/60'
   }`
   const body = (
     <>
       <p className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-500" title={label}>
         {label}
       </p>
-      <p className={`mt-1 truncate text-lg font-bold leading-tight ${accent ? 'text-brand-700' : 'text-slate-900'}`}>{value}</p>
+      <p
+        className={`mt-1 truncate text-lg font-bold leading-tight ${warn ? 'text-amber-800' : accent ? 'text-brand-700' : 'text-slate-900'}`}
+      >
+        {value}
+      </p>
+      {sub ? (
+        <p className="mt-0.5 truncate text-xs text-slate-500" title={sub}>
+          {sub}
+        </p>
+      ) : null}
     </>
   )
   if (!onClick) return <div className={cls}>{body}</div>

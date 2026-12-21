@@ -271,6 +271,7 @@ import {
 } from '../lib/attorney-activity'
 import { parseBeacon, recordUsage, type UsageActor } from '../lib/attorney-usage'
 import { openCaseStage, syncCaseStage, reopenCaseStage } from '../lib/case-stage'
+import { healthChecksForStage } from '../lib/case-health-rules'
 import { setLitigationStatus, isLitigationStatus, LITIGATION_LABELS } from '../lib/litigation'
 import { completeHipaaOpeningTaskIfSatisfied, createCaseOpeningTasks } from '../lib/case-opening'
 import { addCaseTasksToWorkflow } from '../lib/case-tasks-to-workflow'
@@ -1323,6 +1324,7 @@ async function computeCaseHealth(leadId: string, assessmentId: string, attorneyI
     negotiationEvents,
     openLiens,
     latestContact,
+    caseRecord,
   ] = await Promise.all([
     prisma.leadSubmission.findUnique({
       where: { id: leadId },
@@ -1367,8 +1369,13 @@ async function computeCaseHealth(leadId: string, assessmentId: string, attorneyI
       where: { leadId },
       orderBy: { createdAt: 'desc' },
       select: { createdAt: true }
+    }),
+    prisma.assessment.findUnique({
+      where: { id: assessmentId },
+      select: { caseStage: true, status: true }
     })
   ])
+  const checks = healthChecksForStage({ caseStage: caseRecord?.caseStage, status: caseRecord?.status })
 
   const overdueTasks = openTasks.filter((task) => task.dueDate && task.dueDate.getTime() < now.getTime()).length
   if (overdueTasks > 0) {
@@ -1385,11 +1392,11 @@ async function computeCaseHealth(leadId: string, assessmentId: string, attorneyI
   }
 
   const latestNegotiation = negotiationEvents.length > 0 ? negotiationEvents[negotiationEvents.length - 1] : null
-  if (!latestNegotiation) {
+  if (checks.negotiation && !latestNegotiation) {
     score -= 10
     factors.push({ key: 'negotiation_stale', detail: 'No negotiation events logged' })
     alerts.push({ type: 'stalled_case', severity: 'warning', message: 'No negotiation events logged' })
-  } else {
+  } else if (checks.negotiation && latestNegotiation) {
     const days = Math.floor((now.getTime() - new Date(latestNegotiation.eventDate).getTime()) / 86400000)
     if (days > 30) {
       score -= 10
@@ -1398,11 +1405,11 @@ async function computeCaseHealth(leadId: string, assessmentId: string, attorneyI
     }
   }
 
-  if (!latestContact) {
+  if (checks.contact && !latestContact) {
     score -= 10
     factors.push({ key: 'contact_gap', detail: 'No contact attempts logged' })
     alerts.push({ type: 'stalled_case', severity: 'warning', message: 'No contact attempts logged' })
-  } else {
+  } else if (checks.contact && latestContact) {
     const days = Math.floor((now.getTime() - new Date(latestContact.createdAt).getTime()) / 86400000)
     if (days > 14) {
       score -= 10
@@ -1456,7 +1463,7 @@ async function computeCaseHealth(leadId: string, assessmentId: string, attorneyI
   const evidenceCompleteness = checklistTotal > 0
     ? Math.round(((checklistTotal - checklistMissing) / checklistTotal) * 100)
     : Math.round((requiredCategories.filter((category) => categoriesPresent.has(category)).length / requiredCategories.length) * 100)
-  if (evidenceCompleteness < 70) {
+  if (checks.evidence && evidenceCompleteness < 70) {
     factors.push({ key: 'evidence_completeness', detail: 'Evidence completeness below target' })
     alerts.push({ type: 'evidence_gaps', severity: 'warning', message: 'Evidence gaps detected' })
   }
@@ -1470,7 +1477,7 @@ async function computeCaseHealth(leadId: string, assessmentId: string, attorneyI
       : completedAppointments > 0
         ? 60
         : 40
-  if (medicalTreatment < 60) {
+  if (checks.evidence && medicalTreatment < 60) {
     factors.push({ key: 'medical_treatment', detail: 'Medical treatment documentation is thin' })
     alerts.push({ type: 'evidence_gaps', severity: 'warning', message: 'Medical treatment records missing' })
   }
@@ -1567,7 +1574,7 @@ async function computeCaseHealth(leadId: string, assessmentId: string, attorneyI
       .map(rule => ({ threshold: rule.threshold, action: rule.action }))
   }
 
-  return { score, level, factors, escalations, alerts, components }
+  return { score, level, factors, escalations, alerts, components, stage: caseRecord?.caseStage ?? null, checks }
 }
 
 function buildDecisionRecommendation(
