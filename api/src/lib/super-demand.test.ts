@@ -9,6 +9,8 @@ import {
   updateApprovalGate,
   APPROVAL_GATE_ITEMS,
   treatmentGaps,
+  conditionsIn,
+  dischargeFromCare,
   type SuperDemandContext,
 } from './super-demand'
 import { normalizeStyleConfig, type ResolvedDemandStyle } from './demand-style'
@@ -76,7 +78,9 @@ function context(overrides: Partial<SuperDemandContext> = {}): SuperDemandContex
 describe('renderSuperDemand', () => {
   it('renders the package with all 17 sections in order', () => {
     const letter = renderSuperDemand(context())
-    expect(letter.startsWith(SUPER_DEMAND_TITLE)).toBe(true)
+    // The case's own firm is the letterhead; the product title is only the fallback.
+    expect(letter.split('\n')[0]).toBe('COUNSEL LLP')
+    expect(renderSuperDemand(context({ caseRecord: { ...caseRecord, attorney: null } })).startsWith(SUPER_DEMAND_TITLE)).toBe(true)
     expect(letter).toContain('CONFIDENTIAL SETTLEMENT COMMUNICATION')
     let at = -1
     for (const heading of SUPER_DEMAND_SECTION_HEADINGS) {
@@ -89,7 +93,7 @@ describe('renderSuperDemand', () => {
   it('keeps the settlement demand apart from the damages it claims', () => {
     const letter = renderSuperDemand(context())
     const summary = letter.slice(letter.indexOf('XIV. SUMMARY OF DAMAGES'), letter.indexOf('XV. SETTLEMENT DEMAND'))
-    expect(summary).toContain('Total economic damages: $10,000')
+    expect(summary).toContain('| Total economic damages | $10,000 |')
     expect(summary).not.toContain('$50,000')
     expect(summary).not.toMatch(/Total damages|general damages\)?:\s*\$/i)
     expect(letter.slice(letter.indexOf('XV. SETTLEMENT DEMAND'))).toContain('$50,000')
@@ -161,11 +165,20 @@ describe('renderSuperDemand', () => {
     }
     const sections = buildDemandLetterSections({ assessment, facts, targetAmount: 50000, recipient: { name: 'Sam Adjuster', address: 'Acme Mutual' }, caseRecord: record })
     const letter = renderSuperDemand(context({ sections, caseRecord: record }))
-    expect(letter).toContain('- Treatment: 2 documented encounters from March 4, 2026 through October 20, 2026.')
-    const start = letter.indexOf('Diagnoses documented by treating providers')
+    expect(letter).toContain('- Treatment: 2 documented encounters with 2 providers from March 4, 2026 through October 20, 2026 (see Appendix A).')
+    const start = letter.indexOf('Diagnoses documented by the treating providers')
     const diagnoses = letter.slice(start, letter.indexOf('\n\n', start))
     expect(diagnoses).toContain('TBI deficits')
     expect(diagnoses).not.toContain('Hardware removal')
+  })
+})
+
+describe('conditionsIn', () => {
+  it('keeps a body site with its condition and leaves the procedure out of the diagnosis', () => {
+    expect(conditionsIn('Displaced trimalleolar fracture, left ankle (ORIF)')).toEqual(['Displaced trimalleolar fracture, left ankle'])
+    expect(conditionsIn('Cervical strain; thoracic strain')).toEqual(['Cervical strain', 'Thoracic strain'])
+    expect(conditionsIn('Rotator cuff tear, right shoulder, cervical strain')).toEqual(['Rotator cuff tear, right shoulder', 'Cervical strain'])
+    expect(conditionsIn('Lumbar strain, left lumbar radiculopathy')).toEqual(['Lumbar strain', 'Left lumbar radiculopathy'])
   })
 })
 
@@ -207,7 +220,7 @@ describe('renderSuperDemand keeps conditions the records attribute elsewhere out
 
   it('claims the related diagnosis only, everywhere the letter lists diagnoses', () => {
     const { letter } = build()
-    expect(letter).toContain('- Injuries: Cervical strain.')
+    expect(letter).toContain('- Injuries: Cervical strain (S13.4XXA).')
     expect(letter).toMatch(/- Cervical strain \(S13\.4XXA\) \(Ex\. 2, p\. 1\)/)
     expect(letter).not.toMatch(/disc bulge|M50\.20/)
   })
@@ -355,7 +368,7 @@ describe('analyzeDemandIntelligence', () => {
   })
 
   it('cites the exhibit and page on charges read from a document', () => {
-    expect(renderSuperDemand(context())).toContain('(Ex. 3, p. 2)')
+    expect(renderSuperDemand(context())).toMatch(/\| City ER \| [^|]+ \| 2 \| \$8,000 \| Ex\. 3, p\. 2; Ex\. 3, p\. 3 \|/)
   })
 
   it('cites the record page behind each diagnosis', () => {
@@ -415,8 +428,9 @@ describe('analyzeDemandIntelligence', () => {
     })
     const ctx = context({ sections, caseRecord: record })
     const letter = renderSuperDemand(ctx)
-    expect(letter).toContain('- City ER \u2014 ER visit: $2,500 (billed $4,000)')
-    expect(letter).toContain('Total medical expenses paid or owed to date: $2,500 (billed $4,000)')
+    expect(letter).toContain('| Provider | Dates of service | Charges | Billed | Paid or owed |')
+    expect(letter).toMatch(/\| City ER \| [^|]* \| 1 \| \$4,000 \| \$2,500 \|/)
+    expect(letter).toMatch(/\| Total \| +\| 1 \| \$4,000 \| \$2,500 \|/)
     const intel = analyzeDemandIntelligence(ctx, { ...letterFor(ctx), content: letter })
     expect(intel.qualityCheck.find((c) => c.key === 'unsupported_assertions')?.status).toBe('pass')
     expect(intel.qualityCheck.find((c) => c.key === 'reconciliation')?.status).toBe('pass')
@@ -471,5 +485,19 @@ describe('treatment gaps', () => {
       { date: d('2026-09-15'), end: d('2026-09-15'), provider: 'Pain Management' },
     ]
     expect(treatmentGaps(visits)).toEqual([{ from: d('2026-07-10'), to: d('2026-09-15'), days: 67 }])
+  })
+})
+
+describe('dischargeFromCare', () => {
+  const d = (id: string, date: string, text: string) => ({ id, kind: 'discharge', date, text, quote: text }) as any
+  const end = new Date('2026-07-18T00:00:00Z')
+  it('ignores a hospital discharge in the middle of treatment', () => {
+    expect(dischargeFromCare([d('F8', '2026-02-16', 'The client was discharged from the hospital non-weight-bearing in a splint.')], end)).toBeNull()
+  })
+  it('ignores a discharge from an earlier episode of care, and keeps the one that ended this course', () => {
+    const prior = d('F2', '2024-04-30', 'Discharged with low back pain resolved.')
+    const final = d('F9', '2026-06-26', 'Discharged to home program; goals met.')
+    expect(dischargeFromCare([prior], end)).toBeNull()
+    expect(dischargeFromCare([prior, final], end)?.id).toBe('F9')
   })
 })

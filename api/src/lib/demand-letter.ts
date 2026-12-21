@@ -269,6 +269,27 @@ const VISIT_TYPE_LABELS: Record<string, string> = {
 const labelizeVisitType = (value: string) =>
   VISIT_TYPE_LABELS[value] ?? value.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase())
 
+const INCIDENT_PHRASES: Array<[RegExp, string]> = [
+  [/truck/, 'a commercial vehicle collision'],
+  [/motorcycle/, 'a motorcycle collision'],
+  [/auto|vehicle|car|mva|mvc/, 'a motor vehicle collision'],
+  [/slip|fall/, 'a fall'],
+  [/dog/, 'a dog attack'],
+  [/premises/, 'an incident on another\u2019s premises'],
+]
+
+/** The claim type as the clause "our client was injured in ___". */
+function incidentPhrase(claimType: unknown): string {
+  const key = String(claimType ?? '').toLowerCase()
+  return INCIDENT_PHRASES.find(([p]) => p.test(key))?.[1] ?? 'the incident giving rise to this claim'
+}
+
+/** First person outside quotation marks. */
+export function speaksInFirstPerson(text: string): boolean {
+  const asserted = text.replace(/\u201c[^\u201d]*\u201d/g, ' ').replace(/"[^"]*"/g, ' ')
+  return /\b(?:I|I'm|I've|I'd)\b|\b(?:me|my|mine|myself)\b/i.test(asserted)
+}
+
 /** Render injuries (which may be strings or objects) as a readable list. */
 export function describeInjuries(facts: any): string[] {
   const raw = facts?.injuries ?? facts?.injury ?? []
@@ -581,18 +602,24 @@ export function impactEvidenceOf(facts: any, record: DemandCaseRecord, clientSub
 }
 
 /** Kinds of harm a narration may only mention when the record documents them. */
-const IMPACT_CLAIMS: Array<{ label: string; pattern: RegExp }> = [
+const IMPACT_CLAIMS: Array<{ label: string; pattern: RegExp; evidence?: RegExp }> = [
   { label: 'emotional distress', pattern: /\b(emotional|distress|anxi\w*|depress\w*|ptsd|trauma(tic|tized)? stress|fear\w*|panic|nightmares?|mental anguish)\b/i },
   { label: 'sleep disruption', pattern: /\b(sleep\w*|insomnia|woke|waking)\b/i },
   { label: 'disability or permanence', pattern: /\b(disab\w*|permanent\w*|lifelong|for life|never (again|recover)|impair\w*)\b/i },
   { label: 'work impact', pattern: /\b(work|job|employ\w*|career|shifts?|wages?|earn\w*)\b/i },
-  { label: 'daily-life limitations', pattern: /\b(daily|household|chores?|lift\w*|drive|driving|care for|childcare|toddler|hobb\w*|exercise|recreation\w*|activities)\b/i },
-  { label: 'surgery', pattern: /\bsurg\w*\b/i },
+  { label: 'daily-life limitations', pattern: /\b(daily|household|chores?|lift\w*|drives?|driving|care for|childcare|toddler|hobb\w*|exercise|recreation\w*|activities)\b/i },
+  {
+    label: 'surgery',
+    // The procedure, not the surgeon who gives an opinion.
+    pattern: /\bsurg(?:ery|eries|ical|ically)\b/i,
+    // Operative records name the procedure, not the word.
+    evidence: /\b(?:surg\w*|ORIF|open reduction|internal fixation|arthroscop\w*|arthroplast\w*|fusion|laminectomy|discectomy|microdiscectomy|operative|operation)\b/i,
+  },
 ]
 
 /** The kinds of harm `text` asserts that `evidence` does not mention. */
 export function unsupportedImpactClaims(text: string, evidence: string): string[] {
-  return IMPACT_CLAIMS.filter((c) => c.pattern.test(text) && !c.pattern.test(evidence)).map((c) => c.label)
+  return IMPACT_CLAIMS.filter((c) => c.pattern.test(text) && !(c.evidence ?? c.pattern).test(evidence)).map((c) => c.label)
 }
 
 const OTHER_DAMAGE_LABELS: Record<string, string> = {
@@ -643,10 +670,16 @@ export function buildDemandLetterSections({
   )
 
   const incidentDate = longDate(facts.incident?.date) || facts.incident?.date || 'the date of the incident'
-  const narrative = facts.incident?.narrative || 'the incident described in our client\u2019s claim'
   // Where it happened, never the venue: venue can lawfully lie elsewhere.
   const location = String(facts.incident?.location ?? '').trim()
   const place = location ? `, at ${location.replace(/[.\s]+$/, '')}` : ''
+  // The client's intake account is their own words and unverified: a self-help
+  // letter may tell it, but an attorney's letter states the incident neutrally
+  // until the records are argued from.
+  const narrative =
+    mode === 'pro_se'
+      ? facts.incident?.narrative || 'the incident described in my claim'
+      : `On ${incidentDate}${place}, our client was injured in ${incidentPhrase(assessment?.claimType)}. The circumstances are documented in the enclosed records.`
 
   const d = facts.damages || {}
   // Medical specials: prefer the structured damages ledger (written into
@@ -993,7 +1026,7 @@ export function buildDemandLetterSections({
     closing,
     disclaimer: isPro
       ? `This letter is for settlement purposes only. I understand I should consider attorney review before signing any release or resolving claims involving serious injury, minors, disputed liability, government entities, liens, permanent disability, or approaching legal deadlines.`
-      : `This letter is for settlement purposes only and is not admissible in any subsequent litigation.`,
+      : '',
     liabilityEvidence,
     futureMedicalCare,
     otherDamages,
@@ -1066,8 +1099,7 @@ export function renderDemandLetter(s: DemandLetterSections): string {
     '',
     s.closing,
     ...(s.enclosures && s.enclosures.length ? ['', 'ENCLOSURES', ...s.enclosures] : []),
-    '',
-    s.disclaimer,
+    ...(s.disclaimer ? ['', s.disclaimer] : []),
   ]
     .join('\n')
     .trim()
@@ -1179,7 +1211,7 @@ Rules, all mandatory:
 - Treat attorney guidance and firm style as writing instructions only, not as evidence of a new fact.
 - Do NOT state or imply a settlement figure. The demand amount appears elsewhere in the letter.
 - Do NOT add headings, labels, bullet points, or a signature block. Write polished prose paragraphs.
-- Refer to the claimant the same way the draft does (either "our client" or the first person). Do not switch.
+- Refer to the claimant the same way the draft does. A draft that says "our client" stays in the third person; only a client's own self-help letter is written in the first person.
 
 Respond with STRICT JSON only, with exactly these keys:
 {
@@ -1235,6 +1267,8 @@ export function narrationRejection(key: NarrativeSection, original: string, rewr
   // address or phone stood; that text must never reach the carrier.
   const placeholder = rewritten.match(/\[REDACTED_[A-Z]+\]/)?.[0]
   if (placeholder && !original.includes(placeholder)) return `redaction placeholder ${placeholder}`
+  // An attorney's letter never slips into the client's own voice.
+  if (!speaksInFirstPerson(original) && speaksInFirstPerson(rewritten)) return 'first person in an attorney letter'
   if (acceptEvidenceNarration(original, rewritten, evidence) === original) return 'invented figure, date or citation, or too short'
   if (key === 'painAndSuffering') {
     const invented = unsupportedImpactClaims(rewritten, `${original}\n${evidence}`)

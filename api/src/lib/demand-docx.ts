@@ -15,7 +15,23 @@ import fs from 'fs'
 import path from 'path'
 import sharp from 'sharp'
 import mammoth from 'mammoth'
-import { AlignmentType, Document, Footer, Header, ImageRun, Packer, PageNumber, Paragraph, TextRun } from 'docx'
+import {
+  AlignmentType,
+  BorderStyle,
+  Document,
+  Footer,
+  Header,
+  ImageRun,
+  Packer,
+  PageNumber,
+  Paragraph,
+  ShadingType,
+  Table,
+  TableCell,
+  TableRow,
+  TextRun,
+  WidthType,
+} from 'docx'
 import { prisma } from './prisma'
 import { logger } from './logger'
 import { ensureLocalCopy } from './object-storage'
@@ -23,7 +39,15 @@ import { pdfPageCount, pdfPageImages } from './pdf-worker'
 import { buildDemandExhibits } from './demand-drafting'
 import { isHardIdentityMismatch, parseIdentityCheck } from './claimant-identity-check'
 import type { ExhibitSection } from './demand-letter'
-import { SUPER_DEMAND_CONFIDENTIAL, SUPER_DEMAND_SUBTITLE, SUPER_DEMAND_TEMPLATE } from './super-demand'
+import {
+  APPENDIX_HEADING,
+  CONFIDENTIALITY_LEGENDS,
+  PIPE_ROW,
+  PIPE_RULE,
+  SUPER_DEMAND_SUBTITLES,
+  SUPER_DEMAND_TEMPLATE,
+  pipeCells,
+} from './super-demand'
 
 export const DRAFT_STAMP = 'DRAFT \u2014 NOT YET ATTORNEY APPROVED \u2014 DO NOT SEND'
 
@@ -123,6 +147,8 @@ export async function planDemandExhibitCandidates(
       filePath: true,
       fileUrl: true,
       ocrText: true,
+      description: true,
+      aiSummary: true,
     },
   })
   const byId = new Map(files.map((f) => [f.id, f]))
@@ -283,12 +309,15 @@ function superDemandParagraph(line: string, index: number, inTitleBlock: boolean
       children: [
         new TextRun({
           text: trimmed,
-          bold: trimmed === SUPER_DEMAND_SUBTITLE,
-          italics: trimmed === SUPER_DEMAND_CONFIDENTIAL,
+          bold: SUPER_DEMAND_SUBTITLES.includes(trimmed),
+          italics: CONFIDENTIALITY_LEGENDS.includes(trimmed),
           size: 20,
         }),
       ],
     })
+  }
+  if (APPENDIX_HEADING.test(trimmed)) {
+    return new Paragraph({ pageBreakBefore: true, spacing: { after: 160 }, children: [new TextRun({ text: trimmed, bold: true, size: 24 })] })
   }
   if (SUPER_HEADING.test(trimmed)) {
     return new Paragraph({ spacing: { before: 240, after: 80 }, children: [new TextRun({ text: trimmed, bold: true, size: 24 })] })
@@ -299,6 +328,57 @@ function superDemandParagraph(line: string, index: number, inTitleBlock: boolean
   return new Paragraph(line)
 }
 
+const NUMERIC_CELL = /^[$(]?-?[\d,]+(?:\.\d+)?%?\)?$/
+const CELL_BORDER = { style: BorderStyle.SINGLE, size: 4, color: '999999' }
+
+/** "| a | b |" rows as a Word table: header shaded and bold, figures right-aligned. */
+export function pipeRowsTable(rows: string[]): Table {
+  const cells = rows.filter((r) => !PIPE_RULE.test(r.trim())).map(pipeCells)
+  const width = Math.max(...cells.map((r) => r.length))
+  const isTotal = (r: string[]) => /^total\b/i.test(r[0] ?? '')
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: cells.map(
+      (r, i) =>
+        new TableRow({
+          tableHeader: i === 0,
+          children: Array.from({ length: width }, (_, c) => {
+            const text = r[c] ?? ''
+            const strong = i === 0 || isTotal(r)
+            return new TableCell({
+              borders: { top: CELL_BORDER, bottom: CELL_BORDER, left: CELL_BORDER, right: CELL_BORDER },
+              margins: { top: 40, bottom: 40, left: 80, right: 80 },
+              ...(i === 0 ? { shading: { type: ShadingType.CLEAR, fill: 'E7E6E6', color: 'auto' } } : {}),
+              children: [
+                new Paragraph({
+                  alignment: i > 0 && NUMERIC_CELL.test(text) ? AlignmentType.RIGHT : AlignmentType.LEFT,
+                  children: [new TextRun({ text, bold: strong, size: 20 })],
+                }),
+              ],
+            })
+          }),
+        }),
+    ),
+  })
+}
+
+/** The letter's lines as Word blocks, consecutive pipe rows becoming one table. */
+export function superDemandBlocks(lines: string[]): Array<Paragraph | Table> {
+  const titleEnd = lines.findIndex((l) => !l.trim())
+  const out: Array<Paragraph | Table> = []
+  for (let i = 0; i < lines.length; i += 1) {
+    if (PIPE_ROW.test(lines[i].trim()) && i > titleEnd) {
+      const rows: string[] = []
+      while (i < lines.length && PIPE_ROW.test(lines[i].trim())) rows.push(lines[i++].trim())
+      i -= 1
+      out.push(pipeRowsTable(rows), new Paragraph({ spacing: { after: 80 }, children: [] }))
+      continue
+    }
+    out.push(superDemandParagraph(lines[i], i, titleEnd > 0 && i < titleEnd))
+  }
+  return out
+}
+
 export async function buildDemandLetterDocx(demand: {
   assessmentId: string
   content: string | null
@@ -306,6 +386,8 @@ export async function buildDemandLetterDocx(demand: {
   status?: string | null
   /** A claimant's own self-help letter is theirs to send; it carries no attorney watermark. */
   origin?: string | null
+  /** Exhibits already planned, e.g. for an export outside a case; otherwise they are planned from the case. */
+  planned?: PlannedExhibit[]
 }): Promise<Buffer> {
   const content = demand.content || ''
   const isSuper = demand.template === SUPER_DEMAND_TEMPLATE
@@ -335,16 +417,17 @@ export async function buildDemandLetterDocx(demand: {
   }
   const page = { properties: LETTER_PAGE, ...(headers ? { headers } : {}), footers }
   const lines = content.split(/\r?\n/)
-  const titleEnd = lines.findIndex((l) => !l.trim())
   const letter = {
     ...page,
-    children: lines.map((line, i) => (isSuper ? superDemandParagraph(line, i, titleEnd > 0 && i < titleEnd) : new Paragraph(line))),
+    children: isSuper ? superDemandBlocks(lines) : lines.map((line) => new Paragraph(line)),
   }
 
-  const planned = await planDemandExhibits(demand.assessmentId, content).catch((error: any) => {
-    logger.warn('Demand export could not load exhibits', { assessmentId: demand.assessmentId, error: error?.message })
-    return [] as PlannedExhibit[]
-  })
+  const planned =
+    demand.planned ??
+    (await planDemandExhibits(demand.assessmentId, content).catch((error: any) => {
+      logger.warn('Demand export could not load exhibits', { assessmentId: demand.assessmentId, error: error?.message })
+      return [] as PlannedExhibit[]
+    }))
 
   const budget = { remaining: MAX_PAGES_TOTAL }
   const exhibitSections = []

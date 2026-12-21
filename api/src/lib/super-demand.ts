@@ -36,13 +36,51 @@ import {
 } from './demand-style'
 import { venueLabel } from './venue-consistency'
 import { caseAttribution, withoutExcludedConditions } from './clinical-attribution'
+import { citableFacts, citeFact, type BriefFact, type EvidenceBrief } from './demand-evidence-brief'
+import type { BriefDraft } from './demand-brief-draft'
 
 export const SUPER_DEMAND_TEMPLATE = 'super'
 
 export const SUPER_DEMAND_TITLE = 'CLEARCASEIQ SUPER DEMAND\u2122'
-export const SUPER_DEMAND_SUBTITLE = 'Attorney-Reviewed Settlement Demand Package'
+/** Says what the document is, not that anyone has approved it: a draft carries this too. */
+export const SUPER_DEMAND_SUBTITLE = 'Settlement Demand'
+/** The legend for a California venue. */
 export const SUPER_DEMAND_CONFIDENTIAL =
+  'CONFIDENTIAL SETTLEMENT COMMUNICATION \u2014 FOR SETTLEMENT PURPOSES ONLY (Fed. R. Evid. 408; Cal. Evid. Code \u00a7\u00a7 1152, 1154)'
+/** The legend anywhere else: no state's code is named for a venue it does not govern. */
+export const SUPER_DEMAND_CONFIDENTIAL_GENERAL =
+  'CONFIDENTIAL SETTLEMENT COMMUNICATION \u2014 FOR SETTLEMENT PURPOSES ONLY (Fed. R. Evid. 408 and applicable state law)'
+/** As printed on letters drafted before the legend was made venue-specific. */
+export const SUPER_DEMAND_CONFIDENTIAL_LEGACY =
   'CONFIDENTIAL SETTLEMENT COMMUNICATION \u2014 FOR SETTLEMENT PURPOSES ONLY (Fed. R. Evid. 408; Cal. Evid. Code \u00a7\u00a7 1152, 1154 and state equivalents)'
+export const CONFIDENTIALITY_LEGENDS = [SUPER_DEMAND_CONFIDENTIAL, SUPER_DEMAND_CONFIDENTIAL_GENERAL, SUPER_DEMAND_CONFIDENTIAL_LEGACY]
+/** Subtitles earlier letters carried; still styled as the subtitle when exported. */
+export const SUPER_DEMAND_SUBTITLES = [SUPER_DEMAND_SUBTITLE, 'Attorney-Reviewed Settlement Demand Package']
+
+export function confidentialityLegend(venueState: string | null | undefined): string {
+  return /^(ca|california)$/i.test(String(venueState ?? '').trim()) ? SUPER_DEMAND_CONFIDENTIAL : SUPER_DEMAND_CONFIDENTIAL_GENERAL
+}
+
+/** An appendix heading, e.g. "APPENDIX A \u2014 TREATMENT CHRONOLOGY". */
+export const APPENDIX_HEADING = /^APPENDIX [A-Z] \u2014 [^a-z]+$/
+
+/**
+ * A table in the stored letter: "| a | b |" rows, the second row a "|---|"
+ * rule. The plain text reads as a table, and the Word and PDF exports draw it
+ * as one.
+ */
+export function pipeTable(header: string[], rows: string[][]): string[] {
+  const cell = (s: string) => String(s ?? '').replace(/\|/g, '/').replace(/\s+/g, ' ').trim()
+  return [`| ${header.map(cell).join(' | ')} |`, `|${header.map(() => '---').join('|')}|`, ...rows.map((r) => `| ${r.map(cell).join(' | ')} |`)]
+}
+
+export const PIPE_ROW = /^\|.*\|$/
+export const PIPE_RULE = /^\|(?:\s*:?-{3,}:?\s*\|)+$/
+
+/** The cells of a "| a | b |" row. */
+export function pipeCells(line: string): string[] {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim())
+}
 
 export const SUPER_DEMAND_SECTION_HEADINGS = [
   'I. INTRODUCTION',
@@ -52,7 +90,7 @@ export const SUPER_DEMAND_SECTION_HEADINGS = [
   'V. LIABILITY ANALYSIS',
   'VI. EVIDENCE SUPPORTING LIABILITY',
   'VII. INJURIES AND DIAGNOSES',
-  'VIII. MEDICAL TREATMENT CHRONOLOGY',
+  'VIII. MEDICAL TREATMENT',
   'IX. MEDICAL SPECIALS',
   'X. FUTURE MEDICAL CARE',
   'XI. LOST WAGES AND EARNING CAPACITY',
@@ -60,7 +98,7 @@ export const SUPER_DEMAND_SECTION_HEADINGS = [
   'XIII. NON-ECONOMIC DAMAGES',
   'XIV. SUMMARY OF DAMAGES',
   'XV. SETTLEMENT DEMAND',
-  'XVI. TIME-LIMITED RESPONSE AND RESERVATION OF RIGHTS',
+  'XVI. RESPONSE AND RESERVATION OF RIGHTS',
   'XVII. ENCLOSURE INDEX',
 ] as const
 
@@ -171,6 +209,12 @@ export interface SuperDemandContext {
   responseDays?: number
   /** The firm's demand template. Absent = the platform default package. */
   style?: ResolvedDemandStyle
+  /** What the case documents say, page-cited. Absent on letters drafted without it. */
+  brief?: EvidenceBrief | null
+  /** The argued sections drafted from the brief; each absent section falls back to the record-built text. */
+  briefDraft?: BriefDraft | null
+  /** The correspondence date printed under the letterhead. Defaults to today. */
+  letterDate?: Date
 }
 
 /** The sections this letter carries, in order, with their numbered headings. */
@@ -190,13 +234,26 @@ export function letterSections(ctx: SuperDemandContext): Array<{ key: DemandSect
   }))
 }
 
-function titleBlock(style: ResolvedDemandStyle): string[] {
+/**
+ * The letterhead: the firm template's, else (with no template) the signing
+ * attorney's firm, else the ClearCaseIQ title when no firm is known.
+ */
+function titleBlock(style: ResolvedDemandStyle, record: DemandCaseRecord, venueState: string | null | undefined): string[] {
   const config = style.config
+  const attorney = record.attorney
+  const firmFromCase = attorney?.firmName
   const lines =
     config.letterhead === 'firm' && style.letterhead
-      ? [style.letterhead.name.toUpperCase(), style.letterhead.address, style.letterhead.phone, config.subtitle || 'Settlement Demand']
-      : [SUPER_DEMAND_TITLE, config.subtitle || SUPER_DEMAND_SUBTITLE]
-  if (config.confidentiality) lines.push(SUPER_DEMAND_CONFIDENTIAL)
+      ? [style.letterhead.name.toUpperCase(), style.letterhead.address, style.letterhead.phone, config.subtitle || SUPER_DEMAND_SUBTITLE]
+      : firmFromCase
+        ? [
+            String(attorney!.firmName).toUpperCase(),
+            attorney!.address,
+            [attorney!.phone, attorney!.email].filter(Boolean).join(' \u00b7 ') || null,
+            config.subtitle || SUPER_DEMAND_SUBTITLE,
+          ]
+        : [SUPER_DEMAND_TITLE, config.subtitle || SUPER_DEMAND_SUBTITLE]
+  if (config.confidentiality) lines.push(confidentialityLegend(venueState))
   return lines.filter((l): l is string => Boolean(l))
 }
 
@@ -299,6 +356,219 @@ export function groupedEnclosures(exhibits: DemandExhibit[]): Array<{ group: Enc
   })).filter((g) => g.lines.length > 0)
 }
 
+const DX_NOISE =
+  /\b(?:after (?:an? |the )?(?:mvc|mva|motor vehicle (?:collision|accident)|collision|accident)|initial encounter|subsequent encounter|sequela|improving|resolving)\b/gi
+
+/**
+ * The conditions a diagnosis line names, one per condition: "cervical and
+ * thoracic strain after MVC" and "Cervical strain and thoracic strain" are the
+ * same two conditions.
+ */
+/** A qualifier naming where, not what: no condition of its own. */
+const BODY_SITE = /^(?:left|right|bilateral|upper|lower|mid|anterior|posterior)\b(?![^()]*\b(?:fracture|strain|sprain|tear|contusion|radiculopathy|herniat\w*|protrusion|bulge|dislocation|concussion|laceration|syndrome|injury)\b)/i
+/** "(ORIF)", "(s/p ORIF)": the procedure that treated it, recorded where it was done, not a diagnosis. */
+const PROCEDURE_NOTE = /\s*\((?:s\/p\s+)?(?:ORIF|open reduction[^)]*|arthroscop[^)]*|post-?op[^)]*)\)/gi
+
+export function conditionsIn(dx: string): string[] {
+  const parts: string[] = []
+  for (const p of dx
+    .replace(DX_NOISE, ' ')
+    .replace(PROCEDURE_NOTE, ' ')
+    .split(/;|,(?![^()]*\))/)
+    .map((p) => p.replace(/\s{2,}/g, ' ').replace(/^[\s,.\-]+|[\s,.\-]+$/g, '').trim())
+    .filter(Boolean)) {
+    // "Displaced trimalleolar fracture, left ankle": the site belongs to the condition before it.
+    if (parts.length && BODY_SITE.test(p)) parts[parts.length - 1] = `${parts[parts.length - 1]}, ${p}`
+    else parts.push(p)
+  }
+  const out: string[] = []
+  for (const part of parts) {
+    const pieces = part.split(/\s+and\s+/i).map((p) => p.trim()).filter(Boolean)
+    const noun = pieces[pieces.length - 1].split(/\s+/).slice(-1)[0]
+    for (const p of pieces) out.push(/\s/.test(p) || pieces.length === 1 ? p : `${p} ${noun}`)
+  }
+  return out.map((c) => c.charAt(0).toUpperCase() + c.slice(1))
+}
+
+/**
+ * Section VII's diagnoses: each condition once, with the record page that
+ * first documents it. An imaging order's indication is not a diagnosis when
+ * treating providers have diagnosed the case, and a broader term gives way to
+ * the more specific one ("paresthesia" to "right forearm paresthesia").
+ */
+export function consolidatedDiagnoses(ctx: SuperDemandContext): Array<{ label: string; cite: string }> {
+  const cite = sourceCiter(ctx.caseRecord.exhibits)
+  const entries = (ctx.caseRecord.medical?.entries ?? [])
+    .filter((e) => !e.isFuture && claimed(ctx, e.diagnosis))
+    .sort((a, b) => (a.startDate ? new Date(a.startDate).getTime() : Infinity) - (b.startDate ? new Date(b.startDate).getTime() : Infinity))
+  const treating = entries.filter((e) => e.visitType !== 'imaging')
+  const unrelatedCodes = new Set(((ctx.facts?.clinical?.unrelatedIcdCodes as string[] | undefined) ?? []).map((c) => c.toUpperCase()))
+  const found: Array<{ key: string; label: string; cite: string }> = []
+  const add = (condition: string, codes: string[], where: string) => {
+    const key = condition.toLowerCase()
+    const label = `${condition}${codes.length ? ` (${codes.join(', ')})` : ''}`
+    const broader = found.findIndex((f) => key.includes(f.key) && key !== f.key)
+    if (broader >= 0) {
+      found[broader] = { key, label, cite: found[broader].cite || where }
+      return
+    }
+    if (found.some((f) => f.key === key || f.key.includes(key))) return
+    found.push({ key, label, cite: where })
+  }
+  for (const e of treating.length ? treating : entries) {
+    const conditions = conditionsIn(claimed(ctx, e.diagnosis) as string)
+    const codes = (e.diagnosisCodes ?? []).filter((c) => c && !unrelatedCodes.has(c.toUpperCase()))
+    for (const c of conditions) add(c, conditions.length === 1 ? codes : [], cite(e))
+  }
+  if (!found.length) {
+    for (const e of ctx.ledger.entries) {
+      const dx = claimed(ctx, e.diagnosis)
+      if (dx) for (const c of conditionsIn(dx)) add(c, e.diagnosisCode ? [e.diagnosisCode] : [], '')
+    }
+  }
+  return found.map(({ label, cite }) => ({ label, cite }))
+}
+
+const factsOf = (brief: EvidenceBrief | null | undefined, ...kinds: BriefFact['kind'][]) =>
+  (brief ? citableFacts(brief) : []).filter((f) => kinds.includes(f.kind) && f.favors !== 'defendant')
+const cited = (f: BriefFact) => ` (${citeFact(f)})`
+const byDate = (a: BriefFact, b: BriefFact) => (a.date ?? '9999').localeCompare(b.date ?? '9999')
+
+const INPATIENT_DISCHARGE = /\b(?:hospital|inpatient|emergency department|ED|ER|admission)\b/i
+const DISCHARGE_WINDOW_MS = 45 * 24 * 60 * 60 * 1000
+
+/** The discharge that ended care: not a hospital discharge mid-treatment, nor one from an earlier episode. */
+export function dischargeFromCare(discharges: BriefFact[], lastTreatment: Date | null): BriefFact | null {
+  if (!lastTreatment) return null
+  const latest = discharges
+    .filter((f) => f.date && !INPATIENT_DISCHARGE.test(`${f.text} ${f.quote}`))
+    .filter((f) => Date.parse(f.date as string) >= lastTreatment.getTime() - DISCHARGE_WINDOW_MS)
+    .sort(byDate)
+    .pop()
+  return latest ?? null
+}
+
+/** The liability record in the documents' own words, grouped by who said it. */
+export function briefLiabilityEvidence(brief: EvidenceBrief | null | undefined): string | null {
+  const groups: Array<[string, BriefFact[]]> = [
+    ['The investigating officer\u2019s report:', factsOf(brief, 'official_finding', 'citation')],
+    ['Statements of the at-fault driver:', factsOf(brief, 'defendant_admission')],
+    ['Independent witnesses:', factsOf(brief, 'witness_account')],
+    ['Your company\u2019s position:', factsOf(brief, 'carrier_position')],
+  ]
+  const blocks = groups
+    .filter(([, facts]) => facts.length)
+    .map(([label, facts]) => [label, ...facts.slice(0, 5).map((f) => `- \u201C${f.quote.replace(/\s+/g, ' ')}\u201D${cited(f)}`)].join('\n'))
+  return blocks.length ? blocks.join('\n\n') : null
+}
+
+/** Who treated the client, how, when and how often. */
+function providerTable(ctx: SuperDemandContext): string[] {
+  const entries = (ctx.caseRecord.medical?.entries ?? []).filter((e) => !e.isFuture && e.startDate)
+  if (!entries.length) return []
+  const byProvider = new Map<string, typeof entries>()
+  for (const e of entries) byProvider.set(e.provider, [...(byProvider.get(e.provider) ?? []), e])
+  const rows = [...byProvider.entries()]
+    .map(([provider, visits]) => {
+      const times = visits.flatMap((v) => [new Date(v.startDate as string).getTime(), new Date((v.endDate || v.startDate) as string).getTime()]).filter(Number.isFinite)
+      const first = Math.min(...times)
+      const last = Math.max(...times)
+      const care = visits.find((v) => v.specialty)?.specialty || visitTypeLabel(visits[0].visitType)
+      return { first, row: [provider, care, first === last ? shortDate(new Date(first)) : `${shortDate(new Date(first))} \u2013 ${shortDate(new Date(last))}`, String(visits.length)] }
+    })
+    .sort((a, b) => a.first - b.first)
+    .map((r) => r.row as string[])
+  return pipeTable(['Provider', 'Care', 'Dates', 'Encounters'], rows)
+}
+
+const VISIT_TYPES: Record<string, string> = { er: 'Emergency care', initial_eval: 'Evaluation', follow_up: 'Follow-up', imaging: 'Imaging' }
+const visitTypeLabel = (v: string) => VISIT_TYPES[v] ?? v.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
+
+/** The documented measures (pain, range of motion, disability index) in date order. */
+function measuresTable(brief: EvidenceBrief | null | undefined): string[] {
+  const facts = factsOf(brief, 'clinical_measure').filter((f) => f.date).sort(byDate)
+  if (facts.length < 3) return []
+  return pipeTable(['Date', 'Documented finding', 'Source'], facts.slice(0, 12).map((f) => [shortDate(f.date) as string, f.text.replace(/\.$/, ''), citeFact(f) as string]))
+}
+
+/** Past medical expenses by provider, with the total. Built only from the itemized ledger. */
+function expenseTable(ctx: SuperDemandContext): string[] {
+  const items = (ctx.caseRecord.damageItems ?? []).filter((i) => i.category === 'medical' && Number(i.amount) > 0)
+  if (!items.length) return []
+  const paidOrOwed = ctx.caseRecord.medicalSpecialsMeasure === 'paid_or_owed'
+  const showBilled = paidOrOwed && items.some((i) => i.billed != null && Math.abs(Number(i.billed) - (Number(i.amount) || 0)) >= 0.5)
+  const citeRecord = sourceCiter(ctx.caseRecord.exhibits)
+  const anySource = items.some((i) => citeRecord(i).trim())
+  const byProvider = new Map<string, typeof items>()
+  for (const i of items) {
+    const key = i.provider?.trim() || i.description
+    byProvider.set(key, [...(byProvider.get(key) ?? []), i])
+  }
+  const rows = [...byProvider.entries()].map(([provider, lines]) => {
+    const times = lines.map((l) => (l.incurredAt ? new Date(l.incurredAt as any).getTime() : NaN)).filter(Number.isFinite)
+    const when = times.length
+      ? Math.min(...times) === Math.max(...times)
+        ? shortDate(new Date(Math.min(...times)))
+        : `${shortDate(new Date(Math.min(...times)))} \u2013 ${shortDate(new Date(Math.max(...times)))}`
+      : ''
+    const sources = [...new Set(lines.map((l) => citeRecord(l).replace(/^\s*\(|\)\s*$/g, '').trim()).filter(Boolean))].join('; ')
+    const billed = lines.reduce((s, l) => s + (Number(l.billed ?? l.amount) || 0), 0)
+    const amount = lines.reduce((s, l) => s + (Number(l.amount) || 0), 0)
+    return {
+      first: times.length ? Math.min(...times) : Infinity,
+      row: [provider, when as string, String(lines.length), ...(showBilled ? [money(billed)] : []), money(amount), ...(anySource ? [sources] : [])],
+    }
+  })
+  rows.sort((a, b) => a.first - b.first)
+  const total = items.reduce((s, i) => s + (Number(i.amount) || 0), 0)
+  const billedTotal = items.reduce((s, i) => s + (Number(i.billed ?? i.amount) || 0), 0)
+  return pipeTable(
+    ['Provider', 'Dates of service', 'Charges', ...(showBilled ? ['Billed'] : []), paidOrOwed ? 'Paid or owed' : 'Amount billed', ...(anySource ? ['Source'] : [])],
+    [...rows.map((r) => r.row), ['Total', '', String(items.length), ...(showBilled ? [money(billedTotal)] : []), money(total), ...(anySource ? [''] : [])]],
+  )
+}
+
+/** "- Past medical expenses: $12,255" lines as a two-column table; other lines kept as prose after it. */
+function damagesTable(lines: string[]): string[] {
+  const rows: string[][] = []
+  const prose: string[] = []
+  for (const line of lines) {
+    const m = /^-\s*(.+?):\s*(\$[\d,]+(?:\.\d+)?)\s*$/.exec(line.trim())
+    if (m) rows.push([m[1], m[2]])
+    else prose.push(line.replace(/^-\s*/, ''))
+  }
+  if (rows.length < 2) return lines
+  return [...pipeTable(['Category', 'Amount'], rows), ...(prose.length ? ['', ...prose] : [])]
+}
+
+/** The employer's own statement of the loss, when it states the figure the letter claims. */
+function wageArithmetic(ctx: SuperDemandContext, lostWages: number): string[] {
+  const facts = factsOf(ctx.brief, 'wage_calculation', 'work_restriction').sort(byDate)
+  const reconciles = facts.some(
+    (f) => f.kind === 'wage_calculation' && moneyMentions(`${f.text} ${f.quote}`).some((m) => Math.round(Number(m.replace(/[$,]/g, ''))) === Math.round(lostWages)),
+  )
+  if (!reconciles) return []
+  return ['The loss is documented as follows:', ...facts.slice(0, 6).map((f) => `- ${f.text.replace(/\.$/, '')}${cited(f)}.`)]
+}
+
+/** What the treating providers documented at discharge and about future care. */
+function prognosisLines(ctx: SuperDemandContext): string[] {
+  return factsOf(ctx.brief, 'discharge', 'prognosis')
+    .sort(byDate)
+    .slice(-3)
+    .map((f) => `${f.text.replace(/\.$/, '')}${cited(f)}.`)
+}
+
+/** Findings in the records that the letter does not claim, said so plainly. */
+function unclaimedFindings(ctx: SuperDemandContext): string[] {
+  return factsOf(ctx.brief, 'incidental_finding').map((f) => `- ${f.text.replace(/\.$/, '')}${cited(f)}.`)
+}
+
+/** The carrier's own acceptance of liability, if a document records it. */
+function acceptedLiability(brief: EvidenceBrief | null | undefined): BriefFact | null {
+  return factsOf(brief, 'carrier_position').find((f) => /\baccept/i.test(f.quote) && /\bliabilit/i.test(f.quote)) ?? null
+}
+
 /** The carrier-facing letter, as the plain text that is stored and exported. */
 export function renderSuperDemand(ctx: SuperDemandContext): string {
   const s = ctx.sections
@@ -328,14 +598,25 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
         })
       : ''
 
-  const claimLines = [
-    record.clientName ? `Claimant: ${record.clientName}` : null,
-    liability?.defendantName ? `Your Insured: ${liability.defendantName}` : null,
-    record.claim?.carrierName ? `Carrier: ${record.claim.carrierName}` : null,
+  const brief = ctx.brief ?? null
+  const drafted = ctx.briefDraft?.sections ?? {}
+  // The insured as the case records them, else as a document names them.
+  const insuredName = liability?.defendantName || brief?.parties.defendant || null
+  const reLine = [
+    'Re: Personal Injury Claim',
+    record.clientName ? `Our Client: ${record.clientName}` : null,
+    insuredName ? `Your Insured: ${insuredName}` : null,
     record.claim?.claimNumber ? `Claim No.: ${record.claim.claimNumber}` : null,
+    `Date of Loss: ${incidentDate}`,
+  ]
+    .filter(Boolean)
+    .join('\n')
+
+  // What the Re: block already says is not repeated here.
+  const claimLines = [
+    record.claim?.carrierName ? `Carrier: ${record.claim.carrierName}` : null,
     record.claim?.policyNumber ? `Policy No.: ${record.claim.policyNumber}` : null,
     record.claim?.adjusterName ? `Adjuster: ${record.claim.adjusterName}` : null,
-    `Date of Loss: ${incidentDate}`,
     venue ? `Venue: ${venue}` : null,
     ctx.assessment.claimType ? `Nature of Claim: ${claimTypeLabel(ctx.assessment.claimType)}` : null,
     ctx.assessment.referenceCode ? `Our File No.: ${ctx.assessment.referenceCode}` : null,
@@ -346,27 +627,38 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
   // liability theory; they are flagged internally, not conceded here. When
   // fault is contested the summary points to the evidence rather than asserting
   // the conclusion.
-  const insured = liability?.defendantName || 'your insured'
+  const insured = insuredName || 'your insured'
   const posture = String(liability?.faultPosture || '').toLowerCase()
   const contested = comparative > 0 || ['disputed', 'denied', 'comparative'].includes(posture)
   const liabilityProof = liabilityEvidenceNames(liability)
+  const accepted = contested ? null : acceptedLiability(brief)
+  const citation = contested ? null : factsOf(brief, 'citation')[0] ?? null
+  const conditions = consolidatedDiagnoses(ctx)
+  const discharge = dischargeFromCare(factsOf(brief, 'discharge'), lastTreatmentDate(visits))
+  const providerCount = new Set(visits.map((v) => v.provider.toLowerCase())).size
   const executive = [
     `- Date of loss: ${incidentDate}.`,
     ctx.facts?.incident?.location ? `- Location: ${String(ctx.facts.incident.location).trim()}.` : null,
-    posture === 'admitted'
-      ? `- Liability: ${insured} has admitted fault.`
-      : liability?.citationIssuedTo === 'defendant' && !contested
-        ? `- Liability: ${insured} was cited by the investigating officer.`
-        : liability?.faultTheory?.trim()
-          ? contested
-            ? liabilityProof.length
-              ? `- Liability: The ${joinAnd(liabilityProof)} establishing ${insured}\u2019s fault are set out below.`
-              : `- Liability: The basis for ${insured}\u2019s fault is set out below.`
-            : `- Liability: ${insured} is responsible for this collision, as set out below.`
-          : null,
-    injuries.length || diagnoses.length ? `- Injuries: ${(diagnoses.length ? diagnoses : injuries).join('; ')}.` : null,
+    accepted
+      ? `- Liability: Your company has accepted liability on behalf of ${insured}${cited(accepted)}.`
+      : posture === 'admitted'
+        ? `- Liability: ${insured} has admitted fault.`
+        : citation
+          ? `- Liability: ${insured} was cited by the investigating officer${cited(citation)}.`
+          : liability?.citationIssuedTo === 'defendant' && !contested
+            ? `- Liability: ${insured} was cited by the investigating officer.`
+            : liability?.faultTheory?.trim()
+              ? contested
+                ? liabilityProof.length
+                  ? `- Liability: The ${joinAnd(liabilityProof)} establishing ${insured}\u2019s fault are set out below.`
+                  : `- Liability: The basis for ${insured}\u2019s fault is set out below.`
+                : `- Liability: ${insured} is responsible for this collision, as set out below.`
+              : null,
+    conditions.length || injuries.length
+      ? `- Injuries: ${(conditions.length ? conditions.map((c) => c.label) : injuries).join('; ')}.`
+      : null,
     visits.length
-      ? `- Treatment: ${visits.length} documented encounter${visits.length === 1 ? '' : 's'} from ${longDate(visits[0].date)} through ${longDate(lastTreatmentDate(visits)!)}.`
+      ? `- Treatment: ${visits.length} documented encounter${visits.length === 1 ? '' : 's'} with ${providerCount} provider${providerCount === 1 ? '' : 's'} from ${longDate(visits[0].date)} through ${longDate(lastTreatmentDate(visits)!)} (see Appendix A).${discharge ? ` Discharged from care${cited(discharge)}.` : ''}`
       : null,
     totals.specials > 0 ? `- Economic damages to date: ${money(totals.specials)}.` : null,
     `- Settlement demand: ${money(totals.demand)}.`,
@@ -382,46 +674,92 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
         .map((o) => [o.quote, `- \u201C${o.quote.replace(/^causation:\s*/i, '')}\u201D${o.cite}`]),
     ).values(),
   ]
+  // Documented diagnoses replace the client's own description of the injuries once there are any.
+  const unclaimed = unclaimedFindings(ctx)
   const injuryLines = [
-    ...(injuries.length ? ['Injuries sustained:', ...injuries.map((i) => `- ${i}`)] : []),
-    ...(diagnoses.length ? ['', 'Diagnoses documented by treating providers:', ...citedDiagnoses(ctx).map((d) => `- ${d}`)] : []),
+    ...(conditions.length
+      ? ['Diagnoses documented by the treating providers:', ...conditions.map((d) => `- ${d.label}${d.cite}`)]
+      : injuries.length
+        ? ['Injuries reported:', ...injuries.map((i) => `- ${i}`)]
+        : []),
     ...(causation.length ? ['', 'Causation, in the treating providers\u2019 words:', ...causation] : []),
+    ...(unclaimed.length ? ['', 'Findings in the records that this demand does not claim:', ...unclaimed] : []),
     ...((record.medical?.status?.symptoms ?? []).filter(Boolean).length
       ? ['', `Ongoing complaints: ${(record.medical?.status?.symptoms ?? []).filter(Boolean).join(', ')}.`]
       : []),
   ]
+
+  // The chronology's visit lines move to Appendix A; its summary lines stay when no narrative replaces them.
+  const timeline = sectionBody(s.treatmentTimeline).split('\n')
+  const visitLines = timeline.filter((l) => /^- /.test(l))
+  const timelineProse = timeline.filter((l) => l.trim() && !/^- /.test(l))
+  const providers = providerTable(ctx)
+  const measures = measuresTable(brief)
+  const medicalBody = [
+    drafted.medical || timelineProse.join('\n\n'),
+    providers.length ? ['Treating providers:', ...providers].join('\n') : '',
+    measures.length ? ['Documented clinical measures:', ...measures].join('\n') : '',
+    visitLines.length ? 'A visit-by-visit chronology, with a record citation for each encounter, is set out in Appendix A.' : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+
+  const expenses = expenseTable(ctx)
+  const specialsBody = expenses.length
+    ? [
+        `${record.medicalSpecialsMeasure === 'paid_or_owed' ? 'Our client\u2019s medical expenses, stated as the amounts paid and still owed,' : 'The medical charges our client incurred as a result of this collision'} are as follows:`,
+        expenses.join('\n'),
+        (record.exhibits ?? []).some((e) => e.section === 'bills') ? 'Itemized billing statements are enclosed.' : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+    : sectionBody(s.medicalBills)
+
+  const prognosis = prognosisLines(ctx)
+  const futureBody =
+    sectionBody(s.futureMedicalCare) ||
+    [
+      'No future medical care is claimed in this demand.',
+      ...prognosis,
+      'Our client reserves the right to supplement this demand should further treatment be recommended.',
+    ].join(' ')
+
+  const wageLines = totals.lostWages > 0 ? wageArithmetic(ctx, totals.lostWages) : []
+  const liabilityRecord = briefLiabilityEvidence(brief)
 
   const groups = groupedEnclosures(record.exhibits ?? [])
   const enclosureLines = groups.length
     ? groups.flatMap((g, i) => [...(i > 0 ? [''] : []), g.group, ...g.lines])
     : ['No exhibits are enclosed with this demand. Records are available upon request.']
 
+  const intro = insuredName
+    ? `We represent ${record.clientName || 'our client'} in connection with injuries sustained in ${claimPhrase(ctx.assessment.claimType)} with your insured, ${insuredName}, on ${incidentDate}. This letter sets out the evidence of your insured\u2019s liability, our client\u2019s injuries and treatment, and the resulting damages, and presents our demand for settlement.`
+    : s.intro
+
   const bodies: Record<DemandSectionKey, string> = {
-    intro: withRef(s.intro, merge(style.config.openingText)),
+    intro: withRef(intro, merge(style.config.openingText)),
     claim_info: claimLines.join('\n'),
     executive_summary: executive.join('\n'),
-    facts: s.accidentSummary,
-    liability: s.liability,
+    facts: drafted.facts || s.accidentSummary,
+    liability: drafted.liability || s.liability,
     liability_evidence: withRef(
-      s.liabilityEvidence || 'The liability evidence is summarized in the Statement of Facts above.',
+      liabilityRecord || s.liabilityEvidence || 'The liability evidence is summarized in the Statement of Facts above.',
       refs.liability,
     ),
     injuries: withRef(injuryLines.join('\n'), refs.injuries),
-    chronology: withRef(sectionBody(s.treatmentTimeline), refs.treatment),
-    specials: withRef(sectionBody(s.medicalBills), refs.bills),
-    future_medical:
-      sectionBody(s.futureMedicalCare) ||
-      'No future medical care is claimed at this time. Our client reserves the right to supplement this demand should further treatment be recommended.',
+    chronology: withRef(medicalBody, refs.treatment),
+    specials: withRef(specialsBody, refs.bills),
+    future_medical: futureBody,
     wages:
       totals.lostWages > 0 || totals.earningCapacity > 0
-        ? withRef(sectionBody(s.lostWages), refs.wages)
+        ? withRef([sectionBody(s.lostWages), wageLines.join('\n')].filter(Boolean).join('\n\n'), refs.wages)
         : 'No lost wages or loss of earning capacity are claimed in this demand at this time.',
     other_economic: withRef(sectionBody(s.otherDamages) || 'No other economic damages are claimed in this demand.', refs.damages),
-    non_economic: nonEconomicText(s),
+    non_economic: nonEconomicText(drafted.impact ? { ...s, painAndSuffering: drafted.impact } : s),
     // Economic categories and their total only. The settlement demand is its
     // own section and is not restated here as "total damages".
-    damages_summary: s.damagesSummary.join('\n'),
-    settlement_demand: s.demandParagraph,
+    damages_summary: damagesTable(s.damagesSummary).join('\n'),
+    settlement_demand: [drafted.valuation, s.demandParagraph].filter(Boolean).join('\n\n'),
     reservation: [
       s.goodFaithParagraph.replace('thirty (30) days', `${responseDays === 30 ? 'thirty (30)' : responseDays} days`),
       'Please include with your response a copy of the declarations page for every policy that may apply to this loss.',
@@ -434,22 +772,35 @@ export function renderSuperDemand(ctx: SuperDemandContext): string {
     enclosures: enclosureLines.join('\n'),
   }
   const sectionsText: Array<[string, string]> = letterSections(ctx).map((sec) => [sec.heading, bodies[sec.key]])
+  const appendix = visitLines.length ? ['', '', 'APPENDIX A \u2014 TREATMENT CHRONOLOGY', ...visitLines] : []
 
   return [
-    ...titleBlock(style),
+    ...titleBlock(style, record, ctx.assessment.venueState),
+    '',
+    longDate(ctx.letterDate ?? new Date()) as string,
     '',
     ...s.recipientBlock,
     '',
-    s.reLine,
+    reLine,
     '',
     s.salutation,
     ...sectionsText.flatMap(([heading, body]) => ['', heading, (body || '').trim()]),
-    '',
-    s.disclaimer,
+    ...(s.disclaimer ? ['', s.disclaimer] : []),
+    ...appendix,
   ]
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
+}
+
+const CLAIM_PHRASES: Array<[RegExp, string]> = [
+  [/truck/, 'a commercial vehicle collision'],
+  [/motorcycle/, 'a motorcycle collision'],
+  [/auto|vehicle|car|mva|mvc/, 'a motor vehicle collision'],
+]
+function claimPhrase(claimType: string | null | undefined): string {
+  const key = String(claimType ?? '').toLowerCase()
+  return CLAIM_PHRASES.find(([p]) => p.test(key))?.[1] ?? 'an incident'
 }
 
 // ---------------------------------------------------------------------------

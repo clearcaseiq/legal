@@ -8,7 +8,7 @@
  *  - 'reviewer': any case-team member may close it with documented reasoning.
  *  - 'acknowledge': any case-team member may acknowledge it.
  */
-export const DQA_RULE_VERSION = 'dqa-1.3.0'
+export const DQA_RULE_VERSION = 'dqa-1.4.0'
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low'
 export type ResolvePolicy = 'fix' | 'attorney' | 'reviewer' | 'acknowledge'
@@ -62,6 +62,9 @@ export const DQA_RULES: Record<string, DqaRule> = Object.fromEntries(
     rule('DQA-108', 'Unresolved contradictory evidence', 'critical', 'liability'),
     // The letter states the claim without a fault argument rather than inventing one.
     rule('DQA-109', 'Liability theory not recorded', 'high', 'liability'),
+    rule('DQA-110', 'Unsupported speed', 'critical', 'liability'),
+    // Which record governs is the attorney's call; the letter must not assert the other.
+    rule('DQA-415', 'Conflicting evidence in the records', 'high', 'liability'),
 
     rule('DQA-201', 'Diagnosis inconsistent with records', 'critical', 'medical'),
     rule('DQA-202', 'Material encounters missing', 'high', 'medical'),
@@ -109,6 +112,12 @@ export const DQA_RULES: Record<string, DqaRule> = Object.fromEntries(
     rule('DQA-406', 'Unresolved settlement terms', 'high', 'exhibits'),
     rule('DQA-407', 'Placeholder or corrupt text', 'high', 'exhibits'),
     rule('DQA-408', 'Missing or stale attorney approval', 'critical', 'process'),
+    rule('DQA-409', 'Illustration presented as a photograph', 'critical', 'exhibits'),
+    rule('DQA-410', 'Client first-person narrative in an attorney letter', 'high', 'exhibits', 'fix'),
+    rule('DQA-411', 'Time-limited demand without an approved template', 'critical', 'process'),
+    rule('DQA-412', 'Blanket inadmissibility statement', 'medium', 'exhibits'),
+    rule('DQA-413', 'Letter asserts attorney approval', 'critical', 'process'),
+    rule('DQA-414', 'Cited facts not reviewed by an attorney', 'high', 'process'),
 
     // Fail closed: claim verification that did not finish never counts as a pass.
     rule('DQA-900', 'Claim verification incomplete', 'high', 'process', 'attorney'),
@@ -128,8 +137,8 @@ export const AUDIT_CATEGORIES: Array<{ key: AuditCategory; label: string }> = [
   { key: 'release', label: 'Release readiness' },
 ]
 
-const LEGAL_ASSERTIONS = new Set(['DQA-006', 'DQA-008', 'DQA-009', 'DQA-405', 'DQA-406'])
-const RELEASE_RULES = new Set(['DQA-306', 'DQA-408', 'DQA-900'])
+const LEGAL_ASSERTIONS = new Set(['DQA-006', 'DQA-008', 'DQA-009', 'DQA-405', 'DQA-406', 'DQA-411', 'DQA-412'])
+const RELEASE_RULES = new Set(['DQA-306', 'DQA-408', 'DQA-413', 'DQA-900'])
 
 export function auditCategoryOf(ruleId: string): AuditCategory {
   if (RELEASE_RULES.has(ruleId)) return 'release'
@@ -160,8 +169,8 @@ export function auditCategoryOf(ruleId: string): AuditCategory {
 export type FindingKind = 'contradicted' | 'unsupported' | 'missing_evidence' | 'attorney_judgment'
 
 const MISSING_EVIDENCE_RULES = new Set(['DQA-202', 'DQA-211', 'DQA-212', 'DQA-213', 'DQA-302', 'DQA-304', 'DQA-307', 'DQA-310', 'DQA-314', 'DQA-402'])
-const JUDGMENT_RULES = new Set(['DQA-104', 'DQA-105', 'DQA-109', 'DQA-206', 'DQA-209', 'DQA-217', 'DQA-306', 'DQA-311', 'DQA-405', 'DQA-406', 'DQA-408', 'DQA-900'])
-const CONTRADICTION_RULES = new Set(['DQA-001', 'DQA-002', 'DQA-003', 'DQA-004', 'DQA-005', 'DQA-010', 'DQA-214', 'DQA-216', 'DQA-301', 'DQA-305', 'DQA-308', 'DQA-312', 'DQA-403'])
+const JUDGMENT_RULES = new Set(['DQA-104', 'DQA-105', 'DQA-109', 'DQA-206', 'DQA-209', 'DQA-217', 'DQA-306', 'DQA-311', 'DQA-405', 'DQA-406', 'DQA-408', 'DQA-411', 'DQA-414', 'DQA-415', 'DQA-900'])
+const CONTRADICTION_RULES = new Set(['DQA-001', 'DQA-002', 'DQA-003', 'DQA-004', 'DQA-005', 'DQA-010', 'DQA-214', 'DQA-216', 'DQA-301', 'DQA-305', 'DQA-308', 'DQA-312', 'DQA-403', 'DQA-409'])
 
 export function findingKindOf(ruleId: string, support?: SupportStatus | null): FindingKind {
   if (support === 'contradicted') return 'contradicted'

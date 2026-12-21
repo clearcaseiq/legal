@@ -43,6 +43,17 @@ import { plaintiffNameOf } from './case-name'
 import { approvedImpactStatement } from './impact-statement'
 import { isCustomRequestKey, requestedDocLabel } from './document-request-status'
 import { venueLabel } from './venue-consistency'
+import {
+  briefFingerprint,
+  cachedEvidenceBrief,
+  citableFacts,
+  isClientJournal,
+  loadOrBuildEvidenceBrief,
+  type EvidenceBrief,
+} from './demand-evidence-brief'
+import { draftFromBrief, recordBriefDraftRun, type BriefDraft, type BriefDraftContext } from './demand-brief-draft'
+import { groundingReport, proposeDemandEvidenceTasks, type GroundingReport } from './demand-grounding'
+import { resolveLlmDemandCandidates } from './llm-client'
 
 export type { TreatmentLedger, TreatmentLedgerEntry }
 
@@ -138,15 +149,42 @@ const EXHIBIT_CATEGORY_LABELS: Record<string, string> = {
 /** A repair or property estimate filed with the bills is not a medical bill. */
 const PROPERTY_DAMAGE_DOC = /\b(repair|estimate|property|vehicle|auto ?body|collision center)\b|repair[_-]|[_-]repair/i
 
+/** An image that says it is a drawing, not a camera's record of the scene. */
+const ILLUSTRATION = /\b(?:illustration|illustrative|not a photograph|rendering|drawing|sketch|schematic|animation|recreation|reconstruction|diagram|computer[- ]generated|ai[- ]generated)\b/i
+const DIAGRAM = /\b(?:diagram|schematic|scene drawing|sketch)\b/i
+
+type ExhibitSourceFile = {
+  category?: string | null
+  subcategory?: string | null
+  originalName?: string | null
+  description?: string | null
+  ocrText?: string | null
+  aiSummary?: string | null
+}
+
+/**
+ * How an image exhibit is described to the adjuster. A photograph is only
+ * called one when nothing on or about the file says it is an illustration;
+ * a diagram or drawing is labelled as what it is.
+ */
+export function imageExhibitKind(file: ExhibitSourceFile): 'Photograph' | 'Diagram, illustrative exhibit' | 'Illustration, not a photograph' {
+  // No parentheses: the enclosure index reads the file name from the last pair.
+  const said = [file.subcategory, file.description, file.ocrText, file.aiSummary].filter(Boolean).join(' \n ')
+  if (!ILLUSTRATION.test(said)) return 'Photograph'
+  return DIAGRAM.test(said) ? 'Diagram, illustrative exhibit' : 'Illustration, not a photograph'
+}
+
 /**
  * Which letter section cites a file, or null when the file is not something
  * that goes to an adjuster (insurance correspondence, the Dec page, anything
  * uncategorised). Only files uploaded against an attorney's custom request are
  * taken from `other`, because that bucket also holds whatever nobody sorted.
  */
-export function exhibitSectionForFile(file: { category?: string | null; subcategory?: string | null }): ExhibitSection | null {
+export function exhibitSectionForFile(file: ExhibitSourceFile): ExhibitSection | null {
   const category = String(file.category || '').trim()
   const sub = String(file.subcategory || '').toLowerCase()
+  // The client's own record of the injury's effects is evidence of damages, wherever it was filed.
+  if (isClientJournal(file)) return 'injuries'
   switch (category) {
     case 'police_report':
     case 'witness_statements':
@@ -173,15 +211,15 @@ const SECTION_ORDER: ExhibitSection[] = ['liability', 'treatment', 'bills', 'wag
 
 /** Number the case's files in the order their sections appear in the letter. */
 export function buildDemandExhibits(
-  files: Array<{
-    id?: string
-    category?: string | null
-    subcategory?: string | null
-    originalName: string
-    fileUrl?: string | null
-    createdAt?: Date | string | null
-    identityCheck?: string | null
-  }>,
+  files: Array<
+    ExhibitSourceFile & {
+      id?: string
+      originalName: string
+      fileUrl?: string | null
+      createdAt?: Date | string | null
+      identityCheck?: string | null
+    }
+  >,
 ): DemandExhibit[] {
   const eligible = files
     .map((file) => ({ file, section: exhibitSectionForFile(file) }))
@@ -199,7 +237,11 @@ export function buildDemandExhibits(
       ? requestedDocLabel(String(file.subcategory))
       : file.category === 'bills' && PROPERTY_DAMAGE_DOC.test(`${file.subcategory || ''} ${file.originalName}`)
         ? 'Property damage estimate'
-        : EXHIBIT_CATEGORY_LABELS[String(file.category)] || 'Document'
+        : file.category === 'photos'
+          ? imageExhibitKind(file)
+          : isClientJournal(file)
+            ? 'Client pain journal'
+            : EXHIBIT_CATEGORY_LABELS[String(file.category)] || 'Document'
     return {
       number: index + 1,
       section,
@@ -354,6 +396,8 @@ export interface DraftedDemand {
   template: typeof SUPER_DEMAND_TEMPLATE | null
   /** The firm demand template used; null for the platform default or the standard letter. */
   demandStyleId: string | null
+  /** Super Demand drafted with AI: what the evidence did and did not support. Internal; never in the letter. */
+  grounding?: GroundingReport
 }
 
 function parseJson(raw: unknown): any {
@@ -423,6 +467,7 @@ function superDemandContext(
   inputs: NonNullable<Awaited<ReturnType<typeof loadDemandInputs>>>,
   sections: DemandLetterSections,
   style?: ResolvedDemandStyle,
+  grounded?: { brief?: EvidenceBrief | null; briefDraft?: BriefDraft | null },
 ): SuperDemandContext {
   return {
     sections,
@@ -434,7 +479,23 @@ function superDemandContext(
     viability: inputs.viability,
     currentOffer: inputs.currentOffer,
     style,
+    brief: grounded?.brief ?? null,
+    briefDraft: grounded?.briefDraft ?? null,
   }
+}
+
+const briefInputs = (inputs: NonNullable<Awaited<ReturnType<typeof loadDemandInputs>>>) => ({
+  assessmentId: inputs.assessment.id,
+  files: inputs.assessment.evidenceFiles,
+  exhibits: inputs.caseRecord.exhibits,
+  caseRecord: inputs.caseRecord,
+  intakeNarrative: typeof inputs.facts?.incident?.narrative === 'string' ? inputs.facts.incident.narrative : null,
+})
+
+/** The stored brief for the case's documents as they are now; null once any of them has changed. */
+async function currentEvidenceBrief(inputs: NonNullable<Awaited<ReturnType<typeof loadDemandInputs>>>): Promise<EvidenceBrief | null> {
+  const input = briefInputs(inputs)
+  return cachedEvidenceBrief(input.assessmentId, briefFingerprint({ ...input, model: resolveLlmDemandCandidates()[0]?.model ?? null }))
 }
 
 function sectionsFor(
@@ -480,7 +541,8 @@ export async function analyzeDemandLetter(letter: {
   ])
   if (!inputs) return null
   const { sections } = sectionsFor(inputs, { targetAmount: letter.targetAmount })
-  return analyzeDemandIntelligence(superDemandContext(inputs, sections, style), letter)
+  const brief = await currentEvidenceBrief(inputs)
+  return analyzeDemandIntelligence(superDemandContext(inputs, sections, style, { brief }), letter)
 }
 
 /** The case as the letter was drafted from it, for the Demand Quality Audit. */
@@ -495,7 +557,8 @@ export async function loadDemandAuditContext(letter: {
   ])
   if (!inputs) return null
   const { sections } = sectionsFor(inputs, { targetAmount: letter.targetAmount })
-  return { ctx: superDemandContext(inputs, sections, style), assessment: inputs.assessment }
+  const brief = await currentEvidenceBrief(inputs)
+  return { ctx: superDemandContext(inputs, sections, style, { brief }), assessment: inputs.assessment }
 }
 
 /**
@@ -535,14 +598,50 @@ export async function draftDemandForAssessment(options: {
     return { content: render(sections), targetAmount, recipient, source: 'deterministic', template, demandStyleId }
   }
 
+  // The Super Demand's argued sections are drafted from the evidence brief
+  // only. A section the brief cannot support keeps the record-built text,
+  // which states what the case record holds and nothing more; the unchecked
+  // narration is never the fallback.
+  if (useSuper) {
+    const grounded = await groundedDraft(inputs, style, options.guidance ?? null)
+    const grounding = groundingReport({
+      brief: grounded?.brief ?? null,
+      briefDraft: grounded?.briefDraft ?? null,
+      briefFailed: !grounded || grounded.briefFailed,
+      files: assessment.evidenceFiles,
+      caseRecord: inputs.caseRecord,
+    })
+    void recordAiRun({
+      kind: 'demand_grounding',
+      assessmentId: options.assessmentId,
+      provider: 'internal',
+      model: null,
+      status: grounding.brief === 'model_failure' ? 'error' : 'ok',
+      latencyMs: 0,
+      outputSummary: { ...grounding, gaps: grounding.gaps, sectionGaps: (sections.gaps ?? []).map((g) => `${g.tier}:${g.key}`) },
+      error: null,
+    })
+    await proposeDemandEvidenceTasks(options.assessmentId, grounding.tasks)
+    const draftedAny = Object.keys(grounded?.briefDraft?.sections ?? {}).length > 0
+    return {
+      content: renderSuperDemand(superDemandContext(inputs, sections, style, grounded ?? undefined)),
+      targetAmount,
+      recipient,
+      source: draftedAny ? 'ai' : 'deterministic',
+      template,
+      demandStyleId,
+      grounding,
+    }
+  }
+
   const narrated = await narrateDemandLetter(sections, {
-    assessmentId: options.assessmentId,
-    claimType: assessment.claimType,
-    venue: venueLabel(assessment.venueCounty, assessment.venueState),
-    injuries: describeInjuries(facts),
-    extraGuidance: options.guidance ?? null,
-    tone: style ? toneInstruction(style.config.tone) : null,
-    houseStyle: style?.config.houseStyle ?? null,
+      assessmentId: options.assessmentId,
+      claimType: assessment.claimType,
+      venue: venueLabel(assessment.venueCounty, assessment.venueState),
+      injuries: describeInjuries(facts),
+      extraGuidance: options.guidance ?? null,
+      tone: style ? toneInstruction(style.config.tone) : null,
+      houseStyle: style?.config.houseStyle ?? null,
   })
   const m = narrated.metrics
   void recordAiRun({
@@ -573,6 +672,59 @@ export async function draftDemandForAssessment(options: {
     source: narrated.source,
     template,
     demandStyleId,
+  }
+}
+
+/** What the brief drafter is told about the case beyond the facts: names, dates and counts from the record. */
+export function briefDraftContextFor(
+  inputs: { assessment: { id: string; claimType?: string | null }; facts: any; caseRecord: DemandCaseRecord },
+  style: ResolvedDemandStyle | undefined,
+  guidance: string | null,
+): BriefDraftContext {
+  const record = inputs.caseRecord
+  const entries = (record.medical?.entries ?? []).filter((e) => !e.isFuture && e.startDate)
+  const providers = new Set(entries.map((e) => e.provider.toLowerCase())).size
+  const dates = entries.map((e) => String(e.startDate).slice(0, 10)).sort()
+  return {
+    assessmentId: inputs.assessment.id,
+    clientName: record.clientName ?? null,
+    defendantName: record.liability?.defendantName ?? null,
+    carrierName: record.claim?.carrierName ?? null,
+    claimType: inputs.assessment.claimType ?? null,
+    incidentDate: typeof inputs.facts?.incident?.date === 'string' ? inputs.facts.incident.date : null,
+    caseFigures: [
+      ...(entries.length ? [{ label: 'Documented treatment encounters', value: String(entries.length) }] : []),
+      ...(providers ? [{ label: 'Treating providers', value: String(providers) }] : []),
+      ...(dates.length ? [{ label: 'Treatment dates', value: `${dates[0]} to ${dates[dates.length - 1]}` }] : []),
+    ],
+    tone: style ? toneInstruction(style.config.tone) : null,
+    houseStyle: style?.config.houseStyle ?? null,
+    extraGuidance: guidance,
+    attorneyLiabilityTheory: record.liability?.faultTheory ?? null,
+  }
+}
+
+/**
+ * The evidence brief and the sections drafted from it. Never throws: a failed
+ * or empty brief yields no drafted sections, and the letter is built from the
+ * record as before. Liability is left to the attorney's own theory when the
+ * Liability tab has one.
+ */
+async function groundedDraft(
+  inputs: NonNullable<Awaited<ReturnType<typeof loadDemandInputs>>>,
+  style: ResolvedDemandStyle | undefined,
+  guidance: string | null,
+): Promise<{ brief: EvidenceBrief; briefDraft: BriefDraft | null; briefFailed: boolean } | null> {
+  try {
+    const { brief, metrics: briefMetrics } = await loadOrBuildEvidenceBrief(briefInputs(inputs))
+    const briefFailed = briefMetrics.status === 'error' || brief.semanticCheck === 'failed'
+    if (!citableFacts(brief).length) return { brief, briefDraft: null, briefFailed }
+    const { draft, metrics } = await draftFromBrief(brief, briefDraftContextFor(inputs, style, guidance))
+    recordBriefDraftRun(inputs.assessment.id, draft, metrics)
+    return { brief, briefDraft: draft, briefFailed }
+  } catch (error: any) {
+    logger.warn('Evidence-grounded drafting failed; using the record-built letter', { assessmentId: inputs.assessment.id, error: error?.message })
+    return null
   }
 }
 

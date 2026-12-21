@@ -27,11 +27,15 @@ import {
 import { logger } from './logger'
 import { DRAFT_STAMP, EXHIBIT_NOT_ON_CASE, localPathFor, planDemandExhibitCandidates, type PlannedExhibit } from './demand-docx'
 import {
+  APPENDIX_HEADING,
+  CONFIDENTIALITY_LEGENDS,
   ENCLOSURE_GROUP_ORDER,
   GROUP_FOR_SECTION,
-  SUPER_DEMAND_CONFIDENTIAL,
-  SUPER_DEMAND_SUBTITLE,
+  PIPE_ROW,
+  PIPE_RULE,
+  SUPER_DEMAND_SUBTITLES,
   SUPER_DEMAND_TEMPLATE,
+  pipeCells,
   type EnclosureGroup,
 } from './super-demand'
 
@@ -160,6 +164,64 @@ class TextFlow {
       this.page!.drawText(line, { x, y: this.y, size: style.size, font: style.font, color: style.color })
     }
   }
+
+  /** A ruled table, header shaded and repeated on each new page, figures right-aligned. */
+  table(rows: string[][], fonts: Fonts, size = 9.5) {
+    if (!rows.length) return
+    const width = PAGE_W - MARGIN * 2
+    const cols = Math.max(...rows.map((r) => r.length))
+    const pad = 4
+    const leading = size * 1.3
+    const fontFor = (r: number, row: string[]) => (r === 0 || /^total\b/i.test(row[0] ?? '') ? fonts.bold : fonts.regular)
+    const measure = (font: PDFFont, s: string) => font.widthOfTextAtSize(safeText(font, s), size)
+    const desired = Array.from({ length: cols }, (_, c) =>
+      Math.min(width * 0.6, Math.max(...rows.map((row, r) => measure(fontFor(r, row), row[c] ?? ''))) + pad * 2),
+    )
+    const floor = Array.from({ length: cols }, (_, c) =>
+      Math.max(36, ...rows.flatMap((row, r) => (row[c] ?? '').split(/\s+/).map((w) => measure(fontFor(r, row), w) + pad * 2))),
+    )
+    const total = desired.reduce((s, w) => s + w, 0)
+    let widths = desired.map((w) => (w / total) * width)
+    widths = widths.map((w, c) => Math.max(w, Math.min(floor[c], width / cols)))
+    const scale = width / widths.reduce((s, w) => s + w, 0)
+    widths = widths.map((w) => w * scale)
+
+    const layout = (row: string[], r: number) => {
+      const font = fontFor(r, row)
+      const cells = widths.map((w, c) => wrapText(safeText(font, row[c] ?? ''), (s) => font.widthOfTextAtSize(s, size), w - pad * 2))
+      return { font, cells, height: Math.max(...cells.map((l) => l.length)) * leading + pad * 2 }
+    }
+    const border = rgb(0.6, 0.6, 0.6)
+    const drawRow = (row: string[], r: number) => {
+      const { font, cells, height } = layout(row, r)
+      if (!this.page || this.y - height < FOOTER) {
+        this.newPage()
+        if (r > 0) drawRow(rows[0], 0)
+      }
+      let x = MARGIN
+      const top = this.y
+      cells.forEach((lines, c) => {
+        this.page!.drawRectangle({
+          x,
+          y: top - height,
+          width: widths[c],
+          height,
+          borderColor: border,
+          borderWidth: 0.5,
+          ...(r === 0 ? { color: rgb(0.91, 0.9, 0.9) } : {}),
+        })
+        const numeric = r > 0 && /^[$(]?-?[\d,]+(?:\.\d+)?%?\)?$/.test((row[c] ?? '').trim())
+        lines.forEach((line, k) => {
+          const tx = numeric ? x + widths[c] - pad - font.widthOfTextAtSize(line, size) : x + pad
+          this.page!.drawText(line, { x: tx, y: top - pad - (k + 1) * leading + size * 0.3, size, font })
+        })
+        x += widths[c]
+      })
+      this.y = top - height
+    }
+    rows.forEach((row, r) => drawRow(row, r))
+    this.y -= 6
+  }
 }
 
 function drawLetter(doc: PDFDocument, fonts: Fonts, letter: PackageLetter): PDFPage[] {
@@ -168,16 +230,32 @@ function drawLetter(doc: PDFDocument, fonts: Fonts, letter: PackageLetter): PDFP
   const isSuper = letter.template === SUPER_DEMAND_TEMPLATE
   const lines = (letter.content || '').split(/\r?\n/)
   const titleEnd = lines.findIndex((l) => !l.trim())
+  let tableRows: string[][] = []
+  const flushTable = () => {
+    if (tableRows.length) flow.table(tableRows, fonts)
+    tableRows = []
+  }
   lines.forEach((raw, i) => {
     const line = raw.trim()
+    if (isSuper && i > titleEnd && PIPE_ROW.test(line)) {
+      if (!PIPE_RULE.test(line)) tableRows.push(pipeCells(line))
+      return
+    }
+    flushTable()
     if (!line) {
       flow.gap(7)
       return
     }
     if (isSuper && titleEnd > 0 && i < titleEnd) {
       if (i === 0) flow.paragraph(line, { font: fonts.bold, size: 16, align: 'center' }, 22)
-      else if (line === SUPER_DEMAND_CONFIDENTIAL) flow.paragraph(line, { font: fonts.italic, size: 8.5, align: 'center' })
-      else flow.paragraph(line, { font: line === SUPER_DEMAND_SUBTITLE ? fonts.bold : fonts.regular, size: 10, align: 'center' })
+      else if (CONFIDENTIALITY_LEGENDS.includes(line)) flow.paragraph(line, { font: fonts.italic, size: 8.5, align: 'center' })
+      else flow.paragraph(line, { font: SUPER_DEMAND_SUBTITLES.includes(line) ? fonts.bold : fonts.regular, size: 10, align: 'center' })
+      return
+    }
+    if (isSuper && APPENDIX_HEADING.test(line)) {
+      flow.newPage()
+      flow.paragraph(line, { font: fonts.bold, size: 12 })
+      flow.gap(6)
       return
     }
     if (isSuper && SUPER_HEADING.test(line)) {
@@ -193,6 +271,7 @@ function drawLetter(doc: PDFDocument, fonts: Fonts, letter: PackageLetter): PDFP
     }
     flow.paragraph(raw.trimEnd(), { font: fonts.regular, size: 11 })
   })
+  flushTable()
   return flow.pages
 }
 
