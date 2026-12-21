@@ -17,6 +17,16 @@ import { getLiabilityRecord } from './liability-record'
 import { underwriteCase } from './underwriting-engine'
 import { loadUnderwritingInput } from './underwriting-input'
 import { logger } from './logger'
+import { resolveDefendants, type ResolvedDefendant } from './case-defendants'
+import {
+  caseLifecycle,
+  damagesOnFile,
+  factSummary,
+  matterOpened,
+  type CaseLifecycle,
+  type DamagesOnFile,
+  type MatterOpened,
+} from './case-overview-facts'
 
 type Priority = 'high' | 'medium' | 'low'
 
@@ -590,6 +600,12 @@ export type CaseOverview = {
   /** Where the carrier fields came from: a recorded policy, or only the intake answers. */
   insuranceSource: 'policy' | 'intake' | null
   approvedDemand: { amount: number; approvedByName: string | null; approvedAt: string | null; letterStatus: string } | null
+  /** Parties-tab defendants first, then the Liability record, the policy, and intake. */
+  defendants: ResolvedDefendant[]
+  lifecycle: CaseLifecycle | null
+  opened: MatterOpened | null
+  damages: DamagesOnFile | null
+  factSummary: string[]
 }
 
 type OverviewPolicy = {
@@ -626,6 +642,11 @@ export function buildCaseOverview(args: {
   facts: Record<string, any>
   recoverableLimit: number
   approved: { approvedDemandAmount: number | null; demandAmountApprovedByName: string | null; demandAmountApprovedAt: Date | null; status: string } | null
+  defendants?: ResolvedDefendant[]
+  lifecycle?: CaseLifecycle | null
+  opened?: MatterOpened | null
+  damages?: DamagesOnFile | null
+  factSummary?: string[]
 }): CaseOverview {
   const policy = primaryDefendantPolicy(args.policies)
   const intake = args.facts?.insurance ?? {}
@@ -651,6 +672,11 @@ export function buildCaseOverview(args: {
             letterStatus: args.approved.status,
           }
         : null,
+    defendants: args.defendants ?? [],
+    lifecycle: args.lifecycle ?? null,
+    opened: args.opened ?? null,
+    damages: args.damages ?? null,
+    factSummary: args.factSummary ?? [],
   }
 }
 
@@ -693,11 +719,20 @@ export async function buildCaseCommandCenter(params: {
       venueCounty: true,
       facts: true,
       createdAt: true,
+      status: true,
+      caseStage: true,
+      caseStageAt: true,
+      litigationStatus: true,
+      litigationFiledAt: true,
+      closedAt: true,
+      liabilityDefendants: { select: { name: true }, orderBy: { sortOrder: 'asc' } },
       leadSubmission: {
         select: {
           id: true,
           status: true,
           lifecycleState: true,
+          submittedAt: true,
+          convertedAt: true,
           viabilityScore: true,
           liabilityScore: true,
           causationScore: true,
@@ -722,7 +757,7 @@ export async function buildCaseCommandCenter(params: {
 
   const facts = parseJson<Record<string, any>>(assessment.facts, {})
   const leadId = params.leadId ?? assessment.leadSubmission?.id ?? null
-  const [casePreparation, chronology, evidenceFiles, appointments, insuranceDetails, negotiationEvents, latestContact, liabilitySynced] = await Promise.all([
+  const [casePreparation, chronology, evidenceFiles, appointments, insuranceDetails, negotiationEvents, latestContact, liabilitySynced, retainer] = await Promise.all([
     computeCasePreparation(assessment.id),
     buildMedicalChronology(assessment.id),
     prisma.evidenceFile.findMany({
@@ -764,6 +799,13 @@ export async function buildCaseCommandCenter(params: {
         })
       : Promise.resolve(null),
     getLiabilityRecord(assessment.id).catch(() => null),
+    prisma.retainerAgreement
+      .findFirst({
+        where: { assessmentId: assessment.id, retainerStatus: 'EXECUTED' },
+        orderBy: { createdAt: 'asc' },
+        select: { engagementConfirmedAt: true },
+      })
+      .catch(() => null),
   ])
 
   // Keep Overview / underwriting on the same Liability-tab strength when a row exists.
@@ -832,12 +874,6 @@ export async function buildCaseCommandCenter(params: {
       select: { approvedDemandAmount: true, demandAmountApprovedByName: true, demandAmountApprovedAt: true, status: true },
     })
     .catch(() => null)
-  const caseOverview = buildCaseOverview({
-    policies: insuranceDetails,
-    facts,
-    recoverableLimit: documentedCoverage,
-    approved: approvedLetter,
-  })
   const negotiationSummary = buildNegotiationSummary({ negotiationEvents, policyLimit })
   const treatmentPosture = deriveTreatmentPosture({
     facts,
@@ -865,6 +901,45 @@ export async function buildCaseCommandCenter(params: {
     posture: treatmentPosture.posture,
     postureDetail: treatmentPosture.detail,
   }
+  const defendants = resolveDefendants({
+    facts,
+    recorded: (assessment as any).liabilityDefendants ?? [],
+    liabilityDefendantName: liabilitySynced?.defendantName,
+    policies: insuranceDetails as any[],
+  })
+  const venue = [assessment.venueCounty, assessment.venueState].filter(Boolean).join(', ') || null
+  const caseOverview = buildCaseOverview({
+    policies: insuranceDetails,
+    facts,
+    recoverableLimit: documentedCoverage,
+    approved: approvedLetter,
+    defendants,
+    lifecycle: caseLifecycle({
+      caseStage: assessment.caseStage,
+      caseStageAt: assessment.caseStageAt,
+      status: assessment.status,
+      leadStatus: assessment.leadSubmission?.status,
+      litigationStatus: assessment.litigationStatus,
+      litigationFiledAt: assessment.litigationFiledAt,
+      closedAt: assessment.closedAt,
+    }),
+    opened: matterOpened({
+      retainerConfirmedAt: retainer?.engagementConfirmedAt,
+      convertedAt: assessment.leadSubmission?.convertedAt,
+      submittedAt: assessment.leadSubmission?.submittedAt,
+      createdAt: assessment.createdAt,
+    }),
+    damages: damagesOnFile(facts?.damages),
+    factSummary: factSummary({
+      claimType: assessment.claimType,
+      facts,
+      venue,
+      defendants,
+      providerCount: treatmentMonitor.providerCount,
+      latestTreatmentDate: treatmentMonitor.latestTreatmentDate,
+      treatmentPosture: treatmentPosture.posture,
+    }),
+  })
   const impactStatementApproved = await prisma.impactStatement
     .findUnique({ where: { assessmentId: assessment.id }, select: { status: true } })
     .then((row) => row?.status === 'approved')

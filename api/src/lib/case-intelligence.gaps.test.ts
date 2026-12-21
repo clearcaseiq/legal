@@ -200,3 +200,22 @@ describe('documentation checklist cross-off', () => {
     expect(openKeys(list)).not.toContain('medical_records')
   })
 })
+
+describe('defendant identity gap', () => {
+  it('is open when no source names the defendant', () => {
+    expect(openKeys(gaps())).toContain('defendant_identity')
+  })
+
+  it('closes when the Parties tab lists a defendant even though intake never named one', () => {
+    const list = buildGaps({
+      documentationMissing: [],
+      facts: {},
+      evidence: new Set<string>(),
+      insuranceDetails: [],
+      primaryInjury: 'SOFT_TISSUE',
+      claimType: 'auto',
+      recordedDefendants: [{ name: 'Dale Fictitious-Driver' }],
+    })
+    expect(openKeys(list)).not.toContain('defendant_identity')
+  })
+})

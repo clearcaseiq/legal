@@ -1,12 +1,11 @@
 /**
- * Case Intelligence panel — renders at the top of the case Overview tab.
- * Driven by the deterministic Case Intelligence engine:
- *   1. AI Case Summary + Already Known ✓
- *   2. AI Case Readiness (impact counts, top three gaps, links to where each is worked)
+ * Case Intelligence on the case Overview, driven by the deterministic Case
+ * Intelligence engine: one shared read (`useCaseIntelligence`), the full
+ * readiness gap list for the Detailed assessment, and the intake facts already
+ * known. Outstanding gaps surface in Needs your attention.
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Sparkles,
   CheckCircle2,
   AlertTriangle,
   Loader2,
@@ -14,7 +13,6 @@ import {
   UserPlus,
   Send,
   CalendarClock,
-  RefreshCw,
   ChevronDown,
 } from 'lucide-react'
 import {
@@ -29,7 +27,7 @@ import {
   type CaseReadiness,
 } from '../../lib/api'
 
-const ACTION_META: Record<CaseIntelligenceGapAction, { label: string; Icon: React.ComponentType<{ className?: string }> }> = {
+export const ACTION_META: Record<CaseIntelligenceGapAction, { label: string; Icon: React.ComponentType<{ className?: string }> }> = {
   request_from_client: { label: 'Request from client', Icon: Send },
   assign_paralegal: { label: 'Assign to paralegal', Icon: UserPlus },
   generate_doc_request: { label: 'Document request', Icon: FileText },
@@ -40,21 +38,6 @@ const IMPACT_CHIP: Record<string, string> = {
   high: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
   medium: 'bg-amber-50 text-amber-700 ring-amber-200',
   low: 'bg-slate-100 text-slate-600 ring-slate-200',
-}
-
-function money(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) return '$0'
-  if (value >= 1000) return `$${Math.round(value / 1000)}k`
-  return `$${Math.round(value)}`
-}
-
-function SummaryStat({ label, value, tone = 'text-slate-900' }: { label: string; value: string; tone?: string }) {
-  return (
-    <div className="rounded-lg bg-white/70 px-3 py-2 ring-1 ring-inset ring-slate-200">
-      <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{label}</p>
-      <p className={`mt-0.5 text-sm font-bold ${tone}`}>{value}</p>
-    </div>
-  )
 }
 
 function CollapsibleSection({
@@ -184,14 +167,12 @@ function CaseReadinessSection({
   onSetState: (gap: CaseIntelligenceGap, state: CaseGapOverrideState | 'open', reason?: string) => Promise<void>
   onGoSection?: (section: string) => void
 }) {
-  const [showAll, setShowAll] = useState(false)
+  const [showAll, setShowAll] = useState(true)
   const [asideFor, setAsideFor] = useState<string | null>(null)
   const [asideReason, setAsideReason] = useState('')
   const [asideBusy, setAsideBusy] = useState(false)
   const [asideError, setAsideError] = useState<string | null>(null)
 
-  const byKey = new Map(gaps.map((g) => [g.key, g]))
-  const top = readiness.topPriorities.map((p) => byKey.get(p.key)).filter((g): g is CaseIntelligenceGap => Boolean(g))
   const outstanding = gaps.filter((g) => OUTSTANDING.includes(gapStatus(g)))
   const closed = gaps.filter((g) => !OUTSTANDING.includes(gapStatus(g)) && !SET_ASIDE.includes(gapStatus(g)))
   const setAside = gaps.filter((g) => SET_ASIDE.includes(gapStatus(g)))
@@ -323,8 +304,8 @@ function CaseReadinessSection({
 
   return (
     <CollapsibleSection
-      title="AI Case Readiness"
-      subtitle="What is still missing, and where it is being worked."
+      title="Readiness gaps"
+      defaultOpen={false}
       className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
       icon={<span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-amber-500 text-white"><AlertTriangle className="h-4 w-4" /></span>}
       badge={
@@ -355,13 +336,6 @@ function CaseReadinessSection({
           <div className="h-full rounded-full bg-emerald-500" style={{ width: `${readiness.completeness}%` }} />
         </div>
       </div>
-
-      {top.length > 0 ? (
-        <div className="mt-3">
-          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Top priorities</p>
-          <ul className="divide-y divide-slate-100">{top.map((g) => renderRow(g, true))}</ul>
-        </div>
-      ) : null}
 
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-slate-100 pt-3 text-xs">
         <span className="text-slate-600">
@@ -415,164 +389,119 @@ function CaseReadinessSection({
   )
 }
 
-export default function CaseIntelligencePanel({
-  leadId,
-  onUpdated,
-  onGoSection,
-}: {
-  leadId: string
-  /** Fired after intelligence refreshes so sibling Overview widgets (Case Metrics) can stay in sync. */
-  onUpdated?: () => void
-  /** Opens a case workspace section (tasks, documents, insurance, …). */
-  onGoSection?: (section: string) => void
-}) {
+/**
+ * One read of the case's intelligence for the whole Overview, plus the two
+ * writes its rows make. Gap actions go through the server's dedupe, so running
+ * one for work a task already covers returns that task instead of a new one.
+ */
+export function useCaseIntelligence(leadId: string, onUpdated?: () => void) {
   const [intel, setIntel] = useState<CaseIntelligence | null>(null)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
   const [actioned, setActioned] = useState<Record<string, 'loading' | 'done'>>({})
-  const [refreshing, setRefreshing] = useState(false)
   const onUpdatedRef = useRef(onUpdated)
   onUpdatedRef.current = onUpdated
 
-  const loadIntel = useCallback((opts?: { soft?: boolean }) => {
-    if (!opts?.soft) {
-      setLoading(true)
-      setError(null)
-    }
-    return getCaseIntelligence(leadId)
-      .then((data) => {
-        setIntel(data)
-        onUpdatedRef.current?.()
-      })
-      .catch((err: any) => {
-        if (!opts?.soft) setError(err?.response?.data?.error || 'Case intelligence not available yet')
-      })
-      .finally(() => {
-        if (!opts?.soft) setLoading(false)
-      })
-  }, [leadId])
-
-  const refreshSummary = useCallback(async () => {
-    if (refreshing) return
-    setRefreshing(true)
-    try {
-      await loadIntel({ soft: true })
-    } finally {
-      setRefreshing(false)
-    }
-  }, [refreshing, loadIntel])
+  const reload = useCallback(
+    () =>
+      getCaseIntelligence(leadId)
+        .then((data) => {
+          setIntel(data)
+          onUpdatedRef.current?.()
+        })
+        .catch(() => undefined),
+    [leadId],
+  )
 
   useEffect(() => {
     let alive = true
     setLoading(true)
-    setError(null)
+    setIntel(null)
     // The first read changes nothing, so siblings already loading the case need no refresh.
     getCaseIntelligence(leadId)
       .then((data) => {
         if (alive) setIntel(data)
       })
-      .catch((err: any) => { if (alive) setError(err?.response?.data?.error || 'Case intelligence not available yet') })
-      .finally(() => { if (alive) setLoading(false) })
+      .catch(() => undefined)
+      .finally(() => {
+        if (alive) setLoading(false)
+      })
     const onVisible = () => {
-      if (document.visibilityState === 'visible') void loadIntel({ soft: true })
+      if (document.visibilityState === 'visible') void reload()
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       alive = false
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [leadId, loadIntel])
+  }, [leadId, reload])
 
-  const runAction = async (gap: CaseIntelligenceGap, action: CaseIntelligenceGapAction) => {
-    const key = `${gap.key}:${action}`
-    setActioned((prev) => ({ ...prev, [key]: 'loading' }))
-    try {
-      await runCaseIntelligenceGapAction(leadId, {
-        label: gap.label,
-        action,
-        severity: gap.severity,
-        requestedDoc: gap.requestedDoc,
-        gapKey: gap.key,
-      })
-      setActioned((prev) => ({ ...prev, [key]: 'done' }))
-      void loadIntel({ soft: true })
-    } catch {
-      setActioned((prev) => { const next = { ...prev }; delete next[key]; return next })
-    }
-  }
+  const runAction = useCallback(
+    async (gap: CaseIntelligenceGap, action: CaseIntelligenceGapAction) => {
+      const key = `${gap.key}:${action}`
+      setActioned((prev) => ({ ...prev, [key]: 'loading' }))
+      try {
+        await runCaseIntelligenceGapAction(leadId, {
+          label: gap.label,
+          action,
+          severity: gap.severity,
+          requestedDoc: gap.requestedDoc,
+          gapKey: gap.key,
+        })
+        setActioned((prev) => ({ ...prev, [key]: 'done' }))
+        void reload()
+      } catch {
+        setActioned((prev) => {
+          const next = { ...prev }
+          delete next[key]
+          return next
+        })
+      }
+    },
+    [leadId, reload],
+  )
 
-  const setGapState = async (gap: CaseIntelligenceGap, state: CaseGapOverrideState | 'open', reason?: string) => {
-    await setCaseIntelligenceGapState(leadId, gap.key, { state, reason: reason?.trim() || undefined })
-    await loadIntel({ soft: true })
-  }
+  const setGapState = useCallback(
+    async (gap: CaseIntelligenceGap, state: CaseGapOverrideState | 'open', reason?: string) => {
+      await setCaseIntelligenceGapState(leadId, gap.key, { state, reason: reason?.trim() || undefined })
+      await reload()
+    },
+    [leadId, reload],
+  )
 
-  if (loading) {
-    return (
-      <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-6 text-sm text-slate-500 shadow-sm">
-        <Loader2 className="h-4 w-4 animate-spin text-brand-500" /> Building case intelligence…
-      </div>
-    )
-  }
-  if (error || !intel) {
-    return null // fail quietly — Overview still renders the rest
-  }
+  const readiness = intel ? intel.readiness ?? fallbackReadiness(intel.gaps) : null
+  return { intel, readiness, loading, actioned, runAction, setGapState, reload }
+}
 
-  const s = intel.summary
+export type CaseIntelligenceState = ReturnType<typeof useCaseIntelligence>
 
+/** Every readiness gap, including collected and set-aside ones, for the Detailed assessment. */
+export function CaseReadinessDetail({ state, onGoSection }: { state: CaseIntelligenceState; onGoSection?: (section: string) => void }) {
+  if (!state.intel || !state.readiness || state.intel.gaps.length === 0) return null
   return (
-    <div className="space-y-4">
-      <CollapsibleSection
-        title="AI Case Summary"
-        subtitle="Everything already collected during intake. Don’t re-ask."
-        className="rounded-2xl border border-brand-200 bg-gradient-to-br from-brand-50/80 to-white p-4 shadow-sm"
-        icon={<span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-brand-600 text-white"><Sparkles className="h-4 w-4" /></span>}
-        headerActions={(
-          <button
-            type="button"
-            onClick={() => void refreshSummary()}
-            disabled={refreshing}
-            title="Refresh case summary"
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-brand-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-brand-700 shadow-sm transition hover:bg-brand-50 disabled:opacity-60"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            {refreshing ? 'Refreshing…' : 'Refresh'}
-          </button>
-        )}
-      >
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-          <SummaryStat label="Severity" value={s.severity.label} />
-          <SummaryStat label="Underwriting range" value={`${money(s.estimatedValue.low)}–${money(s.estimatedValue.high)}`} tone="text-emerald-700" />
-          <SummaryStat label="Liability" value={`${s.liability.grade} (${s.liability.score})`} />
-          <SummaryStat label="Case strength" value={`${s.caseStrength}`} />
-          <SummaryStat label="SOL" value={s.sol.daysRemaining != null ? `${s.sol.daysRemaining}d` : 'Confirm'} tone={s.sol.daysRemaining != null && s.sol.daysRemaining < 180 ? 'text-rose-600' : 'text-slate-900'} />
-        </div>
+    <CaseReadinessSection
+      gaps={state.intel.gaps}
+      readiness={state.readiness}
+      actioned={state.actioned}
+      onAction={state.runAction}
+      onSetState={state.setGapState}
+      onGoSection={onGoSection}
+    />
+  )
+}
 
-        <details className="mt-3">
-          <summary className="cursor-pointer text-xs font-semibold text-brand-700">View collected intake details</summary>
-          <div className="mt-2 flex flex-wrap gap-1.5">
-          {intel.known
-            .filter((k) => k.key !== 'attorney_interest' && !/attorney interest/i.test(k.label))
-            .map((k) => (
-            <span key={k.key} className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-xs text-slate-700 ring-1 ring-inset ring-slate-200">
-              <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-500" />
-              <span className="font-medium text-slate-500">{k.label}:</span>
-              <span className="font-semibold capitalize text-slate-800">{k.value}</span>
-            </span>
-          ))}
-          </div>
-        </details>
-      </CollapsibleSection>
-
-      {intel.gaps.length > 0 && (
-        <CaseReadinessSection
-          gaps={intel.gaps}
-          readiness={intel.readiness ?? fallbackReadiness(intel.gaps)}
-          actioned={actioned}
-          onAction={runAction}
-          onSetState={setGapState}
-          onGoSection={onGoSection}
-        />
-      )}
+/** What intake already captured, so nobody asks the client again. */
+export function KnownFactChips({ intel }: { intel: CaseIntelligence }) {
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {intel.known
+        .filter((k) => k.key !== 'attorney_interest' && !/attorney interest/i.test(k.label))
+        .map((k) => (
+          <span key={k.key} className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-xs text-slate-700 ring-1 ring-inset ring-slate-200">
+            <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-500" />
+            <span className="font-medium text-slate-500">{k.label}:</span>
+            <span className="font-semibold capitalize text-slate-800">{k.value}</span>
+          </span>
+        ))}
     </div>
   )
 }

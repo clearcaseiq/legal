@@ -1272,6 +1272,26 @@ export type CaseCommandCenter = {
     adjuster: { name: string | null; email: string | null; phone: string | null } | null
     insuranceSource: 'policy' | 'intake' | null
     approvedDemand: { amount: number; approvedByName: string | null; approvedAt: string | null; letterStatus: string } | null
+    /** Parties-tab defendants first, then the Liability record, the policy, and intake. */
+    defendants?: Array<{ name: string; source: 'parties' | 'liability' | 'policy' | 'intake' }>
+    lifecycle?: {
+      stage: string | null
+      label: string
+      enteredAt: string | null
+      litigationStatus: string | null
+      litigationFiledAt: string | null
+      closed: boolean
+      closedAt: string | null
+    } | null
+    opened?: { at: string | null; basis: 'retainer' | 'retained' | 'created' | null } | null
+    damages?: {
+      medicalCharges: number | null
+      medicalChargesSource: 'documented' | 'partially_documented' | 'self_reported' | null
+      medicalPaid: number | null
+      wageLoss: number | null
+      economicTotal: number | null
+    } | null
+    factSummary?: string[]
   }
   negotiationSummary: {
     eventCount: number
@@ -6185,6 +6205,24 @@ export async function saveSmartIntakeConfig(payload: {
 }) {
   const { data } = await api.post('/v1/attorney-dashboard/intake/smart-config', payload)
   return data
+}
+
+export type CaseChangeEvent = {
+  seq: number
+  source: string
+  actorLabel: string | null
+  action: string
+  entityType: string | null
+  summary: string | null
+  createdAt: string
+}
+
+/** The per-case change feed (newest first, last 100), keyed by assessment id or reference code. */
+export async function getCaseChanges(caseRef: string, opts: { signal?: AbortSignal } = {}): Promise<CaseChangeEvent[]> {
+  const { data } = await api.get<{ events: CaseChangeEvent[] }>(`/v1/cases/${encodeURIComponent(caseRef)}/changes`, {
+    signal: opts.signal,
+  })
+  return data.events ?? []
 }
 
 export async function getLeadHealth(leadId: string) {

@@ -22,6 +22,7 @@ import { summarizeDamages, type DamagesSummary } from './damages-ledger'
 import { getLiabilityRecord, type LiabilityView } from './liability-record'
 import { syncAllQuestionAnswersToCaseFacts } from './question-facts-sync'
 import { formatCaseTypeWithSubtype } from './claim-types'
+import { resolveDefendants } from './case-defendants'
 
 export type GapCategory = 'liability' | 'medical' | 'damages' | 'insurance' | 'evidence' | 'case_strategy'
 export type ValueImpact = 'high' | 'medium' | 'low'
@@ -175,37 +176,13 @@ function defendantCarrierKnown(facts: Record<string, any>, insuranceDetails: Arr
   return insuranceDetails.some((d) => (String(d?.insuredParty || '').toLowerCase() === 'defendant') && d?.carrierName)
 }
 
-function defendantIdentityKnown(facts: Record<string, any>, insuranceDetails: Array<any>): boolean {
-  const candidates = [
-    facts?.defendant?.name,
-    facts?.defendant?.fullName,
-    facts?.liability?.defendantName,
-    facts?.liability?.atFaultParty,
-    facts?.incident?.defendantName,
-    facts?.incident?.otherDriverName,
-    facts?.product?.manufacturer,
-    facts?.product?.brand,
-    insuranceDetails.find((d) => String(d?.insuredParty || '').toLowerCase() === 'defendant')?.insuredName,
-  ]
-  return candidates.some((v) => typeof v === 'string' && v.trim().length >= 2)
-}
-
-function resolveDefendantName(facts: Record<string, any>, insuranceDetails: Array<any>): string | null {
-  const candidates = [
-    facts?.defendant?.name,
-    facts?.defendant?.fullName,
-    facts?.liability?.defendantName,
-    facts?.liability?.atFaultParty,
-    facts?.incident?.defendantName,
-    facts?.incident?.otherDriverName,
-    facts?.product?.manufacturer,
-    facts?.product?.brand,
-    insuranceDetails.find((d) => String(d?.insuredParty || '').toLowerCase() === 'defendant')?.insuredName,
-  ]
-  for (const v of candidates) {
-    if (typeof v === 'string' && v.trim().length >= 2) return v.trim()
-  }
-  return null
+function defendantIdentityKnown(
+  facts: Record<string, any>,
+  insuranceDetails: Array<any>,
+  recorded?: Array<{ name?: string | null }>,
+  liability?: LiabilityView | null,
+): boolean {
+  return resolveDefendants({ facts, recorded, liabilityDefendantName: liability?.defendantName, policies: insuranceDetails }).length > 0
 }
 
 function productPreserved(facts: Record<string, any>, evidence: Set<string>): boolean {
@@ -292,8 +269,11 @@ export function buildGaps(params: {
   /** Structured ledgers (Phase B). When present, they are authoritative over facts. */
   damages?: DamagesSummary | null
   liability?: LiabilityView | null
+  /** Parties-tab defendant rows; a named row means the defendant is identified. */
+  recordedDefendants?: Array<{ name?: string | null }>
 }): CaseGap[] {
-  const { documentationMissing, facts, evidence, insuranceDetails, primaryInjury, claimType, damages, liability } = params
+  const { documentationMissing, facts, evidence, insuranceDetails, primaryInjury, claimType, damages, liability, recordedDefendants } = params
+  const defendantKnown = defendantIdentityKnown(facts, insuranceDetails, recordedDefendants, liability)
   const gaps: CaseGap[] = []
   const missingLower = documentationMissing.map((m) => m.toLowerCase())
   const missingHas = (needle: string) => missingLower.some((m) => m.includes(needle))
@@ -357,7 +337,7 @@ export function buildGaps(params: {
       actions: ['request_from_client', 'assign_paralegal', 'schedule_followup'],
       requestedDoc: 'other',
     })
-    const manufacturerKnown = Boolean(facts?.product?.manufacturer || facts?.product?.brand) || defendantIdentityKnown(facts, insuranceDetails)
+    const manufacturerKnown = Boolean(facts?.product?.manufacturer || facts?.product?.brand) || defendantKnown
     pushChecklist(!manufacturerKnown, {
       key: 'product_manufacturer',
       label: 'Product manufacturer / brand / model',
@@ -372,7 +352,7 @@ export function buildGaps(params: {
     const policeMissing = missingHas('police') || missingHas('incident report')
     const policeOnFile = hasAny(evidence, ['police_report', 'incident_report'])
     if (policeMissing || policeOnFile) {
-      const needsDefendantId = !defendantIdentityKnown(facts, insuranceDetails)
+      const needsDefendantId = !defendantKnown
       const needsCarrier = !defendantCarrierKnown(facts, insuranceDetails)
       const rationale = policeMissing
         ? needsDefendantId || needsCarrier
@@ -393,7 +373,7 @@ export function buildGaps(params: {
   }
 
   if (!isProduct) {
-    pushChecklist(!defendantIdentityKnown(facts, insuranceDetails), {
+    pushChecklist(!defendantKnown, {
       key: 'defendant_identity',
       label: 'Defendant identity',
       category: 'liability',
@@ -704,9 +684,11 @@ export async function buildCaseIntelligence(assessmentId: string): Promise<CaseI
     include: {
       insuranceDetails: { where: { archivedAt: null } },
       evidenceFiles: { select: { category: true, aiClassification: true } },
+      liabilityDefendants: { select: { name: true }, orderBy: { sortOrder: 'asc' } },
     },
   })
   if (!assessment) return null
+  const recordedDefendants: Array<{ name: string }> = (assessment as any).liabilityDefendants || []
 
   // Fold all Intelligent Question answers (liability, medical, damages,
   // insurance, AI free-text) into facts before underwriting so Overview moves.
@@ -758,7 +740,21 @@ export async function buildCaseIntelligence(assessmentId: string): Promise<CaseI
   const carrierName = insuranceDetails.find((d: any) => String(d?.insuredParty || '').toLowerCase() === 'defendant' && d?.carrierName)?.carrierName
     || insuranceDetails.find((d: any) => d?.carrierName)?.carrierName
     || facts?.insurance?.defendant_carrier || facts?.insurance?.carrier || null
-  const defendantName = resolveDefendantName(facts, insuranceDetails)
+  // Structured ledgers (Phase B). Best-effort — never block intelligence on them.
+  const [damagesSummary, liabilityView, closedByWork] = await Promise.all([
+    summarizeDamages(assessmentId).catch(() => null),
+    getLiabilityRecord(assessmentId).catch(() => null),
+    gapKeysClosedByCompletedWork(assessmentId).catch(() => new Map<string, string>()),
+  ])
+  const defendantName =
+    resolveDefendants({
+      facts,
+      recorded: recordedDefendants,
+      liabilityDefendantName: liabilityView?.defendantName,
+      policies: insuranceDetails,
+    })
+      .map((d) => d.name)
+      .join(', ') || null
   const claimNumber = insuranceDetails.find((d: any) => d?.claimNumber)?.claimNumber
     || facts?.insurance?.claim_number || facts?.insurance?.claimNumber || null
   const adjusterName = insuranceDetails.find((d: any) => d?.adjusterName)?.adjusterName
@@ -822,13 +818,6 @@ export async function buildCaseIntelligence(assessmentId: string): Promise<CaseI
     { key: 'sol', label: 'SOL remaining', value: sol.daysRemaining != null ? `${sol.daysRemaining} days` : 'Confirm' },
   ]
 
-  // Structured ledgers (Phase B). Best-effort — never block intelligence on them.
-  const [damagesSummary, liabilityView, closedByWork] = await Promise.all([
-    summarizeDamages(assessmentId).catch(() => null),
-    getLiabilityRecord(assessmentId).catch(() => null),
-    gapKeysClosedByCompletedWork(assessmentId).catch(() => new Map<string, string>()),
-  ])
-
   const builtGaps = buildGaps({
     documentationMissing: underwriting.documentation.missing,
     facts,
@@ -838,6 +827,7 @@ export async function buildCaseIntelligence(assessmentId: string): Promise<CaseI
     claimType: assessment.claimType,
     damages: damagesSummary,
     liability: liabilityView,
+    recordedDefendants,
   })
   const gaps = applyCompletedWork(builtGaps, closedByWork)
 

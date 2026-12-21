@@ -14,7 +14,14 @@ import { sendSupportChatMessage, type SupportChatMessage } from '../lib/api'
 import { useLanguage } from '../contexts/LanguageContext'
 import DraggableFab from './DraggableFab'
 
-export default function SupportChatWidget({ raiseOnMobile = false }: { raiseOnMobile?: boolean } = {}) {
+export default function SupportChatWidget({
+  raiseOnMobile = false,
+  launcher = 'floating',
+}: {
+  raiseOnMobile?: boolean
+  /** `header` sits in the top bar, so no floating button can cover page content. */
+  launcher?: 'floating' | 'header'
+} = {}) {
   const navigate = useNavigate()
   const { t, language } = useLanguage()
   const [open, setOpen] = useState(false)
@@ -86,8 +93,21 @@ export default function SupportChatWidget({ raiseOnMobile = false }: { raiseOnMo
 
   return (
     <>
+      {launcher === 'header' ? (
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-label={t('chat.openLabel')}
+          aria-expanded={open}
+          title={t('chat.needHelp')}
+          className="grid h-9 w-9 place-items-center rounded-full text-slate-500 transition hover:bg-slate-100 hover:text-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+        >
+          <BotMessageSquare className="h-5 w-5" aria-hidden />
+        </button>
+      ) : null}
+
       {/* Launcher — draggable so it can sit clear of Message Attorney / CTAs */}
-      {!open && (
+      {launcher === 'floating' && !open && (
         <DraggableFab
           storageKey="cciq.fab.supportChat"
           defaultCorner={{ right: 16, bottom: raiseOnMobile ? 96 : 16 }}

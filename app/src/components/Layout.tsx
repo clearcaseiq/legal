@@ -575,6 +575,16 @@ export default function Layout({ children }: LayoutProps) {
                       <Suspense fallback={shellIconFallback}>
                         <NotificationBell />
                       </Suspense>
+                      <Suspense fallback={shellIconFallback}>
+                        <SupportChatWidget launcher="header" />
+                      </Suspense>
+                    </div>
+                  )}
+                  {isStaff && (
+                    <div className="hidden items-center lg:flex">
+                      <Suspense fallback={shellIconFallback}>
+                        <SupportChatWidget launcher="header" />
+                      </Suspense>
                     </div>
                   )}
                   {/* Messages + notifications for plaintiffs — the header exposes both
@@ -1122,11 +1132,19 @@ export default function Layout({ children }: LayoutProps) {
 
       {/* AI help assistant — available across the site, but hidden during the
           intake/assessment funnel to avoid distracting from completion. */}
-      {!['/assess', '/intake', '/intake2'].includes(location.pathname) && (
-        <Suspense fallback={null}>
-          <SupportChatWidget raiseOnMobile={raiseChatLauncher} />
-        </Suspense>
-      )}
+      {!['/assess', '/intake', '/intake2'].includes(location.pathname) &&
+        (isAttorney || isStaff ? (
+          // Desktop firm users get help in the top bar, where it cannot cover case data.
+          <div className="lg:hidden">
+            <Suspense fallback={null}>
+              <SupportChatWidget />
+            </Suspense>
+          </div>
+        ) : (
+          <Suspense fallback={null}>
+            <SupportChatWidget raiseOnMobile={raiseChatLauncher} />
+          </Suspense>
+        ))}
 
     </div>
   )
