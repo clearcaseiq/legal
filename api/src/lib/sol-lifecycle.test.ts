@@ -7,7 +7,7 @@ const prismaMock = vi.hoisted(() => ({
 }))
 vi.mock('./prisma', () => ({ prisma: prismaMock }))
 
-import { foldSolEvents, recordSolOutcome, type SolEvent } from './sol-lifecycle'
+import { foldSolEvents, recordSolOutcome, solDeadlineEntry, type SolEvent } from './sol-lifecycle'
 
 let clock = 0
 const at = () => new Date(Date.UTC(2026, 0, 1) + clock++ * 60_000)
@@ -155,5 +155,37 @@ describe('recording a filing or resolution', () => {
     prismaMock.caseTask.findMany.mockResolvedValue([])
     await recordSolOutcome('a-1', { kind: 'filed', actorRole: 'attorney' })
     expect(prismaMock.caseSolEvent.create).not.toHaveBeenCalled()
+  })
+})
+
+describe('Deadlines board entry', () => {
+  const now = d('2027-03-10')
+  const rules = { status: 'ok', expiresAt: d('2028-03-10'), daysRemaining: 366, rule: { notes: 'CCP 335.1' } }
+
+  it('uses the rules date until an attorney verifies one', () => {
+    const entry = solDeadlineEntry(foldSolEvents([ev('calculated', { solDate: d('2028-03-10') })]), rules, now)
+    expect(ymd(entry?.dueDate)).toBe('2028-03-10')
+    expect(entry?.note).toBe('CCP 335.1')
+  })
+
+  it("shows the attorney's corrected date, not the recomputed one", () => {
+    const life = foldSolEvents([
+      ev('calculated', { solDate: d('2028-03-10') }),
+      ev('corrected', { solDate: d('2028-09-10'), reason: 'tolling' }),
+    ])
+    const entry = solDeadlineEntry(life, rules, now)
+    expect(ymd(entry?.dueDate)).toBe('2028-09-10')
+    expect(entry?.daysRemaining).toBe(550)
+    expect(entry?.note).toBe('Corrected by Jordan Avery')
+  })
+
+  it.each(['filed', 'resolved'])('drops off the board once %s', (kind) => {
+    const life = foldSolEvents([ev('verified', { solDate: d('2028-03-10') }), ev(kind)])
+    expect(solDeadlineEntry(life, rules, now)).toBeNull()
+  })
+
+  it('comes back when a resolved case is reopened', () => {
+    const life = foldSolEvents([ev('verified', { solDate: d('2028-03-10') }), ev('resolved'), ev('reopened')])
+    expect(ymd(solDeadlineEntry(life, rules, now)?.dueDate)).toBe('2028-03-10')
   })
 })

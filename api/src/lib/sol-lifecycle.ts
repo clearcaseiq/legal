@@ -143,6 +143,31 @@ export function foldSolEvents(events: SolEvent[]): SolLifecycle {
   }
 }
 
+/**
+ * The limitations deadline as the Deadlines board shows it, or null once suit
+ * is filed or the claim resolved. An attorney's verified or corrected date wins
+ * over the rules' date.
+ */
+export function solDeadlineEntry(
+  life: SolLifecycle,
+  rules: { status: string; expiresAt?: Date | null; daysRemaining?: number | null; rule?: { notes?: string | null } | null },
+  now = new Date(),
+): { dueDate: Date; daysRemaining: number; note: string | null } | null {
+  if (life.stage === 'filed' || life.stage === 'resolved') return null
+  const attorneyDate = life.dateSource === 'verified' || life.dateSource === 'corrected' ? life.effectiveDate : null
+  const dueDate = attorneyDate ?? (rules.status !== 'unknown' ? rules.expiresAt ?? null : null)
+  if (!dueDate) return null
+  const daysRemaining = attorneyDate
+    ? Math.ceil((attorneyDate.getTime() - now.getTime()) / 86_400_000)
+    : rules.daysRemaining ?? Math.ceil((dueDate.getTime() - now.getTime()) / 86_400_000)
+  const note = life.needsReverification
+    ? 'Case facts changed since the attorney verified this date; re-verify.'
+    : attorneyDate
+      ? `${life.dateSource === 'corrected' ? 'Corrected' : 'Verified'} by ${life.verified?.by || 'attorney'}`
+      : rules.rule?.notes || null
+  return { dueDate, daysRemaining, note }
+}
+
 export async function loadSolEvents(assessmentId: string): Promise<SolEvent[]> {
   return (prisma as any).caseSolEvent
     .findMany({ where: { assessmentId }, orderBy: { createdAt: 'asc' } })

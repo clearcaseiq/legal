@@ -350,6 +350,9 @@ import {
 } from '../lib/protected-milestones'
 import {
   applySolDateToTasks,
+  foldSolEvents,
+  solDeadlineEntry,
+  type SolEvent,
   loadSolEvents,
   recordSolEvent,
   recordSolOutcome,
@@ -5885,6 +5888,12 @@ router.get('/deadlines', authMiddleware, async (req: any, res) => {
       return s === 'critical' ? 'critical' : s === 'warning' ? 'warning' : 'safe'
     }
 
+    const solEvents: SolEvent[] & Array<{ assessmentId: string }> = await (prisma as any).caseSolEvent
+      .findMany({ where: { assessmentId: { in: assessmentIds } }, orderBy: { createdAt: 'asc' } })
+      .catch(() => [])
+    const solByAssessment = new Map<string, SolEvent[]>()
+    for (const e of solEvents) solByAssessment.set(e.assessmentId, [...(solByAssessment.get(e.assessmentId) ?? []), e])
+
     for (const a of assessments) {
       const leadId = leadByAssessment.get(a.id)
       if (!leadId) continue
@@ -5906,7 +5915,8 @@ router.get('/deadlines', authMiddleware, async (req: any, res) => {
           claimType: a.claimType,
           venueState: a.venueState,
         })
-        if (sol.status !== 'unknown' && sol.expiresAt && typeof sol.daysRemaining === 'number') {
+        const entry = solDeadlineEntry(foldSolEvents(solByAssessment.get(a.id) ?? []), sol, new Date(now))
+        if (entry) {
           items.push({
             id: `sol-${a.id}`,
             kind: 'sol',
@@ -5914,10 +5924,10 @@ router.get('/deadlines', authMiddleware, async (req: any, res) => {
             clientName,
             claimType: a.claimType,
             title: 'Statute of limitations',
-            dueDate: sol.expiresAt.toISOString(),
-            daysRemaining: sol.daysRemaining,
-            severity: severityFor(sol.daysRemaining),
-            note: sol.rule?.notes || null,
+            dueDate: entry.dueDate.toISOString(),
+            daysRemaining: entry.daysRemaining,
+            severity: severityFor(entry.daysRemaining),
+            note: entry.note,
           })
         }
       }
