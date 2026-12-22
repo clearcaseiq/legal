@@ -2658,7 +2658,7 @@ export default function IntakeWizardQuick() {
     const id = target?.id
     // Persisted files (non-temp ids) are removed server-side; queued files are local only.
     if (id && !String(id).startsWith('temp_')) {
-      void deleteEvidenceFile(id).catch(() => {})
+      void deleteEvidenceFile(id, assessmentId || undefined).catch(() => {})
     }
     handleEvidenceFiles(category, list.filter((f: any) => !matches(f)))
   }
@@ -2681,7 +2681,7 @@ export default function IntakeWizardQuick() {
             fd.append('description', file.description || '')
             fd.append('uploadMethod', 'manual')
             const uploaded = await uploadEvidenceFile(fd)
-            if (uploaded?.id) await processEvidenceFile(uploaded.id).catch(() => {})
+            if (uploaded?.id) await processEvidenceFile(uploaded.id, id).catch(() => {})
           } catch (e) {
             console.error('Evidence upload failed', e)
             failedNames.push(file?.name || file?.fileName || file?.rawFile?.name || 'document')

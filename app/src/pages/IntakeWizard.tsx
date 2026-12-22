@@ -355,7 +355,7 @@ export default function IntakeWizard() {
         const uploaded = await uploadEvidenceFile(formData)
         if (uploaded?.id) {
           try {
-            await processEvidenceFile(uploaded.id)
+            await processEvidenceFile(uploaded.id, id)
           } catch {
             // Ignore processing errors for unauthenticated users
           }

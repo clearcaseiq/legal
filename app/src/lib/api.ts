@@ -1490,8 +1490,9 @@ export async function getEvidenceFile(fileId: string) {
   return data
 }
 
-export async function processEvidenceFile(fileId: string) {
-  const { data } = await api.post(`/v1/evidence/${fileId}/process`)
+export async function processEvidenceFile(fileId: string, assessmentId?: string) {
+  const headers = assessmentId ? caseClaimHeaders(assessmentId) : undefined
+  const { data } = await api.post(`/v1/evidence/${fileId}/process`, undefined, { headers })
   return data
 }
 
@@ -1533,8 +1534,9 @@ export async function createEvidenceAnnotation(fileId: string, payload: {
   return data
 }
 
-export async function deleteEvidenceFile(fileId: string) {
-  const { data } = await api.delete(`/v1/evidence/${fileId}`)
+export async function deleteEvidenceFile(fileId: string, assessmentId?: string) {
+  const headers = assessmentId ? caseClaimHeaders(assessmentId) : undefined
+  const { data } = await api.delete(`/v1/evidence/${fileId}`, { headers })
   return data
 }
 
