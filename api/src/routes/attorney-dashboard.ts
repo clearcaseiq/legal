@@ -789,14 +789,18 @@ function buildEngagedLeadVisibilityOr(attorneyId: string, firm: FirmVisibility):
 async function firmHoldsLead(
   lead: { id: string },
   lawFirmId: string,
+  options: { caseInHand?: boolean } = {},
 ): Promise<boolean> {
+  // A colleague's pending, declined or expired offer lets the firm act on the
+  // offer, not read or advance the identified case.
+  const introduction = options.caseInHand ? { attorney: { lawFirmId }, status: 'ACCEPTED' } : { attorney: { lawFirmId } }
   const match = await prisma.leadSubmission.findFirst({
     where: {
       id: lead.id,
       OR: [
         { assignedAttorney: { lawFirmId } },
         { assessment: { lawFirmId } },
-        { assessment: { introductions: { some: { attorney: { lawFirmId } } } } },
+        { assessment: { introductions: { some: introduction } } },
       ],
     },
     select: { id: true },
@@ -835,7 +839,7 @@ async function firmGrantsLeadRead(
   firm: FirmVisibility,
   options: { caseInHand?: boolean } = {},
 ): Promise<boolean> {
-  if (firm.lawFirmId && firm.canViewAllCases && (await firmHoldsLead(lead, firm.lawFirmId))) return true
+  if (firm.lawFirmId && firm.canViewAllCases && (await firmHoldsLead(lead, firm.lawFirmId, options))) return true
   if (
     !options.caseInHand &&
     firm.lawFirmId &&
@@ -845,7 +849,7 @@ async function firmGrantsLeadRead(
     return true
   }
   if (await onFirmCaseTeam(lead, attorneyId, firm)) return true
-  if (firm.lawFirmId && (await holdsOpenTaskOnLead(lead, firm.userId)) && (await firmHoldsLead(lead, firm.lawFirmId))) {
+  if (firm.lawFirmId && (await holdsOpenTaskOnLead(lead, firm.userId)) && (await firmHoldsLead(lead, firm.lawFirmId, options))) {
     return true
   }
   return !!firm.lawFirmId && firm.canViewTeamCases !== false && (await isUnassignedFirmCase(lead, firm.lawFirmId))
@@ -21711,7 +21715,7 @@ router.post('/leads/:leadId/status', authMiddleware, async (req: any, res) => {
     // the case without the accept, its fee or its agreement check.
     let authorized = isAssigned || intro?.status === 'ACCEPTED'
     if (!authorized && firmVisibility.canViewAllCases && firmVisibility.lawFirmId) {
-      authorized = await firmHoldsLead(existingLead, firmVisibility.lawFirmId)
+      authorized = await firmHoldsLead(existingLead, firmVisibility.lawFirmId, { caseInHand: true })
     }
     if (!authorized) {
       return res.status(403).json({ error: 'Not authorized to update this lead' })

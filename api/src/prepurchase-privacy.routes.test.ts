@@ -25,6 +25,9 @@ vi.mock('./lib/auth', () => {
     attorney: { id: 'attorney-user-1', email: 'attorney@example.com', role: 'attorney', isActive: true },
     stranger: { id: 'attorney-user-2', email: 'stranger@example.com', role: 'attorney', isActive: true },
     otherfirm: { id: 'attorney-user-3', email: 'otherfirm@example.com', role: 'attorney', isActive: true },
+    firmadmin: { id: 'attorney-user-4', email: 'firmadmin@example.com', role: 'attorney', isActive: true },
+    firmstaff: { id: 'staff-user-1', email: 'paralegal@example.com', role: 'attorney', isActive: true },
+    outsidestaff: { id: 'staff-user-2', email: 'outside.paralegal@example.com', role: 'attorney', isActive: true },
     plaintiff: { id: 'claimant-user-1', email: 'jordan.synthetic@example.test', role: 'plaintiff', isActive: true },
   }
   const resolveUser = (req: any) => {
@@ -52,6 +55,23 @@ vi.mock('./lib/auth', () => {
   }
 })
 vi.mock('./lib/prisma', () => import('./test/universalPrismaMock'))
+
+// Firm roles for the synthetic firm (firm-1) whose attorney holds the offer, and
+// for a member of an unrelated firm. Every other caller belongs to no firm.
+vi.mock('./lib/firm-access', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./lib/firm-access')>()
+  const ALL = ['view_all_cases', 'review_cases', 'view_case_documents', 'edit_cases']
+  const roles: Record<string, any> = {
+    'attorney-user-4': { lawFirmId: 'firm-1', role: 'firm_admin', permissions: ALL },
+    'staff-user-1': { lawFirmId: 'firm-1', role: 'paralegal', permissions: ALL },
+    'staff-user-2': { lawFirmId: 'firm-2', role: 'paralegal', permissions: ALL },
+  }
+  const access = async (_db: unknown, user: any) => {
+    const role = roles[user?.id]
+    return role ? { ...role, userId: user.id, memberId: `member-${user.id}` } : null
+  }
+  return { ...actual, resolveFirmAccess: access, resolveMemberAccess: access }
+})
 
 import { buildApp } from './build-app'
 import { prisma } from './lib/prisma'
@@ -265,6 +285,82 @@ describe('pre-purchase claimant privacy (synthetic lead, pending offer)', () => 
     const res = await request(app).get('/v1/attorney-dashboard/leads/lead-1').set('Authorization', 'Bearer otherfirm')
     expect(res.status).toBe(403)
     expect(leaksIdentity(res.body)).toEqual([])
+  })
+
+  describe('firm colleagues of the attorney holding the offer', () => {
+    beforeEach(() => {
+      const attorneyLookup = vi.mocked(prisma.attorney.findFirst).getMockImplementation()!
+      vi.mocked(prisma.attorney.findFirst).mockImplementation(async (args: any) => {
+        if (args?.where?.email === 'firmadmin@example.com') {
+          return { id: 'attorney-record-4', email: 'firmadmin@example.com', isVerified: true, lawFirmId: 'firm-1' } as any
+        }
+        return attorneyLookup(args)
+      })
+      vi.mocked((prisma as any).firmMember.findFirst).mockImplementation(async (args: any) => {
+        const userId = args?.where?.userId
+        if (userId === 'staff-user-1') return { id: 'member-staff-1', lawFirmId: 'firm-1', role: 'paralegal' }
+        if (userId === 'staff-user-2') return { id: 'member-staff-2', lawFirmId: 'firm-2', role: 'paralegal' }
+        return null
+      })
+      // The firm-ownership lookup as the database would answer it: the offer is
+      // held by attorney-record-1 at firm-1, and an accepted-only query matches
+      // only once that offer is ACCEPTED.
+      const leadLookup = vi.mocked(prisma.leadSubmission.findFirst).getMockImplementation()!
+      vi.mocked(prisma.leadSubmission.findFirst).mockImplementation(async (args: any) => {
+        const where = JSON.stringify(args?.where ?? {})
+        if (where.includes('"assignedAttorney":{"lawFirmId"')) {
+          if (!where.includes('"lawFirmId":"firm-1"') || !introStatus) return null
+          // Neither assigned nor firm-stamped until accepted: only the offer term can match.
+          if (!where.includes('"introductions"')) return introStatus === 'ACCEPTED' ? ({ id: 'lead-1' } as any) : null
+          const acceptedOnly = where.includes('"status":"ACCEPTED"')
+          return !acceptedOnly || introStatus === 'ACCEPTED' ? ({ id: 'lead-1' } as any) : null
+        }
+        return leadLookup(args)
+      })
+    })
+
+    it.each(['firmadmin', 'firmstaff'])(
+      'a %s at the offer-holding firm cannot open the identified case before acceptance',
+      async (caller) => {
+        for (const path of ['evidence', 'medical-chronology', 'insurance', 'case-contacts', 'demand-letters']) {
+          const res = await request(app).get(`/v1/attorney-dashboard/leads/lead-1/${path}`).set('Authorization', `Bearer ${caller}`)
+          expect(res.status, `${caller} GET ${path}`).toBe(403)
+          expect(leaksIdentity(res.body)).toEqual([])
+        }
+      },
+    )
+
+    it.each(['DECLINED', 'EXPIRED'] as const)('a colleague’s %s offer opens nothing for the firm admin', async (status) => {
+      introStatus = status
+      const res = await request(app).get('/v1/attorney-dashboard/leads/lead-1/evidence').set('Authorization', 'Bearer firmadmin')
+      expect(res.status).toBe(403)
+    })
+
+    it('a firm admin cannot mark a pending offer retained, bypassing acceptance and its fee', async () => {
+      const res = await request(app)
+        .post('/v1/attorney-dashboard/leads/lead-1/status')
+        .set('Authorization', 'Bearer firmadmin')
+        .send({ status: 'retained' })
+      expect(res.status).toBe(403)
+      expect(prisma.leadSubmission.update).not.toHaveBeenCalled()
+    })
+
+    it('the firm admin reaches the case once the colleague has accepted it', async () => {
+      introStatus = 'ACCEPTED'
+      leadStatus = 'contacted'
+      const res = await request(app).get('/v1/attorney-dashboard/leads/lead-1/evidence').set('Authorization', 'Bearer firmadmin')
+      expect(res.status).not.toBe(403)
+    })
+
+    it('staff of an unrelated firm are refused even after acceptance', async () => {
+      introStatus = 'ACCEPTED'
+      leadStatus = 'contacted'
+      for (const path of ['', '/evidence', '/quality']) {
+        const res = await request(app).get(`/v1/attorney-dashboard/leads/lead-1${path}`).set('Authorization', 'Bearer outsidestaff')
+        expect(res.status, `GET lead${path}`).toBe(403)
+        expect(leaksIdentity(res.body)).toEqual([])
+      }
+    })
   })
 
   it('needs the claimant browser token for routing decisions on an account-less submitted case', async () => {

@@ -582,7 +582,8 @@ export async function getEvidenceFiles(assessmentId?: string, category?: string,
   return data
 }
 
-export async function processEvidenceFile(fileId: string) {
-  const { data } = await api.post(`/v1/evidence/${fileId}/process`)
+export async function processEvidenceFile(fileId: string, assessmentId?: string) {
+  const headers = assessmentId ? caseClaimHeaders(assessmentId) : undefined
+  const { data } = await api.post(`/v1/evidence/${fileId}/process`, undefined, { headers })
   return data
 }
