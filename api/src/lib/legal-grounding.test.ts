@@ -217,4 +217,39 @@ describe('legal-grounding', () => {
     const fl = await searchSolCitations({ state: 'FL', claimType: 'auto' })
     expect(fl.some((c) => c.citation.includes('95.11'))).toBe(true)
   })
+
+  it.each([
+    ['NY', 'personal_injury', 'N.Y. CVP Law § 214-J'],
+    ['TX', 'auto', 'Tex. Civ. Prac. & Rem. Code § 140A.105'],
+    ['FL', 'auto', 'Fla. Stat. § 213.053'],
+  ])('returns only curated %s SOL authority without querying retrieval', async (state, claimType, unrelated) => {
+    vi.mocked(searchGroundedLegalContext).mockResolvedValue({
+      backend: 'pgvector',
+      matches: [
+        {
+          external_id: `fixture:${unrelated}`,
+          source: 'docketx_statutes',
+          title: unrelated,
+          citation: unrelated,
+          excerpt: unrelated,
+          score: 0.85,
+          metadata: { doc_type: 'legislation', pi_relevant: true },
+        },
+      ],
+    })
+
+    const cites = await searchSolCitations({ state, claimType, topK: 4 })
+    expect(cites.length).toBeGreaterThan(0)
+    expect(cites.every((c) => c.externalId.startsWith('local:'))).toBe(true)
+    expect(searchGroundedLegalContext).not.toHaveBeenCalled()
+  })
+
+  it('returns no SOL citations for a state without curated authority', async () => {
+    vi.mocked(searchGroundedLegalContext).mockResolvedValue({
+      backend: 'pgvector',
+      matches: [ccpMatch('12', { external_id: 'fixture:oh', citation: 'Ohio Rev. Code § 2305.10' })],
+    })
+    expect(await searchSolCitations({ state: 'OH', claimType: 'auto' })).toEqual([])
+    expect(searchGroundedLegalContext).not.toHaveBeenCalled()
+  })
 })
