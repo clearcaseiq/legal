@@ -170,6 +170,7 @@ export default function CaseCoachPanel({
                   <SolAuthorityCitations
                     citations={insight.citations ?? []}
                     authority={insight.authority}
+                    audience="attorney"
                     variant="compact"
                   />
                 </div>

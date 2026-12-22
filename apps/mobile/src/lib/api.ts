@@ -2,6 +2,7 @@
  * ClearCaseIQ API client for attorney mobile app.
  * Uses SecureStore for auth token (biometric-protected).
  */
+import type { LegalVerification } from './legalVerification'
 import type { AttorneyCalendarEvent } from './calendar'
 import { normalizeScore } from './formatLead'
 import axios, { isAxiosError, type AxiosError, type InternalAxiosRequestConfig } from 'axios'
@@ -536,7 +537,7 @@ export type LeadQualityDetails = {
     required?: Array<{ name?: string; label?: string; uploaded?: boolean; critical?: boolean; category?: string }>
   }
   conflicts?: Array<{ id?: string; conflictType?: string; riskLevel?: string; isResolved?: boolean; details?: string }>
-  sol?: { isUrgent?: boolean; daysUntilExpiration?: number; daysRemaining?: number; deadline?: string; expiresAt?: string }
+  sol?: { isUrgent?: boolean; daysUntilExpiration?: number; daysRemaining?: number; deadline?: string; expiresAt?: string; verification?: LegalVerification }
 }
 
 /**
@@ -985,6 +986,8 @@ export type CoachInsight = {
   priority: 'critical' | 'high' | 'medium' | 'low'
   why: string
   impact: string
+  /** SOL insights only. */
+  authority?: { requiresAttorneyDeadlineVerification: boolean; verification?: LegalVerification }
 }
 
 export type CaseCoach = {
@@ -2635,6 +2638,8 @@ export type AttorneyDeadlineItem = {
   daysRemaining: number
   severity: 'expired' | 'critical' | 'warning' | 'safe'
   note?: string | null
+  /** SOL rows only. */
+  verification?: LegalVerification
 }
 
 /** Cross-case deadlines: live statute clocks per case plus dated deadline tasks. */

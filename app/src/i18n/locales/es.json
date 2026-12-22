@@ -2592,6 +2592,7 @@
     "sol_daysRemainingShort": "{days} días restantes",
     "sol_basedOnAnswers": "Según sus respuestas actuales y las leyes estatales.",
     "sol_notLegalAdvice": "No es asesoramiento legal.",
+    "sol_legalVerification": "Su fecha límite de presentación requiere verificación legal. Hable con un abogado lo antes posible.",
     "solStatus_safe": "seguro",
     "solStatus_warning": "advertencia",
     "solStatus_critical": "crítico",

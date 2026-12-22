@@ -22,7 +22,12 @@ import {
   hasTreatmentCompletionSignal,
   reportedTreatmentGapDays,
 } from './demand-readiness'
-import { appendSolAuthorityToWhy, resolveSolAuthority, solAuthoritySummary } from './legal-grounding'
+import {
+  appendSolAuthorityToWhy,
+  resolveSolAuthority,
+  solAuthorityInputFromFacts,
+  solAuthoritySummary,
+} from './legal-grounding'
 
 export type CoachPriority = 'critical' | 'high' | 'medium' | 'low'
 export type CoachCategory = GapCategory | 'deadline' | 'strategy'
@@ -381,12 +386,13 @@ export async function buildCaseCoach(assessmentId: string): Promise<CaseCoachRes
         select: { venueState: true, claimType: true, facts: true },
       })
       const facts = parseFacts(assessment?.facts)
-      const authority = resolveSolAuthority({
-        state: assessment?.venueState,
-        claimType: assessment?.claimType || intel.claimType,
-        accrualDate: facts?.incident?.date ?? null,
-        defendantType: facts?.incident?.publicEntity || facts?.defendant?.government ? 'government' : null,
-      })
+      const authority = resolveSolAuthority(
+        solAuthorityInputFromFacts({
+          facts,
+          state: assessment?.venueState,
+          claimType: assessment?.claimType || intel.claimType,
+        }),
+      )
       if (authority.citations.length) {
         solInsight.citations = authority.citations.map((c) => ({
           citation: c.citation,

@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { calculateSOL, getSOLStatus } from '../lib/solRules'
 import { resolveSolAuthority, solAuthoritySummary } from '../lib/legal-grounding'
+import { parseLegalDate } from '../lib/legal-date'
 import { logger } from '../lib/logger'
 import { z } from 'zod'
 
@@ -13,7 +14,11 @@ const SOLRequest = z.object({
     county: z.string().optional()
   }),
   claimType: z.string(),
-  defendantType: z.enum(['private', 'government']).optional()
+  defendantType: z.enum(['private', 'government', 'unknown']).optional(),
+  /** Legal accrual date, when known. Selects the statute cited; it does not change the calculated deadline. */
+  accrualDate: z.string().optional(),
+  discoveryDate: z.string().optional(),
+  incidentDateApproximate: z.boolean().optional()
 })
 
 // Calculate statute of limitations
@@ -27,8 +32,18 @@ router.post('/calculate', async (req, res) => {
       })
     }
 
-    const { incidentDate, venue, claimType, defendantType } = parsed.data
-    
+    const { incidentDate, venue, claimType, defendantType, accrualDate, discoveryDate, incidentDateApproximate } = parsed.data
+
+    // Never calculate from a date that is not a real calendar day (Feb 30 would
+    // silently become March 2) or whose day and month cannot be told apart.
+    const incident = parseLegalDate(incidentDate)
+    if (incident.status !== 'valid') {
+      return res.status(400).json({
+        error: 'Enter a valid incident date.',
+        code: incident.status === 'ambiguous' ? 'AMBIGUOUS_DATE' : 'INVALID_DATE',
+      })
+    }
+
     const result = calculateSOL(incidentDate, venue, claimType)
     const status = getSOLStatus(result.daysRemaining)
     
@@ -42,8 +57,11 @@ router.post('/calculate', async (req, res) => {
     const authority = resolveSolAuthority({
       state: venue.state,
       claimType,
-      accrualDate: incidentDate,
-      defendantType: defendantType ?? null,
+      incidentDate,
+      incidentDateApproximate,
+      accrualDate: accrualDate ?? null,
+      discoveryDate: discoveryDate ?? null,
+      defendantType: defendantType ?? 'unknown',
     })
     if (authority.requiresAttorneyDeadlineVerification) {
       logger.info('SOL authority requires attorney deadline verification', {

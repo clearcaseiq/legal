@@ -1,4 +1,6 @@
-import { AlertTriangle, BookOpen, ExternalLink } from 'lucide-react'
+import { BookOpen, ExternalLink } from 'lucide-react'
+import { LEGAL_VERIFICATION_UNAVAILABLE, type LegalVerification } from '../lib/legalVerification'
+import LegalVerificationNotice from './LegalVerificationNotice'
 
 export type SolAuthorityCite = {
   citation: string
@@ -13,11 +15,13 @@ export type SolAuthorityCite = {
 }
 
 export type SolAuthorityStatus = {
-  status: 'source_checked' | 'not_verified'
+  status: 'attorney_approved' | 'source_checked' | 'not_verified'
   attorneyReviewStatus: 'pending' | 'approved' | 'rejected' | null
   requiresAttorneyDeadlineVerification: boolean
   message: string | null
   deadlineNotice: string
+  governmentClaimNotice?: string | null
+  verification?: LegalVerification
 }
 
 /** Used when the authority lookup itself fails, so the UI never implies there is no deadline. */
@@ -27,6 +31,7 @@ export const SOL_AUTHORITY_UNAVAILABLE: SolAuthorityStatus = {
   requiresAttorneyDeadlineVerification: true,
   message: 'Legal authority not yet verified for this jurisdiction and claim type.',
   deadlineNotice: 'A filing deadline may still apply. An attorney must verify the deadline for this case.',
+  verification: LEGAL_VERIFICATION_UNAVAILABLE,
 }
 
 function sourceLabel(source?: string | null): string | null {
@@ -39,33 +44,18 @@ function sourceLabel(source?: string | null): string | null {
   return source.replace(/_/g, ' ')
 }
 
-function AttorneyVerificationNotice({ authority, compact }: { authority: SolAuthorityStatus; compact: boolean }) {
-  return (
-    <div
-      role="status"
-      className={`flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 text-amber-950 ${
-        compact ? 'px-2.5 py-2 text-[11px] leading-4' : 'px-3 py-2.5 text-sm'
-      }`}
-    >
-      <AlertTriangle className={`mt-0.5 shrink-0 ${compact ? 'h-3 w-3' : 'h-4 w-4'}`} aria-hidden />
-      <div>
-        {authority.message ? <p className="font-semibold">{authority.message}</p> : null}
-        <p>{authority.deadlineNotice}</p>
-      </div>
-    </div>
-  )
-}
-
 /** Shared primary-authority list for public SOL tools and case coach. */
 export default function SolAuthorityCitations({
   citations,
   authority,
+  audience = 'plaintiff',
   limit = 4,
   heading = 'Primary authority',
   variant = 'card',
 }: {
   citations: SolAuthorityCite[]
   authority?: SolAuthorityStatus | null
+  audience?: 'plaintiff' | 'attorney'
   limit?: number
   heading?: string
   variant?: 'card' | 'compact'
@@ -141,12 +131,24 @@ export default function SolAuthorityCitations({
 
   const reviewLine = items.length && (reviewPending || lastVerified) ? (
     <p className={compact ? 'mt-1 text-[10px] text-slate-500' : 'mt-1 text-xs text-slate-500'}>
-      {reviewPending ? 'Checked against official text · Attorney review pending' : 'Attorney reviewed'}
+      {!reviewPending
+        ? 'Attorney approved'
+        : flagged && audience === 'attorney'
+          ? 'Checked against official text'
+          : 'Checked against official text · Attorney review pending'}
       {lastVerified ? ` · Last verified ${lastVerified}` : ''}
     </p>
   ) : null
 
-  const notice = flagged && authority ? <AttorneyVerificationNotice authority={authority} compact={compact} /> : null
+  const notice =
+    flagged && authority ? (
+      <LegalVerificationNotice
+        verification={authority.verification}
+        audience={audience}
+        detail={audience === 'plaintiff' ? authority.governmentClaimNotice : null}
+        compact={compact}
+      />
+    ) : null
 
   if (compact) {
     return (

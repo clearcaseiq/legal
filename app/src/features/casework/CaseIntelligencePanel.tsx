@@ -4,6 +4,7 @@
  *   1. AI Case Summary + Already Known ✓
  *   2. AI Case Readiness (impact counts, top three gaps, links to where each is worked)
  */
+import LegalVerificationNotice from '../../components/LegalVerificationNotice'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Sparkles,
@@ -546,6 +547,7 @@ export default function CaseIntelligencePanel({
           <SummaryStat label="Case strength" value={`${s.caseStrength}`} />
           <SummaryStat label="SOL" value={s.sol.daysRemaining != null ? `${s.sol.daysRemaining}d` : 'Confirm'} tone={s.sol.daysRemaining != null && s.sol.daysRemaining < 180 ? 'text-rose-600' : 'text-slate-900'} />
         </div>
+        <LegalVerificationNotice verification={s.sol.verification} audience="attorney" compact className="mt-3" />
 
         <details className="mt-3">
           <summary className="cursor-pointer text-xs font-semibold text-brand-700">View collected intake details</summary>

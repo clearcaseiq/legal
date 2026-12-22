@@ -2592,6 +2592,7 @@
     "sol_daysRemainingShort": "剩余 {days} 天",
     "sol_basedOnAnswers": "根据您当前的回答和州法律。",
     "sol_notLegalAdvice": "并非法律建议。",
+    "sol_legalVerification": "您的提交截止日期需要经过法律核实。请尽快咨询律师。",
     "solStatus_safe": "安全",
     "solStatus_warning": "警告",
     "solStatus_critical": "紧急",

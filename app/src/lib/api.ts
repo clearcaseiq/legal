@@ -1,3 +1,4 @@
+import type { LegalVerification } from './legalVerification'
 import api from './http'
 import { trackFeature } from './attorneyActivity'
 import { clearStoredAuth } from './auth'
@@ -2346,6 +2347,8 @@ export interface AttorneyDeadlineItem {
   daysRemaining: number
   severity: 'expired' | 'critical' | 'warning' | 'safe'
   note?: string | null
+  /** SOL rows only. */
+  verification?: LegalVerification
 }
 
 // Cross-case deadlines radar: live statute-of-limitations per case + dated
@@ -3436,7 +3439,7 @@ export interface CaseIntelligence {
     attorneyInterest: number
     liability: { grade: string; score: number }
     caseStrength: number
-    sol: { daysRemaining: number | null; expiresAt: string | null; status: string }
+    sol: { daysRemaining: number | null; expiresAt: string | null; status: string; verification?: LegalVerification }
     medical: string
     evidence: string
     documentation?: { score: number; grade: string }
@@ -3474,12 +3477,14 @@ export interface CoachInsight {
   citations?: CoachCitation[]
   /** SOL authority verification status, present even when nothing could be cited. */
   authority?: {
-    status: 'source_checked' | 'not_verified'
+    status: 'attorney_approved' | 'source_checked' | 'not_verified'
     attorneyReviewStatus: 'pending' | 'approved' | 'rejected' | null
     requiresAttorneyDeadlineVerification: boolean
     reasons: string[]
     message: string | null
     deadlineNotice: string
+    governmentClaimNotice?: string | null
+    verification?: LegalVerification
   }
   autoTaskId?: string
   autoTaskCreated?: boolean

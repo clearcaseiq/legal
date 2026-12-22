@@ -389,8 +389,28 @@ describe('HTTP API (integration)', () => {
     expect(res.body.authority).toMatchObject({
       status: 'source_checked',
       attorneyReviewStatus: 'pending',
-      requiresAttorneyDeadlineVerification: false,
+      defendantType: 'unknown',
+      accrualDateBasis: 'incident_provisional',
+      requiresAttorneyDeadlineVerification: true,
+      reasons: ['attorney_review_pending', 'defendant_type_unknown', 'accrual_date_provisional'],
     })
+    expect(res.body.authority.verification).toMatchObject({
+      required: true,
+      plaintiffNotice: 'Your filing deadline requires legal verification. Please speak with an attorney promptly.',
+    })
+  })
+
+  it.each([
+    ['2023-02-30', 'INVALID_DATE'],
+    ['not a date', 'INVALID_DATE'],
+    ['03/04/2023', 'AMBIGUOUS_DATE'],
+  ])('POST /v1/sol/calculate rejects %s instead of guessing a date', async (incidentDate, code) => {
+    const res = await request(app)
+      .post('/v1/sol/calculate')
+      .send({ incidentDate, venue: { state: 'FL' }, claimType: 'auto' })
+      .expect(400)
+    expect(res.body.code).toBe(code)
+    expect(res.body.expiresAt).toBeUndefined()
   })
 
   it('POST /v1/sol/calculate keeps the deadline and flags attorney verification when authority is unverified', async () => {
@@ -408,7 +428,7 @@ describe('HTTP API (integration)', () => {
     expect(res.body.authority).toMatchObject({
       status: 'not_verified',
       requiresAttorneyDeadlineVerification: true,
-      reasons: ['unsupported_jurisdiction'],
+      reasons: ['unsupported_jurisdiction', 'defendant_type_unknown', 'accrual_date_provisional'],
       message: 'Legal authority not yet verified for this jurisdiction and claim type.',
     })
     expect(res.body.authority.deadlineNotice).toMatch(/deadline may still apply/)

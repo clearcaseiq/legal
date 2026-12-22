@@ -16,7 +16,10 @@ vi.mock('./ml-service', () => ({
 import { searchGroundedLegalContext } from './ml-service'
 import {
   SOL_AUTHORITY_NOT_VERIFIED_MESSAGE,
+  GOVERNMENT_CLAIM_NOTICE,
+  PLAINTIFF_VERIFICATION_NOTICE,
   SOL_AUTHORITY_PARTIAL_MESSAGE,
+  SOL_AUTHORITY_PENDING_MESSAGE,
   SOL_DEADLINE_NOTICE,
   appendSolAuthorityToWhy,
   getSolAuthorityRows,
@@ -24,6 +27,7 @@ import {
   resolveSolAuthority,
   searchPiLegalContext,
   selectSolAuthority,
+  solAuthorityInputFromFacts,
   type SolAuthorityRow,
 } from './legal-grounding'
 
@@ -33,8 +37,9 @@ function cites(input: Parameters<typeof resolveSolAuthority>[0]): string[] {
   return resolveSolAuthority(input).citations.map((c) => c.citation)
 }
 
+/** Defaults to a private defendant so each case isolates one reason. */
 function expectNotVerified(input: Parameters<typeof resolveSolAuthority>[0], reason: string) {
-  const result = resolveSolAuthority(input)
+  const result = resolveSolAuthority({ defendantType: 'private', ...input })
   expect(result.status).toBe('not_verified')
   expect(result.citations).toEqual([])
   expect(result.message).toBe(SOL_AUTHORITY_NOT_VERIFIED_MESSAGE)
@@ -158,13 +163,14 @@ describe('ordinary negligence', () => {
     ['TX', 'Tex. Civ. Prac. & Rem. Code § 16.003'],
     ['FL', 'Fla. Stat. § 95.11(5)(a)'],
   ])('%s auto cites only %s, marked attorney review pending', (state, citation) => {
-    const result = resolveSolAuthority({ state, claimType: 'auto', accrualDate: ACCRUAL })
+    const result = resolveSolAuthority({ state, claimType: 'auto', accrualDate: ACCRUAL, defendantType: 'private' })
     expect(result.status).toBe('source_checked')
     expect(result.citations.map((c) => c.citation)).toEqual([citation])
     expect(result.attorneyReviewStatus).toBe('pending')
     expect(result.citations[0].attorneyReviewStatus).toBe('pending')
-    expect(result.requiresAttorneyDeadlineVerification).toBe(false)
-    expect(result.message).toBeNull()
+    expect(result.requiresAttorneyDeadlineVerification).toBe(true)
+    expect(result.reasons).toEqual(['attorney_review_pending'])
+    expect(result.message).toBe(SOL_AUTHORITY_PENDING_MESSAGE)
   })
 
   it('does not attach the CA government claim statute to a private negligence claim', () => {
@@ -209,7 +215,7 @@ describe('government versus private defendants', () => {
     expect(result.citations.map((c) => c.citation)).toEqual(['Cal. Gov. Code § 911.2'])
     expect(result.citations[0].role).toBe('claim_presentation')
     expect(result.requiresAttorneyDeadlineVerification).toBe(true)
-    expect(result.reasons).toEqual(['government_defendant'])
+    expect(result.reasons).toEqual(['government_defendant', 'attorney_review_pending'])
     expect(result.message).toBe(SOL_AUTHORITY_PARTIAL_MESSAGE)
   })
 
@@ -299,7 +305,7 @@ describe('historical statutory amendments', () => {
   it('requires an accrual date when FL authority changed over time', () => {
     for (const claimType of ['auto', 'medmal', 'wrongful_death']) {
       expectNotVerified({ state: 'FL', claimType }, 'accrual_date_required')
-      expectNotVerified({ state: 'FL', claimType, accrualDate: 'not a date' }, 'accrual_date_required')
+      expectNotVerified({ state: 'FL', claimType, accrualDate: 'not a date' }, 'accrual_date_invalid')
     }
   })
 
@@ -377,7 +383,7 @@ describe('conflicting statutory authority', () => {
       fixtureRow({ id: 'a', citation: 'Fixture § 1' }),
       fixtureRow({ id: 'b', citation: 'Fixture § 2', effectiveFrom: '2020-01-01' }),
     ]
-    const result = selectSolAuthority(rows, { state: 'CA', claimType: 'auto', accrualDate: ACCRUAL })
+    const result = selectSolAuthority(rows, { state: 'CA', claimType: 'auto', accrualDate: ACCRUAL, defendantType: 'private' })
     expect(result.status).toBe('not_verified')
     expect(result.citations).toEqual([])
     expect(result.reasons).toEqual(['conflicting_authority'])
@@ -419,11 +425,112 @@ describe('appendSolAuthorityToWhy', () => {
     expect(text).not.toContain(SOL_DEADLINE_NOTICE)
   })
 
-  it('states that a deadline may still apply when no authority is verified', () => {
-    const text = appendSolAuthorityToWhy(why, resolveSolAuthority({ state: 'MO', claimType: 'auto', accrualDate: ACCRUAL }))
-    expect(text).toContain(why)
-    expect(text).toContain(SOL_AUTHORITY_NOT_VERIFIED_MESSAGE)
-    expect(text).toContain(SOL_DEADLINE_NOTICE)
-    expect(text).not.toContain('Authority')
+  it('leaves the verification notice to the shared contract so it is not shown twice', () => {
+    const result = resolveSolAuthority({ state: 'MO', claimType: 'auto', accrualDate: ACCRUAL })
+    expect(appendSolAuthorityToWhy(why, result)).toBe(why)
+    expect(result.verification.required).toBe(true)
+  })
+})
+
+describe('attorney review', () => {
+  const approved = { status: 'approved' as const, reviewedBy: 'Reviewer', reviewedAt: '2026-12-01', notes: null }
+  const input = { state: 'CA', claimType: 'auto', accrualDate: ACCRUAL, defendantType: 'private' as const }
+
+  it('distinguishes source-checked from attorney-approved authority', () => {
+    const pending = selectSolAuthority([fixtureRow({})], input)
+    expect(pending.status).toBe('source_checked')
+    expect(pending.reasons).toEqual(['attorney_review_pending'])
+    expect(pending.requiresAttorneyDeadlineVerification).toBe(true)
+
+    const reviewed = selectSolAuthority([fixtureRow({ attorneyReview: approved })], input)
+    expect(reviewed.status).toBe('attorney_approved')
+    expect(reviewed.reasons).toEqual([])
+    expect(reviewed.verification).toEqual({ required: false, plaintiffNotice: null, reasons: [] })
+  })
+
+  it('gives plaintiffs the plain notice and attorneys the specific reason', () => {
+    const { verification } = selectSolAuthority([fixtureRow({})], input)
+    expect(verification.plaintiffNotice).toBe(PLAINTIFF_VERIFICATION_NOTICE)
+    expect(verification.reasons).toEqual([
+      { code: 'attorney_review_pending', text: expect.stringContaining('no attorney has approved it') },
+    ])
+  })
+})
+
+describe('unknown defendant type', () => {
+  it.each([undefined, null, 'unknown' as const])('%p is reported as unknown, never private', (defendantType) => {
+    const result = resolveSolAuthority({ state: 'CA', claimType: 'auto', accrualDate: ACCRUAL, defendantType })
+    expect(result.defendantType).toBe('unknown')
+    expect(result.reasons).toContain('defendant_type_unknown')
+    expect(result.governmentClaimNotice).toBe(GOVERNMENT_CLAIM_NOTICE)
+    expect(result.possibleGovernmentAuthority.map((c) => c.citation)).toEqual(['Cal. Gov. Code § 911.2'])
+    expect(result.citations.map((c) => c.citation)).not.toContain('Cal. Gov. Code § 911.2')
+  })
+
+  it('does not raise the government notice for a confirmed private defendant', () => {
+    const result = resolveSolAuthority({ state: 'CA', claimType: 'auto', accrualDate: ACCRUAL, defendantType: 'private' })
+    expect(result.governmentClaimNotice).toBeNull()
+    expect(result.possibleGovernmentAuthority).toEqual([])
+  })
+
+  it('reads an absent or false public-entity flag as unknown', () => {
+    expect(solAuthorityInputFromFacts({ facts: {} }).defendantType).toBe('unknown')
+    expect(solAuthorityInputFromFacts({ facts: { incident: { publicEntity: false } } }).defendantType).toBe('unknown')
+    expect(solAuthorityInputFromFacts({ facts: { incident: { publicEntity: true } } }).defendantType).toBe('government')
+  })
+})
+
+describe('accrual, incident and discovery dates', () => {
+  const FL = { state: 'FL', claimType: 'auto', defendantType: 'private' as const }
+
+  it('marks an incident date as a provisional accrual date', () => {
+    const result = resolveSolAuthority({ ...FL, incidentDate: ACCRUAL })
+    expect(result.accrualDateBasis).toBe('incident_provisional')
+    expect(result.reasons).toContain('accrual_date_provisional')
+    expect(result.citations.map((c) => c.citation)).toEqual(['Fla. Stat. § 95.11(5)(a)'])
+  })
+
+  it('prefers a supplied accrual date and does not call it provisional', () => {
+    const result = resolveSolAuthority({ ...FL, incidentDate: '2023-01-01', accrualDate: ACCRUAL })
+    expect(result.accrualDateBasis).toBe('accrual')
+    expect(result.reasons).not.toContain('accrual_date_provisional')
+    expect(result.citations.map((c) => c.citation)).toEqual(['Fla. Stat. § 95.11(5)(a)'])
+  })
+
+  it('does not fall back to the incident date when the supplied accrual date is unusable', () => {
+    expectNotVerified({ ...FL, incidentDate: ACCRUAL, accrualDate: '2023-02-30' }, 'accrual_date_invalid')
+  })
+
+  it('flags a later discovery date, and cites nothing when it crosses an amendment', () => {
+    const same = resolveSolAuthority({ ...FL, incidentDate: '2024-01-01', discoveryDate: '2024-06-01' })
+    expect(same.reasons).toContain('discovery_date_differs')
+    expect(same.citations).toHaveLength(1)
+
+    const crossing = resolveSolAuthority({ ...FL, incidentDate: '2023-01-01', discoveryDate: '2024-01-01' })
+    expect(crossing.citations).toEqual([])
+    expect(crossing.reasons).toEqual(['accrual_date_ambiguous', 'accrual_date_provisional', 'discovery_date_differs'])
+  })
+
+  it('cites nothing for a month-only incident date in the month the statute changed', () => {
+    const result = resolveSolAuthority({ ...FL, incidentDate: '2023-03-15', incidentDateApproximate: true })
+    expect(result.citations).toEqual([])
+    expect(result.reasons[0]).toBe('accrual_date_ambiguous')
+    expect(resolveSolAuthority({ ...FL, incidentDate: '2023-02-15', incidentDateApproximate: true }).citations)
+      .toHaveLength(1)
+  })
+
+  it.each([
+    ['2023-02-30', 'accrual_date_invalid'],
+    ['2023-13-01', 'accrual_date_invalid'],
+    ['2999-01-01', 'accrual_date_invalid'],
+    ['03/04/2023', 'accrual_date_ambiguous'],
+    ['2023-03', 'accrual_date_ambiguous'],
+    ['2023', 'accrual_date_ambiguous'],
+    ['', 'accrual_date_required'],
+    [null, 'accrual_date_required'],
+  ])('never selects a statute from %p', (accrualDate, reason) => {
+    for (const state of ['CA', 'NY', 'TX', 'FL']) {
+      expectNotVerified({ state, claimType: 'auto', accrualDate }, reason)
+    }
   })
 })

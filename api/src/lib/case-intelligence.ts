@@ -18,6 +18,7 @@ import { logger } from './logger'
 import { underwriteCase } from './underwriting-engine'
 import { loadUnderwritingInput } from './underwriting-input'
 import { deriveSOLStatus, normalizeClaimTypeForSOL } from './solRules'
+import { legalVerificationForCase, type LegalVerification } from './legal-grounding'
 import { summarizeDamages, type DamagesSummary } from './damages-ledger'
 import { getLiabilityRecord, type LiabilityView } from './liability-record'
 import { syncAllQuestionAnswersToCaseFacts } from './question-facts-sync'
@@ -57,7 +58,7 @@ export interface CaseIntelligenceSummary {
   attorneyInterest: number
   liability: { grade: string; score: number }
   caseStrength: number
-  sol: { daysRemaining: number | null; expiresAt: string | null; status: string }
+  sol: { daysRemaining: number | null; expiresAt: string | null; status: string; verification: LegalVerification }
   medical: string
   evidence: string
   /** Documentation completeness — powers Phase 2 demand-readiness coaching. */
@@ -729,7 +730,8 @@ export async function buildCaseIntelligence(assessmentId: string): Promise<CaseI
   const primaryInjury = underwriting.severity.primaryInjury
 
   // ---- SOL ----
-  let sol: CaseIntelligenceSummary['sol'] = { daysRemaining: null, expiresAt: null, status: 'unknown' }
+  const verification = legalVerificationForCase({ facts, state: assessment.venueState, claimType: assessment.claimType })
+  let sol: CaseIntelligenceSummary['sol'] = { daysRemaining: null, expiresAt: null, status: 'unknown', verification }
   try {
     const solResult = deriveSOLStatus({
       incidentDate: facts?.incident?.date || underwriting.normalizedCase.incidentDate || null,
@@ -740,6 +742,7 @@ export async function buildCaseIntelligence(assessmentId: string): Promise<CaseI
       daysRemaining: solResult.daysRemaining ?? null,
       expiresAt: solResult.expiresAt ? solResult.expiresAt.toISOString() : null,
       status: solResult.status,
+      verification,
     }
   } catch {
     /* leave unknown */

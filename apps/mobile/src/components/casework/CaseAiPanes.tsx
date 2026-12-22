@@ -2,6 +2,7 @@
  * Per-case Ask Copilot and Rose panes — shared by the Tasks subtabs and the
  * standalone case-ai screen.
  */
+import { LegalVerificationNotice } from '../LegalVerificationNotice'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
@@ -275,6 +276,9 @@ export function RosePane({ leadId, embedded, onOpenQueue }: PaneProps) {
               <View style={{ flex: 1 }}>
                 <Text style={styles.insightTitle}>{insight.title}</Text>
                 {insight.why ? <Text style={styles.muted}>{insight.why}</Text> : null}
+                {insight.authority ? (
+                  <LegalVerificationNotice verification={insight.authority.verification} audience="attorney" />
+                ) : null}
                 {insight.impact ? <Text style={styles.insightImpact}>{insight.impact}</Text> : null}
               </View>
             </View>

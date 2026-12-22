@@ -153,6 +153,7 @@ import {
 import PDFDocument from 'pdfkit'
 import crypto from 'crypto'
 import { calculateSOL, getSOLStatus, deriveSOLStatusFromFacts } from '../lib/solRules'
+import { legalVerificationForCase, type LegalVerification } from '../lib/legal-grounding'
 import { buildMedicalChronology, buildMedicalChronologySummary, computeCasePreparation, getSettlementBenchmarks } from '../lib/case-insights'
 import { buildMedicalOverview, findTestDocuments } from '../lib/medical-overview'
 import { recordCaseOutcome } from '../lib/case-outcomes'
@@ -2559,8 +2560,10 @@ function leadStatuteSummary(assessment: any) {
     venueState: assessment.venueState,
     venueCounty: assessment.venueCounty,
   })
-  if (sol.status === 'unknown' || !sol.expiresAt) return { status: 'unknown' as const }
+  const verification = legalVerificationForCase({ facts, state: assessment.venueState, claimType: assessment.claimType })
+  if (sol.status === 'unknown' || !sol.expiresAt) return { status: 'unknown' as const, verification }
   return {
+    verification,
     status: sol.status,
     expiresAt: sol.expiresAt.toISOString(),
     daysRemaining: sol.daysRemaining ?? null,
@@ -5856,6 +5859,8 @@ router.get('/deadlines', authMiddleware, async (req: any, res) => {
       daysRemaining: number
       severity: 'expired' | 'critical' | 'warning' | 'safe'
       note?: string | null
+      /** SOL rows only: why an attorney must verify the date. */
+      verification?: LegalVerification
     }
     const items: DeadlineItem[] = []
 
@@ -5903,6 +5908,7 @@ router.get('/deadlines', authMiddleware, async (req: any, res) => {
             daysRemaining: sol.daysRemaining,
             severity: severityFor(sol.daysRemaining),
             note: sol.rule?.notes || null,
+            verification: legalVerificationForCase({ facts, state: a.venueState, claimType: a.claimType }),
           })
         }
       }
@@ -6744,7 +6750,12 @@ router.get('/leads/:leadId/quality', authMiddleware, async (req: any, res) => {
         sol: {
           daysUntilExpiration: daysUntilSOL,
           isUrgent: daysUntilSOL < 90,
-          incidentDate: incidentDate
+          incidentDate: incidentDate,
+          verification: legalVerificationForCase({
+            facts,
+            state: lead.assessment.venueState,
+            claimType: lead.assessment.claimType,
+          })
         },
         conflicts: lead.conflictChecks,
         qualityReports: lead.qualityReports
