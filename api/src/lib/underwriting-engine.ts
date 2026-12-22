@@ -737,10 +737,15 @@ export function calculateDocumentation(input: UnderwritingInput): DocumentationR
   const evidenceSet = new Set<string>(Array.isArray((facts as any)?.evidence) ? (facts as any).evidence : [])
   const evidenceSetDerived = hasDerivedEvidenceSet(facts)
 
-  const medicalRecords = evidenceSet.has('medical_records') || injuries.length > 0 ||
+  // Documentation is what is on file. An injury answer is not a medical record,
+  // and an intake bill range (stored as its midpoint in `med_charges`) is not a
+  // bill: QA case cmxyz7ilp001hqup1lj1pzf7h scored 45 of 100 with nothing uploaded.
+  const selfReportedCharges = damages.med_charges_source === 'self_reported'
+  const medicalRecords = evidenceSet.has('medical_records') ||
     (!evidenceSetDerived && hasEvidence(evidenceFiles, 'medical_records'))
   const medicalBills = evidenceSet.has('medical_bills') || Number(damages.extracted_med_charges || 0) > 0 ||
-    (!evidenceSetDerived && (hasEvidence(evidenceFiles, 'bills') || Number(damages.med_charges || damages.med_paid || damages.estimated_med_charges || 0) > 0))
+    (!evidenceSetDerived && (hasEvidence(evidenceFiles, 'bills') ||
+      Number((selfReportedCharges ? 0 : damages.med_charges) || damages.med_paid || 0) > 0))
   const policeReport = evidenceSet.has('police_report') ||
     (!evidenceSetDerived && hasEvidence(evidenceFiles, 'police_report', ['incident_report']))
   const photos = evidenceSet.has('photos') || Number(damages.photo_count || 0) > 0 ||
