@@ -21,7 +21,55 @@ describe('deidentifyAssessmentForOffer', () => {
     const out = deidentifyAssessmentForOffer(assessment())
     expect(out.user).toEqual({ id: 'u1' })
     const facts = JSON.parse(out.facts)
-    expect(facts.plaintiffContext).toEqual({ preferredContactMethod: 'sms' })
+    expect(facts.plaintiffContext).toEqual({})
+  })
+
+  it('withholds raw intake answers and any section not on the allowlist', () => {
+    const out = deidentifyAssessmentForOffer({
+      facts: {
+        claimType: 'auto',
+        venue: { state: 'CA', county: 'Los Angeles', city: 'Pasadena', zip: '91101' },
+        intakeData: {
+          contact: { email: 'jose@example.com', phone: '5552013344' },
+          narrative: 'Jose here',
+          incidentZip: '91101',
+        },
+        consents: { tos: true },
+        someFutureSection: { anything: 'new' },
+        plaintiffContext: { firstName: 'Jose', attorneyStatus: 'no', acceptedSettlement: 'no' },
+      },
+    })
+    expect(out.facts).toEqual({
+      claimType: 'auto',
+      venue: { state: 'CA', county: 'Los Angeles' },
+      plaintiffContext: { attorneyStatus: 'no', acceptedSettlement: 'no' },
+    })
+  })
+
+  it('removes identity keys nested inside allowed sections but keeps provider and carrier names', () => {
+    const out = deidentifyAssessmentForOffer({
+      facts: {
+        incident: { parties: [{ role: 'other_driver', name: 'Pat Driver', phone: '555-111-2222' }] },
+        insurance: { name: 'Acme Mutual', claim_number: 'CLM-1', policyNumber: 'P-9', policy_limit: 30000 },
+        treatment: [{ type: 'er', name: 'County General', provider: 'County General' }],
+      },
+    })
+    expect(out.facts.incident.parties).toEqual([{ role: 'other_driver' }])
+    expect(out.facts.insurance).toEqual({ name: 'Acme Mutual', policy_limit: 30000 })
+    expect(out.facts.treatment).toEqual([{ type: 'er', name: 'County General', provider: 'County General' }])
+  })
+
+  it('drops any person-naming or contact key and scrubs street addresses from free text', () => {
+    const out = deidentifyAssessmentForOffer({
+      facts: {
+        insurance: { carrierName: 'Acme Mutual', adjusterName: 'A. Adjuster', adjusterEmail: 'adj@example.test', insuredParty: 'Jose' },
+        liability: { fault: 'other_driver', witnessName: 'Wit Ness', witnessPhone: '5551112222' },
+        incident: { narrative: 'Hit outside 4417 Canary Lane on my way home.' },
+      },
+    })
+    expect(out.facts.insurance).toEqual({ carrierName: 'Acme Mutual' })
+    expect(out.facts.liability).toEqual({ fault: 'other_driver' })
+    expect(out.facts.incident.narrative).toBe('Hit outside [address] on my way home.')
   })
 
   it('scrubs names, phone numbers and emails from free text', () => {

@@ -535,9 +535,9 @@ describe('HTTP hardening regressions', () => {
 
     const res = await request(app)
       .post('/v1/chatgpt/analyze/asm-locked')
-      .expect(403)
+      .expect(401)
 
-    expect(res.body.error).toMatch(/unauthorized/i)
+    expect(res.body.error).toMatch(/authentication required/i)
     expect(analyzeCaseWithChatGPTMock).not.toHaveBeenCalled()
   })
 

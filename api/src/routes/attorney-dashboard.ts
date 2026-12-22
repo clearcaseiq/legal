@@ -121,7 +121,7 @@ import { opposingProvenance } from '../lib/opposing-upload-filing'
 import { lawFirmIdForLead, listLetterTemplates, parseLetterUse, renderLetterTemplate } from '../lib/letter-templates'
 import { syncPlaintiffDocumentRequestStatuses, computeRequestStatus, countUploadsForRequest, parseRequestedDocs, normalizeRequestedDocKeys, DOCUMENT_REQUEST_LABELS, requestItemStages, requestedDocLabel, parseClientNotes } from '../lib/document-request-status'
 import { countSupportingEvidence, SUPPORTING_EVIDENCE_WHERE } from '../lib/evidence-supporting'
-import { CONTACT_REVEALED_STATUSES, deidentifyAssessmentForOffer } from '../lib/offer-deidentify'
+import { CONTACT_REVEALED_STATUSES, deidentifyAssessmentForOffer, offerTextScrubber } from '../lib/offer-deidentify'
 import { createAndNotifyPlaintiffDocumentRequest } from '../lib/document-request-create'
 import { claimantPortalUrl, sendDocumentRequestText } from '../lib/document-request-text'
 import { textClient } from '../lib/client-packet'
@@ -743,6 +743,21 @@ function buildLeadVisibilityOr(attorneyId: string | null, firm: FirmVisibility, 
  * attorney who had accepted nothing was still offered other people's cases
  * (CP-481).
  */
+/**
+ * The leads among `leadIds` this caller holds as an accepted case. Identity is
+ * disclosed only for these: the lead's status is shared by every attorney who
+ * can see the row, so another firm moving it to `contacted` must not reveal the
+ * claimant to an attorney still looking at an offer.
+ */
+async function leadIdsInHand(attorneyId: string, firm: FirmVisibility, leadIds: string[]): Promise<Set<string>> {
+  if (leadIds.length === 0) return new Set()
+  const rows = await prisma.leadSubmission.findMany({
+    where: { id: { in: leadIds }, OR: buildEngagedLeadVisibilityOr(attorneyId, firm) },
+    select: { id: true },
+  })
+  return new Set(rows.map((row: { id: string }) => row.id))
+}
+
 function buildEngagedLeadVisibilityOr(attorneyId: string, firm: FirmVisibility): any[] {
   const or: any[] = [
     { assignedAttorneyId: attorneyId },
@@ -1044,6 +1059,11 @@ export async function getAuthorizedLead(
 ) {
   if (options.staffCan) {
     options = { ...options, allowFirmMember: true, firmMemberWrite: true }
+  }
+  // A pending offer is not yet bought: it opens only the explicitly de-identified
+  // offer views. Every other read treats the case as not in hand.
+  if (options.allowMarketplaceRead !== true) {
+    options = { ...options, caseInHand: true }
   }
   if (!req.user?.email) {
     return { error: { status: 401, message: 'Authentication required' } }
@@ -2578,13 +2598,13 @@ function leadStatuteSummary(assessment: any) {
   }
 }
 
-function sanitizeLeadForAttorney(lead: any) {
+function sanitizeLeadForAttorney(lead: any, inHand: boolean) {
   if (!lead?.assessment) return lead
   const assessment = sanitizeAssessmentForAttorney(lead.assessment)
   return {
     ...lead,
     statuteOfLimitations: leadStatuteSummary(lead.assessment),
-    assessment: CONTACT_REVEALED_STATUSES.has(lead.status) ? assessment : deidentifyAssessmentForOffer(assessment),
+    assessment: inHand && CONTACT_REVEALED_STATUSES.has(lead.status) ? assessment : deidentifyAssessmentForOffer(assessment),
   }
 }
 
@@ -3788,6 +3808,13 @@ router.get('/dashboard', authMiddleware, async (req: any, res) => {
     const responseDeadlineMinutes = getAttorneyResponseDeadlineMinutes(matchingRules)
     const responseDeadlineLabel = formatAttorneyResponseDeadline(responseDeadlineMinutes)
 
+    // Decided from the rows already loaded rather than another query: assigned
+    // to the caller, on its case team, or behind an accepted introduction.
+    const leadInHand = (l: any) =>
+      l.assignedAttorneyId === attorneyId ||
+      (l.assessment?.firmCaseAssignments || []).some((a: any) => a.assignedAttorneyId === attorneyId) ||
+      l.assessment?.introductions?.[0]?.status === 'ACCEPTED'
+
     // Augment recentLeads with messaging and attorney offer deadline metadata
     const recentLeadsWithMessaging = (recentLeads || []).map((l: any) => {
       const msg = messagingByLead[l.assessmentId] || { unreadCount: 0, totalCount: 0, awaitingReply: false }
@@ -3826,7 +3853,7 @@ router.get('/dashboard', authMiddleware, async (req: any, res) => {
         offerRequestedAt: requestedAt?.toISOString?.() || null,
         offerExpiresAt: expiresAt?.toISOString?.() || null,
         offerStatus: intro?.status || null,
-      })
+      }, leadInHand(l))
     })
 
     // "New matches" and "top case today" render venue, value, score, and plaintiff, so
@@ -6742,8 +6769,24 @@ router.get('/leads/:leadId/quality', authMiddleware, async (req: any, res) => {
       venueCounty: lead.assessment.venueCounty,
     })
 
+    const revealIdentity =
+      CONTACT_REVEALED_STATUSES.has(lead.status) &&
+      !(await getAuthorizedLead(req, leadId, { allowFirmMember: true, caseInHand: true })).error
+    if (!revealIdentity) {
+      const scrubFileName = offerTextScrubber(lead.assessment)
+      evidenceChecklist.uploaded = (evidenceChecklist.uploaded || []).map((file: any) => ({ ...file, name: scrubFileName(file.name) }))
+    }
+
     res.json({
-      lead,
+      lead: revealIdentity
+        ? lead
+        : {
+            ...lead,
+            assessment: {
+              ...deidentifyAssessmentForOffer(lead.assessment),
+              files: lead.assessment.files.map((file) => ({ ...file, originalName: offerTextScrubber(lead.assessment)(file.originalName) })),
+            },
+          },
       qualityDetails: {
         viabilityBreakdown: {
           liability: lead.liabilityScore,
@@ -6946,6 +6989,8 @@ router.get('/leads/filtered', authMiddleware, async (req: any, res) => {
       take: parseInt(limit as string)
     })
 
+    const inHand = await leadIdsInHand(attorneyId, firmVisibility, leads.map((lead) => lead.id))
+
     // Filter by damages if specified (this would require additional assessment parsing)
     let filteredLeads = leads
     if (minDamages || maxDamages) {
@@ -6962,11 +7007,17 @@ router.get('/leads/filtered', authMiddleware, async (req: any, res) => {
     }
 
     res.json({
-      leads: filteredLeads.map((lead) =>
-        CONTACT_REVEALED_STATUSES.has(lead.status) || !lead.assessment
-          ? lead
-          : { ...lead, assessment: deidentifyAssessmentForOffer(lead.assessment) },
-      ),
+      leads: filteredLeads.map((lead) => {
+        if (!lead.assessment || (inHand.has(lead.id) && CONTACT_REVEALED_STATUSES.has(lead.status))) return lead
+        const scrub = offerTextScrubber(lead.assessment)
+        return {
+          ...lead,
+          assessment: {
+            ...deidentifyAssessmentForOffer(lead.assessment),
+            files: (lead.assessment.files || []).map((file: any) => ({ ...file, originalName: scrub(file.originalName) })),
+          },
+        }
+      }),
       totalCount: filteredLeads.length,
       page: parseInt(page as string),
       limit: parseInt(limit as string)
@@ -19365,7 +19416,9 @@ router.get('/leads/:leadId', authMiddleware, async (req: any, res) => {
       ? await ensureReferenceCode(assessment.id, assessment.referenceCode)
       : null
 
-    const revealIdentity = CONTACT_REVEALED_STATUSES.has(lead.status)
+    const revealIdentity =
+      CONTACT_REVEALED_STATUSES.has(lead.status) &&
+      !(await getAuthorizedLead(req, req.params.leadId, { allowFirmMember: true, caseInHand: true })).error
     const assessmentView = (view: Record<string, any>) => (revealIdentity ? view : deidentifyAssessmentForOffer(view))
 
     res.json({
