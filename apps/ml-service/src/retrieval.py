@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 import psycopg
 from pgvector.psycopg import register_vector
+from psycopg import sql
 
 from .config import settings
 from .embeddings import encode_texts
@@ -117,11 +118,18 @@ class RetrievalStore:
     def __init__(self) -> None:
         self._local_index: dict[str, Any] | None = None
 
-    def _connect(self):
+    def _connect(self, **kwargs):
         if not settings.database_url:
             return None
-        conn = psycopg.connect(settings.database_url)
-        register_vector(conn)
+        conn = psycopg.connect(settings.database_url, **kwargs)
+        try:
+            register_vector(conn)
+            # The ivfflat index was built before the QA corpus was loaded.
+            # One probe misses the true nearest neighbor, including CCP § 364.
+            conn.execute("SET ivfflat.probes = 10")
+        except Exception:
+            conn.close()
+            raise
         return conn
 
     def _local_index_path(self) -> Path:
@@ -255,9 +263,47 @@ class RetrievalStore:
                 ]
             return search_jsonl_corpus(query, documents, top_k)
 
-    def index_documents(self, documents: list[RetrievalDocument]) -> int:
+    def _index_statement(self) -> sql.Composed:
+        return sql.SQL("""
+            INSERT INTO {table}
+              (external_id, source, title, citation, jurisdiction, claim_type, body, metadata, embedding, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+            ON CONFLICT (external_id) DO UPDATE
+            SET source = EXCLUDED.source,
+                title = EXCLUDED.title,
+                citation = EXCLUDED.citation,
+                jurisdiction = EXCLUDED.jurisdiction,
+                claim_type = EXCLUDED.claim_type,
+                body = EXCLUDED.body,
+                metadata = EXCLUDED.metadata,
+                embedding = EXCLUDED.embedding,
+                updated_at = NOW()
+        """).format(table=sql.Identifier(*settings.pgvector_table.split(".")))
+
+    def check_database_index(self) -> None:
+        """Check the target write path without running the upsert or loading the model."""
+        if not settings.database_url:
+            raise RuntimeError("DATABASE_URL is required for pgvector writes")
+        with self._connect(connect_timeout=5) as conn:
+            conn.execute("SET LOCAL statement_timeout = '5s'")
+            if conn.execute("SHOW transaction_read_only").fetchone()[0] == "on":
+                raise psycopg.errors.ReadOnlySqlTransaction("pgvector connection is read-only")
+            conn.execute(
+                sql.SQL("EXPLAIN (COSTS OFF) ") + self._index_statement(),
+                (
+                    "preflight", "preflight", None, None, None, None, "", "{}",
+                    [0.0] * settings.pgvector_embedding_dim,
+                ),
+            )
+
+    def index_documents(
+        self, documents: list[RetrievalDocument], *, require_database: bool = False
+    ) -> int:
         if not documents:
             return 0
+
+        if require_database and not settings.database_url:
+            raise RuntimeError("DATABASE_URL is required for pgvector writes")
 
         embeddings, _backend = encode_texts([document.body for document in documents])
 
@@ -266,23 +312,10 @@ class RetrievalStore:
                 with self._connect() as conn:
                     if conn is None:
                         raise RuntimeError("database unavailable")
+                    statement = self._index_statement()
                     for document, embedding in zip(documents, embeddings, strict=True):
                         conn.execute(
-                            f"""
-                            INSERT INTO {settings.pgvector_table}
-                              (external_id, source, title, citation, jurisdiction, claim_type, body, metadata, embedding, updated_at)
-                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
-                            ON CONFLICT (external_id) DO UPDATE
-                            SET source = EXCLUDED.source,
-                                title = EXCLUDED.title,
-                                citation = EXCLUDED.citation,
-                                jurisdiction = EXCLUDED.jurisdiction,
-                                claim_type = EXCLUDED.claim_type,
-                                body = EXCLUDED.body,
-                                metadata = EXCLUDED.metadata,
-                                embedding = EXCLUDED.embedding,
-                                updated_at = NOW()
-                            """,
+                            statement,
                             (
                                 document.external_id,
                                 document.source,
@@ -298,7 +331,8 @@ class RetrievalStore:
                     conn.commit()
                     return len(documents)
             except Exception:
-                pass
+                if require_database:
+                    raise
 
         settings.legal_corpus_jsonl.parent.mkdir(parents=True, exist_ok=True)
         with settings.legal_corpus_jsonl.open("a", encoding="utf-8") as handle:

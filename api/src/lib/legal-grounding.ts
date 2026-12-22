@@ -122,6 +122,24 @@ function formatClaimType(claimType?: string | null): string {
   return String(claimType || 'personal injury').replace(/_/g, ' ')
 }
 
+function isMedicalMalpracticeClaim(claimType?: string | null): boolean {
+  const key = String(claimType || '').trim().toLowerCase().replace(/[\s-]+/g, '_')
+  return /med|malpractice|healthcare|health_care/.test(key)
+}
+
+function californiaCcpSection(match: GroundedContextMatch): string | undefined {
+  const citedSection = /^(?:Cal(?:ifornia)?\.?\s+)?(?:Code (?:of Civil Procedure|Civ\.?\s+Proc\.?)|CCP)\s+(?:§\s*)?(\d+(?:\.\d+)?)(?:\s*\([a-z0-9]+\))*\.?$/i
+  const fromCitation = citedSection.exec(match.citation?.trim() || '')?.[1]
+  if (!fromCitation) return undefined
+  const fromId = /^leginfo:([^:]+):([^:]+):/i.exec(match.external_id)
+  if (fromId && (fromId[1].toUpperCase() !== 'CCP' || fromId[2] !== fromCitation)) return undefined
+  const meta = match.metadata
+  const code = String(meta?.law_code || '').trim().toUpperCase()
+  const section = String(meta?.section_num || '').trim().replace(/\.$/, '')
+  if ((code && code !== 'CCP') || (section && section !== fromCitation)) return undefined
+  return fromCitation
+}
+
 function toCitation(match: GroundedContextMatch): LegalCitation {
   const meta = (match.metadata || {}) as Record<string, unknown>
   const url =
@@ -152,6 +170,12 @@ export function citationAppearsInSource(citation: string, sourceText: string): b
   return sections.some((section) => hay.includes(section))
 }
 
+function retrievedCcpSection(item: LegalCitation, section: string): boolean {
+  const escaped = section.replace('.', '\\.')
+  if (new RegExp(`(?:§|section)\\s*${escaped}\\b`, 'i').test(item.citation)) return true
+  return new RegExp(`:${escaped}(?::|$)`).test(item.externalId)
+}
+
 function dedupeCitations(items: LegalCitation[], limit: number): LegalCitation[] {
   const seen = new Set<string>()
   const out: LegalCitation[] = []
@@ -173,6 +197,7 @@ export async function searchPiLegalContext(input: {
   topK?: number
   /** Prefer statutes over case law when both match (SOL answers). */
   preferStatutes?: boolean
+  acceptMatch?: (match: GroundedContextMatch) => boolean
 }): Promise<LegalCitation[]> {
   if (!ENV.ML_RETRIEVAL_ENABLED) return []
   const jurisdiction = normalizeJurisdictionCode(input.state)
@@ -187,7 +212,7 @@ export async function searchPiLegalContext(input: {
   })
   if (!response?.matches?.length) return []
 
-  let matches = response.matches
+  let matches = input.acceptMatch ? response.matches.filter(input.acceptMatch) : response.matches
   if (input.preferStatutes) {
     matches = [...matches].sort((a, b) => {
       const aStat = a.source.includes('leginfo') || String(a.metadata?.doc_type || '') === 'legislation' ? 1 : 0
@@ -211,7 +236,7 @@ function solSearchQuery(jurisdiction: string, claimType?: string | null): string
     .trim()
     .toLowerCase()
     .replace(/[\s-]+/g, '_')
-  const medmal = /med|malpractice|healthcare|health_care/.test(key)
+  const medmal = isMedicalMalpracticeClaim(key)
   const government = /gov|public|entity|911/.test(key)
   if (jurisdiction === 'CA') {
     if (medmal) return `California CCP 340.5 medical malpractice statute of limitations ${claim} filing deadline`
@@ -245,13 +270,33 @@ export async function searchSolCitations(input: {
   const query = solSearchQuery(jurisdiction, input.claimType)
   const topK = input.topK || 4
   const curated = localSolCitations(jurisdiction, input.claimType)
-  const fromMl = await searchPiLegalContext({
-    query,
-    state: jurisdiction,
-    claimType: input.claimType,
-    topK,
-    preferStatutes: true,
-  })
+  // Semantic similarity and generic PI tags do not establish applicability.
+  // In CA, supplement only with verified CCP code/sections: malpractice notice
+  // (§ 364) for medmal, or computation of filing time (§ 12) for other claims.
+  const medmal = jurisdiction === 'CA' && isMedicalMalpracticeClaim(input.claimType)
+  const approvedCaSection = jurisdiction === 'CA' ? (medmal ? '364' : '12') : undefined
+  const acceptMatch = approvedCaSection
+    ? (match: GroundedContextMatch) => californiaCcpSection(match) === approvedCaSection
+    : undefined
+  const search = (searchQuery: string) =>
+    searchPiLegalContext({
+      query: searchQuery,
+      state: jurisdiction,
+      claimType: input.claimType,
+      // Keep eligible lower-ranked candidates when the leading hits are rejected.
+      topK: approvedCaSection ? Math.max(topK, 8) : topK,
+      preferStatutes: true,
+      acceptMatch,
+    })
+  let fromMl = await search(query)
+  // A 340.5 limitations query no longer ranks the pre-suit notice statute in the
+  // top neighbors once the corpus is large. Ask for § 364 by name.
+  if (medmal && !fromMl.some((item) => retrievedCcpSection(item, '364'))) {
+    const notice = await search(
+      'California Code of Civil Procedure 364 notice of intent to commence action against a health care provider',
+    )
+    fromMl = dedupeCitations([...fromMl, ...notice], topK)
+  }
   // Curated SOL authority leads; ML fills supporting cites without displacing known statutes
   // (e.g. CCP 335.1 / CPLR 214(5) over near-neighbor sections).
   if (!fromMl.length) return curated.slice(0, topK)

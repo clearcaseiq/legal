@@ -13,12 +13,27 @@ vi.mock('./ml-service', () => ({
   searchGroundedLegalContext: vi.fn(),
 }))
 
-import { searchGroundedLegalContext } from './ml-service'
+import { searchGroundedLegalContext, type GroundedContextMatch } from './ml-service'
 import {
   appendCitationsToWhy,
   normalizeJurisdictionCode,
+  searchPiLegalContext,
   searchSolCitations,
 } from './legal-grounding'
+
+function ccpMatch(section: string, extra: Partial<GroundedContextMatch> = {}): GroundedContextMatch {
+  const citation = `Cal. Code Civ. Proc. § ${section}`
+  return {
+    external_id: `leginfo:CCP:${section}:0:fixture`,
+    source: 'leginfo_ca',
+    title: citation,
+    citation,
+    excerpt: citation,
+    score: 0.9,
+    metadata: { pi_relevant: true, claim_types: ['personal_injury'] },
+    ...extra,
+  }
+}
 
 describe('legal-grounding', () => {
   beforeEach(() => {
@@ -45,19 +60,13 @@ describe('legal-grounding', () => {
     vi.mocked(searchGroundedLegalContext).mockResolvedValue({
       backend: 'pgvector',
       matches: [
-        {
-          external_id: 'leginfo:CCP:335.1:0:abc',
-          source: 'leginfo_ca',
-          title: 'Two-year personal injury SOL',
-          citation: 'Cal. Code Civ. Proc. § 335.1',
-          excerpt: 'Within two years: An action for injury…',
-          score: 0.91,
+        ccpMatch('12', {
           metadata: {
-            canonical_url: 'https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CCP&sectionNum=335.1',
+            canonical_url: 'https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CCP&sectionNum=12.',
             doc_type: 'legislation',
             pi_relevant: true,
           },
-        },
+        }),
       ],
     })
 
@@ -67,12 +76,11 @@ describe('legal-grounding', () => {
         filters: expect.objectContaining({ jurisdiction: 'CA', pi_only: true }),
       }),
     )
-    expect(cites.length).toBeGreaterThanOrEqual(1)
     expect(cites[0].citation).toContain('335.1')
-    expect(cites[0].url).toContain('sectionNum=335.1')
+    expect(cites.find((c) => c.externalId === 'leginfo:CCP:12:0:fixture')?.url).toContain('sectionNum=12.')
   })
 
-  it('keeps curated SOL authority ahead of near-neighbor ML hits', async () => {
+  it('keeps curated SOL authority and does not add near-neighbor ML hits', async () => {
     vi.mocked(searchGroundedLegalContext).mockResolvedValue({
       backend: 'pgvector',
       matches: [
@@ -89,7 +97,92 @@ describe('legal-grounding', () => {
     })
     const cites = await searchSolCitations({ state: 'CA', claimType: 'auto', topK: 3 })
     expect(cites[0].citation).toContain('335.1')
-    expect(cites.some((c) => c.citation.includes('337.1'))).toBe(true)
+    expect(cites.some((c) => c.citation.includes('337.1'))).toBe(false)
+  })
+
+  it.each(['auto', 'premises', 'slip_and_fall', 'wrongful_death', 'dog_bite', 'product', 'workers_comp'])(
+    'does not supplement CA %s with medical malpractice-only statutes',
+    async (claimType) => {
+      vi.mocked(searchGroundedLegalContext).mockResolvedValue({
+        backend: 'pgvector',
+        matches: [
+          ccpMatch('340.5'),
+          ccpMatch('364'),
+          ccpMatch('340.5', { external_id: 'legacy:340.5', metadata: {} }),
+          ccpMatch('364', {
+            external_id: 'legacy:364',
+            citation: null,
+            metadata: { law_code: 'CCP', section_num: '364' },
+          }),
+          ccpMatch('12.1'),
+          ccpMatch('12', { external_id: 'leginfo:CIV:12:0:fixture' }),
+          ccpMatch('871.24'),
+          ccpMatch('12'), // Computation of time; lower-ranked, eligible support.
+        ],
+      })
+
+      const cites = await searchSolCitations({ state: 'CA', claimType, topK: 4 })
+      expect(cites[0].externalId).toBe('local:Cal. Code Civ. Proc. § 335.1')
+      expect(cites.filter((c) => !c.externalId.startsWith('local:')).map((c) => c.externalId))
+        .toEqual(['leginfo:CCP:12:0:fixture'])
+      expect(searchGroundedLegalContext).toHaveBeenCalledTimes(1)
+      expect(searchGroundedLegalContext).toHaveBeenCalledWith(
+        expect.objectContaining({ topK: 8 }),
+      )
+    },
+  )
+
+  it('asks for CCP 364 by name when malpractice neighbors omit the notice statute', async () => {
+    vi.mocked(searchGroundedLegalContext)
+      .mockResolvedValueOnce({
+        backend: 'pgvector',
+        matches: [ccpMatch('340.5'), ccpMatch('3333.2')],
+      })
+      .mockResolvedValueOnce({
+        backend: 'pgvector',
+        matches: [ccpMatch('364'), ccpMatch('340.5')],
+      })
+
+    const cites = await searchSolCitations({ state: 'CA', claimType: 'medmal' })
+    expect(cites.map((c) => c.externalId)).toContain('leginfo:CCP:364:0:fixture')
+    expect(cites.map((c) => c.externalId)).not.toContain('leginfo:CCP:340.5:0:fixture')
+    expect(searchGroundedLegalContext).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ query: expect.stringMatching(/364/) }),
+    )
+  })
+
+  it('keeps medical malpractice support for the calculator medmal claim type', async () => {
+    vi.mocked(searchGroundedLegalContext).mockResolvedValue({
+      backend: 'pgvector',
+      matches: [ccpMatch('340.5'), ccpMatch('364'), ccpMatch('12')],
+    })
+
+    const cites = await searchSolCitations({ state: 'CA', claimType: 'medmal' })
+    expect(cites.find((c) => c.citation.endsWith('340.5'))?.externalId).toBe(
+      'local:Cal. Code Civ. Proc. § 340.5',
+    )
+    expect(cites.map((c) => c.externalId)).toContain('leginfo:CCP:364:0:fixture')
+    expect(cites.map((c) => c.externalId)).not.toContain('leginfo:CCP:12:0:fixture')
+  })
+
+  it('returns only curated auto citations when all retrieved hits are inapplicable', async () => {
+    const malpracticeSeed = ccpMatch('3333.2', {
+      external_id: 'leginfo:CIV:3333.2:0:fixture',
+      metadata: { is_pi_seed: true, claim_types: ['medical_malpractice'] },
+    })
+    vi.mocked(searchGroundedLegalContext).mockResolvedValue({
+      backend: 'pgvector',
+      matches: [ccpMatch('340.5'), ccpMatch('364'), malpracticeSeed],
+    })
+
+    const cites = await searchSolCitations({ state: 'CA', claimType: 'auto' })
+    expect(cites.map((c) => c.externalId)).toEqual([
+      'local:Cal. Code Civ. Proc. § 335.1',
+      'local:Cal. Gov. Code § 911.2',
+    ])
+    const generalSearch = await searchPiLegalContext({ state: 'CA', query: 'personal injury context' })
+    expect(generalSearch.map((c) => c.externalId)).toContain('leginfo:CCP:364:0:fixture')
   })
 
   it('appends authority lines without inventing law', () => {
