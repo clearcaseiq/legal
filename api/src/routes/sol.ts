@@ -1,5 +1,6 @@
 import { Router } from 'express'
-import { calculateSOL, getSOLStatus } from '../lib/solRules'
+import { getSOLStatus } from '../lib/solRules'
+import { calculateSOL, deadlineInputFromFacts } from '../lib/deadline-engine'
 import { resolveSolAuthority, solAuthoritySummary } from '../lib/legal-grounding'
 import { parseLegalDate } from '../lib/legal-date'
 import { logger } from '../lib/logger'
@@ -18,7 +19,9 @@ const SOLRequest = z.object({
   /** Legal accrual date, when known. Selects the statute cited; it does not change the calculated deadline. */
   accrualDate: z.string().optional(),
   discoveryDate: z.string().optional(),
-  incidentDateApproximate: z.boolean().optional()
+  incidentDateApproximate: z.boolean().optional(),
+  /** Case facts, so a claimant sees the same date the attorney side calculates. */
+  facts: z.record(z.unknown()).optional()
 })
 
 // Calculate statute of limitations
@@ -32,7 +35,11 @@ router.post('/calculate', async (req, res) => {
       })
     }
 
-    const { incidentDate, venue, claimType, defendantType, accrualDate, discoveryDate, incidentDateApproximate } = parsed.data
+    const { incidentDate, venue, claimType, accrualDate, facts } = parsed.data
+    const recorded = facts ? deadlineInputFromFacts({ facts, claimType, venueState: venue.state }) : {}
+    const defendantType = parsed.data.defendantType ?? recorded.defendantType ?? undefined
+    const discoveryDate = parsed.data.discoveryDate ?? recorded.discoveryDate ?? undefined
+    const incidentDateApproximate = parsed.data.incidentDateApproximate ?? recorded.incidentDateApproximate
 
     // Never calculate from a date that is not a real calendar day (Feb 30 would
     // silently become March 2) or whose day and month cannot be told apart.
@@ -44,7 +51,7 @@ router.post('/calculate', async (req, res) => {
       })
     }
 
-    const result = calculateSOL(incidentDate, venue, claimType)
+    const result = calculateSOL(incidentDate, venue, claimType, { ...recorded, discoveryDate, incidentDateApproximate, defendantType })
     const status = getSOLStatus(result.daysRemaining)
     
     logger.info('SOL calculated', { 

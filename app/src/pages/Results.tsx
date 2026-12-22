@@ -1676,7 +1676,8 @@ export default function Results() {
             const solData = await calculateSOL(
               facts.incident.date,
               facts.venue || { state: assessmentData.venue?.state, county: assessmentData.venue?.county },
-              facts.claimType || assessmentData.claimType
+              assessmentData.claimType || facts.claimType,
+              { facts },
             )
             if (!cancelled) setSol(solData)
           } catch (solErr) {

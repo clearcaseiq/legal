@@ -12,9 +12,9 @@
  * splits the two situations that need opposite handling:
  *
  *  - An offer nobody has accepted yet is withdrawn. The introduction is expired
- *    and the lead is held at not_routable_yet, the same terminal state the gate
- *    would have applied. Routing is deliberately NOT escalated: a time-barred
- *    case must not be passed down the wave to the next attorney.
+ *    and the case joins the manual review queue, as the gate would have done,
+ *    because the calculated date is unverified and must not end a claim by
+ *    itself. Routing is deliberately NOT escalated to the next attorney.
  *  - A case an attorney already owns is never un-routed — they have a client and
  *    possibly a tolling argument, and yanking the file would be worse than the
  *    deadline. They get a single notification instead.
@@ -68,6 +68,7 @@ export async function runSolExpirySweep(): Promise<SolExpirySweepResult> {
       id: true,
       assessmentId: true,
       status: true,
+      lifecycleState: true,
       routingLocked: true,
       assignedAttorneyId: true,
       assessment: {
@@ -100,6 +101,9 @@ export async function runSolExpirySweep(): Promise<SolExpirySweepResult> {
         if (notified) result.notified += 1
         continue
       }
+
+      // Already waiting for a reviewer.
+      if (lead.lifecycleState === 'manual_review_needed') continue
 
       const withdrawn = await withdrawTimeBarredOffer(lead, expiredOn, sol.daysRemaining ?? null)
       result.held += 1
@@ -149,8 +153,8 @@ async function withdrawTimeBarredOffer(
       attorneyId: intro.attorneyId,
       assessmentId: lead.assessmentId,
       eventType: ATTORNEY_EVENTS.sol_expired,
-      subject: 'Match withdrawn: filing deadline passed',
-      body: `A case you were offered is outside its statute of limitations (expired ${expiredOn}) and has been withdrawn from your queue.`,
+      subject: 'Match withdrawn: filing deadline needs review',
+      body: `A case you were offered may be outside its statute of limitations (calculated date ${expiredOn}). It has left your queue while the deadline is reviewed.`,
       leadId: lead.id,
       link: '/attorney-dashboard/leadgen/matches',
     }).catch(() => {})
@@ -159,11 +163,22 @@ async function withdrawTimeBarredOffer(
   // An attorney who accepted while the sweep ran keeps the case.
   const parked = await prisma.leadSubmission.updateMany({
     where: { id: lead.id, routingLocked: false },
-    data: { lifecycleState: 'not_routable_yet' },
+    data: { lifecycleState: 'manual_review_needed' },
   })
   if (parked.count === 0) return withdrawn
-  await recordRoutingEvent(lead.assessmentId, null, null, 'not_routable_yet', {
-    reason: 'Statute of limitations has expired',
+  await prisma.assessment.update({
+    where: { id: lead.assessmentId },
+    data: {
+      manualReviewStatus: 'pending',
+      manualReviewReason: 'sol_expired_unverified',
+      manualReviewHeldAt: new Date(),
+      manualReviewNote: `Calculated deadline ${expiredOn} has passed. An attorney must confirm before this case is closed.`,
+      reviewedBy: null,
+      reviewedAt: null,
+    },
+  })
+  await recordRoutingEvent(lead.assessmentId, null, null, 'manual_review_needed', {
+    reason: 'Statute of limitations may have expired',
     expiredOn,
     daysRemaining,
     source: 'sol_expiry_sweep',
@@ -194,8 +209,8 @@ async function notifyOwnedCaseOnce(
     attorneyId: lead.assignedAttorneyId,
     assessmentId: lead.assessmentId,
     eventType: ATTORNEY_EVENTS.sol_expired,
-    subject: 'Filing deadline has passed',
-    body: `The statute of limitations on this case expired ${expiredOn}. Confirm whether suit was filed, or whether tolling applies, before taking any further action.`,
+    subject: 'Filing deadline may have passed',
+    body: `The calculated statute of limitations date on this case was ${expiredOn}. It has not been verified. Confirm whether suit was filed, or whether tolling applies, before taking any further action.`,
     leadId: lead.id,
     link: `/attorney-dashboard/lead/${lead.id}/overview`,
     payload: { assessmentId: lead.assessmentId, expiredOn },

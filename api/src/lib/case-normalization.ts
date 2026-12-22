@@ -202,7 +202,7 @@ export async function normalizeCaseForRouting(assessment: {
     case_type_conflicts: caseTypeValidation?.conflicts,
     case_type_confidence: caseTypeValidation?.confidence,
     incident_date: incidentDate,
-    jurisdiction_state: assessment.venueState || venue.state || 'CA',
+    jurisdiction_state: assessment.venueState || venue.state || '',
     jurisdiction_county: assessment.venueCounty || venue.county,
     city: venue.city,
     injury_severity: deriveInjurySeverity(facts),

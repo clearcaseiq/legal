@@ -185,7 +185,10 @@ export async function buildCaseCoach(assessmentId: string): Promise<CaseCoachRes
         priority: PRIORITY_FROM_SCORE(100),
         priorityScore: 100,
         why: `The statute of limitations ran ${elapsed} day${elapsed === 1 ? '' : 's'} ago${expiresOn ? ` (${expiresOn})` : ''}. Confirm whether suit was filed, or whether a tolling or delayed-discovery argument applies, before any further work or client communication.`,
-        impact: 'Claim is time-barred unless suit was already filed or the period is tolled',
+        impact:
+          s.sol.status === 'expired'
+            ? 'Claim may be time-barred unless suit was already filed or the period is tolled'
+            : 'A longer deadline may still apply. An attorney must confirm before the claim is treated as late',
         valueImpact: 'high',
         actions: ['schedule_followup', 'assign_paralegal'],
       })

@@ -325,8 +325,13 @@ export async function getPlaintiffSettlementBenchmarks(assessmentId: string) {
   return data.benchmarks
 }
 
-export async function calculateCaseSOL(incidentDate: string, venue: { state: string; county?: string }, claimType: string) {
-  const { data } = await api.post('/v1/sol/calculate', { incidentDate, venue, claimType })
+export async function calculateCaseSOL(
+  incidentDate: string,
+  venue: { state: string; county?: string },
+  claimType: string,
+  facts?: Record<string, unknown>,
+) {
+  const { data } = await api.post('/v1/sol/calculate', { incidentDate, venue, claimType, facts })
   return data
 }
 
@@ -1023,7 +1028,7 @@ export async function getAttorneyProfilePreferences(): Promise<{
   const { data } = await api.get('/v1/attorney-dashboard/profile/preferences')
   return {
     attorneyId: data?.attorneyId,
-    defaultVenueState: data?.defaultVenueState || 'CA',
+    defaultVenueState: data?.defaultVenueState || '',
     venueStates: Array.isArray(data?.venueStates) && data.venueStates.length > 0 ? data.venueStates : ['CA'],
   }
 }

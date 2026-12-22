@@ -577,7 +577,8 @@ function PlaintiffHomeScreen() {
           ? await calculateCaseSOL(
               incidentDate,
               { state: assessment.venue.state, county: assessment.venue.county || undefined },
-              assessment.claimType
+              assessment.claimType,
+              facts,
             ).catch(() => null)
           : null
 

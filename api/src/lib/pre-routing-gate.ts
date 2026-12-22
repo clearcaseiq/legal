@@ -208,12 +208,23 @@ export async function runPreRoutingGate(
     }
   }
 
-  // 4. Statute of limitations
+  // 4. Statute of limitations. No deadline rule is attorney-approved yet, so a
+  // calculated expiry never closes a claim: a person decides.
   if (normalizedCase.statute_of_limitations_status === 'expired') {
     return {
       pass: false,
-      reason: 'Statute of limitations has expired',
-      status: 'not_routable_yet'
+      reason: 'Statute of limitations may have expired. An attorney must confirm.',
+      status: 'manual_review',
+      reviewReason: 'sol_expired_unverified'
+    }
+  }
+
+  if (normalizedCase.statute_of_limitations_status === 'unknown') {
+    return {
+      pass: false,
+      reason: 'Statute of limitations could not be calculated. An attorney must review.',
+      status: 'manual_review',
+      reviewReason: 'sol_unknown'
     }
   }
 

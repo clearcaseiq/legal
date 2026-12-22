@@ -1,0 +1,24 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OpenDatabaseTunnelOnly",
+      "Effect": "Allow",
+      "Action": "ssm:StartSession",
+      "Resource": [
+        "arn:aws:ec2:us-east-1:302524629649:instance/i-04eb8893cb09f1222",
+        "arn:aws:ssm:us-east-1:302524629649:document/ClearCaseIQ-ImpactTunnel"
+      ],
+      "Condition": {
+        "BoolIfExists": { "ssm:SessionDocumentAccessCheck": "true" },
+        "DateLessThan": { "aws:CurrentTime": "REPLACE_WITH_EXPIRY_UTC" }
+      }
+    },
+    {
+      "Sid": "OwnSessionsOnly",
+      "Effect": "Allow",
+      "Action": ["ssm:TerminateSession", "ssm:ResumeSession", "ssmmessages:OpenDataChannel"],
+      "Resource": "arn:aws:ssm:us-east-1:302524629649:session/${aws:username}-*"
+    }
+  ]
+}

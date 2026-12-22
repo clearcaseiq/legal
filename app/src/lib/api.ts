@@ -647,9 +647,9 @@ export async function calculateSOL(
   incidentDate: string,
   venue: { state: string; county?: string },
   claimType: string,
-  defendantType?: 'private' | 'government',
+  known: { defendantType?: 'private' | 'government'; facts?: Record<string, unknown> } = {},
 ) {
-  const { data } = await api.post('/v1/sol/calculate', { incidentDate, venue, claimType, defendantType })
+  const { data } = await api.post('/v1/sol/calculate', { incidentDate, venue, claimType, ...known })
   return data
 }
 

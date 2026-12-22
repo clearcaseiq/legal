@@ -2106,7 +2106,15 @@ export default function IntakeWizardQuick() {
     }
 
     let cancelled = false
-    calculateSOL(incidentDate, { state: formData.venue.state, county: formData.venue.county || undefined }, claimType)
+    calculateSOL(incidentDate, { state: formData.venue.state, county: formData.venue.county || undefined }, claimType, {
+      facts: {
+        intakeData: {
+          injuredParty: formData.injuredParty,
+          incidentDateApproximate: formData.incidentDatePreset === 'month_year',
+          branch: { defendantType: formData.branch.defendantType },
+        },
+      },
+    })
       .then((data) => {
         if (cancelled) return
         setSolPreview(data)
@@ -2121,7 +2129,7 @@ export default function IntakeWizardQuick() {
     return () => {
       cancelled = true
     }
-  }, [customDate, formData.claimType, formData.incidentDate, formData.incidentDatePreset, formData.injuryType, formData.venue.county, formData.venue.state])
+  }, [customDate, formData.branch.defendantType, formData.claimType, formData.incidentDate, formData.incidentDatePreset, formData.injuredParty, formData.injuryType, formData.venue.county, formData.venue.state])
 
   /** Forget the "filled in from your description" mark once the claimant edits that field. */
   const clearAutoFillMarks = (keys: string[]) => {

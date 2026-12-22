@@ -152,7 +152,8 @@ import {
 } from '../lib/matter-import-run'
 import PDFDocument from 'pdfkit'
 import crypto from 'crypto'
-import { calculateSOL, getSOLStatus, deriveSOLStatusFromFacts } from '../lib/solRules'
+import { getSOLStatus } from '../lib/solRules'
+import { calculateSOL, deadlineInputFromFacts, deriveSOLStatusFromFacts, solTaskFields } from '../lib/deadline-engine'
 import { legalVerificationForCase, type LegalVerification } from '../lib/legal-grounding'
 import { buildMedicalChronology, buildMedicalChronologySummary, computeCasePreparation, getSettlementBenchmarks } from '../lib/case-insights'
 import { buildMedicalOverview, findTestDocuments } from '../lib/medical-overview'
@@ -2561,9 +2562,14 @@ function leadStatuteSummary(assessment: any) {
     venueCounty: assessment.venueCounty,
   })
   const verification = legalVerificationForCase({ facts, state: assessment.venueState, claimType: assessment.claimType })
-  if (sol.status === 'unknown' || !sol.expiresAt) return { status: 'unknown' as const, verification }
+  if (sol.status === 'unknown' || !sol.expiresAt) return { status: 'unknown' as const, verification, review: sol.review }
   return {
     verification,
+    review: sol.review,
+    earliestAt: sol.earliestAt?.toISOString() ?? null,
+    governmentClaim: sol.governmentClaim
+      ? { ...sol.governmentClaim, dueAt: sol.governmentClaim.dueAt.toISOString() }
+      : null,
     status: sol.status,
     expiresAt: sol.expiresAt.toISOString(),
     daysRemaining: sol.daysRemaining ?? null,
@@ -3471,11 +3477,16 @@ router.get('/dashboard', authMiddleware, async (req: any, res) => {
           const facts = typeof lead.assessment.facts === 'string' 
             ? JSON.parse(lead.assessment.facts) 
             : lead.assessment.facts
-          if (!facts || !facts.incident || !facts.incident.date) return false
-          const incidentDate = new Date(facts.incident.date)
-          if (isNaN(incidentDate.getTime())) return false
-          const daysSinceIncident = Math.floor((Date.now() - incidentDate.getTime()) / (1000 * 60 * 60 * 24))
-          return daysSinceIncident > 300 // Approaching 1 year SOL
+          if (!facts?.incident?.date) return false
+          const sol = deriveSOLStatusFromFacts({
+            facts,
+            claimType: lead.assessment.claimType || '',
+            venueState: lead.assessment.venueState,
+            venueCounty: lead.assessment.venueCounty,
+          })
+          // A deadline that cannot be worked out needs attention too.
+          if (sol.status !== 'ok' || !sol.earliestAt) return true
+          return getSOLStatus((sol.earliestAt.getTime() - Date.now()) / 86_400_000) !== 'safe'
         } catch (e) {
           logger.warn('Error parsing lead facts for SOL check', { error: e, leadId: lead.id })
           return false
@@ -4615,8 +4626,8 @@ router.get('/profile/preferences', authMiddleware, async (req: any, res) => {
     const venueStates = extractAttorneyVenueStates(attorney)
     res.json({
       attorneyId: attorney.id,
-      defaultVenueState: venueStates[0] || 'CA',
-      venueStates: venueStates.length > 0 ? venueStates : ['CA']
+      defaultVenueState: venueStates[0] || '',
+      venueStates
     })
   } catch (error: any) {
     logger.error('Failed to load attorney profile preferences', { error: error.message, userId: req.user?.id })
@@ -5906,7 +5917,8 @@ router.get('/deadlines', authMiddleware, async (req: any, res) => {
             title: 'Statute of limitations',
             dueDate: sol.expiresAt.toISOString(),
             daysRemaining: sol.daysRemaining,
-            severity: severityFor(sol.daysRemaining),
+            // A date that has passed is only 'expired' once every plausible reading has.
+            severity: sol.status !== 'expired' && sol.daysRemaining < 0 ? 'critical' : severityFor(sol.daysRemaining),
             note: sol.rule?.notes || null,
             verification: legalVerificationForCase({ facts, state: a.venueState, claimType: a.claimType }),
           })
@@ -6723,9 +6735,12 @@ router.get('/leads/:leadId/quality', authMiddleware, async (req: any, res) => {
 
     // Get SOL information
     const facts = lead.assessment.facts ? JSON.parse(lead.assessment.facts) : {}
-    const incidentDate = new Date(facts.incident?.date)
-    const daysSinceIncident = Math.floor((Date.now() - incidentDate.getTime()) / (1000 * 60 * 60 * 24))
-    const daysUntilSOL = 365 - daysSinceIncident // Simplified SOL calculation
+    const sol = deriveSOLStatusFromFacts({
+      facts,
+      claimType: lead.assessment.claimType,
+      venueState: lead.assessment.venueState,
+      venueCounty: lead.assessment.venueCounty,
+    })
 
     res.json({
       lead,
@@ -6748,9 +6763,12 @@ router.get('/leads/:leadId/quality', authMiddleware, async (req: any, res) => {
           lastContact: lead.lastContactAt
         },
         sol: {
-          daysUntilExpiration: daysUntilSOL,
-          isUrgent: daysUntilSOL < 90,
-          incidentDate: incidentDate,
+          status: sol.status,
+          expiresAt: sol.expiresAt?.toISOString() ?? null,
+          daysUntilExpiration: sol.daysRemaining ?? null,
+          isUrgent: sol.daysRemaining !== undefined && sol.daysRemaining < 90,
+          incidentDate: facts.incident?.date ?? null,
+          review: sol.review,
           verification: legalVerificationForCase({
             facts,
             state: lead.assessment.venueState,
@@ -16912,8 +16930,9 @@ router.post('/leads/:leadId/tasks/sol', authMiddleware, async (req: any, res) =>
       return res.json(already)
     }
 
-    const sol = calculateSOL(incidentDate, { state: venueState }, claimType)
-    const status = getSOLStatus(sol.daysRemaining)
+    const sol = calculateSOL(incidentDate, { state: venueState }, claimType, deadlineInputFromFacts({ facts, claimType, venueState }))
+    const docket = solTaskFields(sol)
+    const status = getSOLStatus(docket.daysRemaining)
     const { formatClaimType } = await import('../lib/claim-types')
     const title = `Statute of limitations (${venueState} • ${formatClaimType(claimType)})`
     const record = await prisma.caseTask.create({
@@ -16922,10 +16941,10 @@ router.post('/leads/:leadId/tasks/sol', authMiddleware, async (req: any, res) =>
         title,
         taskType: 'statute',
         deadlineType: 'sol',
-        dueDate: sol.expiresAt,
+        dueDate: docket.dueDate,
         priority: status === 'critical' ? 'high' : status === 'warning' ? 'medium' : 'low',
         escalationLevel: status === 'critical' ? 'critical' : status === 'warning' ? 'warning' : 'none',
-        notes: sol.rule?.notes || 'Calendared from incident date, venue, and claim type.',
+        notes: docket.notes,
       },
       select: caseTaskSelect
     })

@@ -17,7 +17,8 @@ import { gapKeysClosedByCompletedWork } from './gap-task-resolution'
 import { logger } from './logger'
 import { underwriteCase } from './underwriting-engine'
 import { loadUnderwritingInput } from './underwriting-input'
-import { deriveSOLStatus, normalizeClaimTypeForSOL } from './solRules'
+import { normalizeClaimTypeForSOL } from './solRules'
+import { deriveSOLStatusFromFacts } from './deadline-engine'
 import { legalVerificationForCase, type LegalVerification } from './legal-grounding'
 import { summarizeDamages, type DamagesSummary } from './damages-ledger'
 import { getLiabilityRecord, type LiabilityView } from './liability-record'
@@ -733,10 +734,14 @@ export async function buildCaseIntelligence(assessmentId: string): Promise<CaseI
   const verification = legalVerificationForCase({ facts, state: assessment.venueState, claimType: assessment.claimType })
   let sol: CaseIntelligenceSummary['sol'] = { daysRemaining: null, expiresAt: null, status: 'unknown', verification }
   try {
-    const solResult = deriveSOLStatus({
-      incidentDate: facts?.incident?.date || underwriting.normalizedCase.incidentDate || null,
-      venue: { state: assessment.venueState || '', county: assessment.venueCounty || undefined },
+    const solResult = deriveSOLStatusFromFacts({
+      facts: {
+        ...facts,
+        incident: { ...facts?.incident, date: facts?.incident?.date || underwriting.normalizedCase.incidentDate || null },
+      },
       claimType: assessment.claimType,
+      venueState: assessment.venueState,
+      venueCounty: assessment.venueCounty,
     })
     sol = {
       daysRemaining: solResult.daysRemaining ?? null,

@@ -434,6 +434,17 @@ describe('HTTP API (integration)', () => {
     expect(res.body.authority.deadlineNotice).toMatch(/deadline may still apply/)
   })
 
+  it('POST /v1/sol/calculate uses recorded case facts, so claimants see the attorney-side date', async () => {
+    const body = { incidentDate: '2025-06-15', venue: { state: 'CA' }, claimType: 'auto' }
+    const facts = { intakeData: { incidentDateApproximate: true, branch: { defendantType: 'government' } } }
+    const plain = await request(app).post('/v1/sol/calculate').send(body)
+    const withFacts = await request(app).post('/v1/sol/calculate').send({ ...body, facts })
+    expect(plain.body.expiresAt).toContain('2027-06-15')
+    expect(plain.body.governmentClaim).toBeNull()
+    expect(withFacts.body.expiresAt).toContain('2027-06-01')
+    expect(withFacts.body.governmentClaim.dueAt).toContain('2025-12-01')
+  })
+
   it('POST /v1/sol/calculate cites the CA government claim statute only for a government defendant', async () => {
     const res = await request(app)
       .post('/v1/sol/calculate')
