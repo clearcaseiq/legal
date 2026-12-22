@@ -271,22 +271,22 @@ export async function searchSolCitations(input: {
   const topK = input.topK || 4
   const curated = localSolCitations(jurisdiction, input.claimType)
   // Semantic similarity and generic PI tags do not establish applicability.
+  // Only CA has reviewed supplemental sections; other states use curated
+  // authority alone until theirs are reviewed.
+  if (jurisdiction !== 'CA') return curated.slice(0, topK)
   // In CA, supplement only with verified CCP code/sections: malpractice notice
   // (§ 364) for medmal, or computation of filing time (§ 12) for other claims.
-  const medmal = jurisdiction === 'CA' && isMedicalMalpracticeClaim(input.claimType)
-  const approvedCaSection = jurisdiction === 'CA' ? (medmal ? '364' : '12') : undefined
-  const acceptMatch = approvedCaSection
-    ? (match: GroundedContextMatch) => californiaCcpSection(match) === approvedCaSection
-    : undefined
+  const medmal = isMedicalMalpracticeClaim(input.claimType)
+  const approvedCaSection = medmal ? '364' : '12'
   const search = (searchQuery: string) =>
     searchPiLegalContext({
       query: searchQuery,
       state: jurisdiction,
       claimType: input.claimType,
       // Keep eligible lower-ranked candidates when the leading hits are rejected.
-      topK: approvedCaSection ? Math.max(topK, 8) : topK,
+      topK: Math.max(topK, 8),
       preferStatutes: true,
-      acceptMatch,
+      acceptMatch: (match) => californiaCcpSection(match) === approvedCaSection,
     })
   let fromMl = await search(query)
   // A 340.5 limitations query no longer ranks the pre-suit notice statute in the
