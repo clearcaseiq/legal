@@ -27,6 +27,7 @@ import { estimateCostUsd } from './llm-pricing'
 import { withLlmSubject } from './llm-deidentify'
 import { loadLlmSubject } from './llm-subject'
 import { caseAttribution, withoutExcludedConditions } from './clinical-attribution'
+import { selfHelpInjuries, selfHelpNarrative, selfReportedCare, selfReportedMedicalEstimate } from './self-help-demand'
 
 export type DemandMode = 'represented' | 'pro_se'
 
@@ -669,6 +670,7 @@ export function buildDemandLetterSections({
     items.filter((i) => !['medical', 'lost_wages', 'lost_earning_capacity', 'future_medical', 'property_damage', 'out_of_pocket', 'future_cost', 'other'].includes(i.category)),
   )
 
+  const isPro = mode === 'pro_se'
   const incidentDate = longDate(facts.incident?.date) || facts.incident?.date || 'the date of the incident'
   // Where it happened, never the venue: venue can lawfully lie elsewhere.
   const location = String(facts.incident?.location ?? '').trim()
@@ -676,10 +678,9 @@ export function buildDemandLetterSections({
   // The client's intake account is their own words and unverified: a self-help
   // letter may tell it, but an attorney's letter states the incident neutrally
   // until the records are argued from.
-  const narrative =
-    mode === 'pro_se'
-      ? facts.incident?.narrative || 'the incident described in my claim'
-      : `On ${incidentDate}${place}, our client was injured in ${incidentPhrase(assessment?.claimType)}. The circumstances are documented in the enclosed records.`
+  const narrative = isPro
+    ? selfHelpNarrative(facts) || 'the incident described in my claim'
+    : `On ${incidentDate}${place}, our client was injured in ${incidentPhrase(assessment?.claimType)}. The circumstances are documented in the enclosed records.`
 
   const d = facts.damages || {}
   // Medical specials: prefer the structured damages ledger (written into
@@ -689,9 +690,14 @@ export function buildDemandLetterSections({
   // itemized lines and the totals can never disagree.
   const hasItems = items.length > 0
   const ledgerMedical = Number(d.medical ?? d.med_charges ?? 0)
-  const medicalTotal = hasItems
-    ? sumItems(medicalItems)
-    : ledgerMedical > 0 ? ledgerMedical : ledger.totalBilled > 0 ? ledger.totalBilled : Number(d.med_charges || 0)
+  // A self-help letter built only from an intake bill range states the range as
+  // the claimant's estimate, never as an amount incurred.
+  const medicalEstimate = isPro && !hasItems && ledger.totalBilled <= 0 ? selfReportedMedicalEstimate(facts) : null
+  const medicalTotal = medicalEstimate
+    ? 0
+    : hasItems
+      ? sumItems(medicalItems)
+      : ledgerMedical > 0 ? ledgerMedical : ledger.totalBilled > 0 ? ledger.totalBilled : Number(d.med_charges || 0)
   const lostWages = hasItems ? sumItems(wageItems) : Number(d.lostWages ?? d.wage_loss ?? d.estimated_wage_loss ?? 0)
   const futureMedical = hasItems
     ? sumItems(futureMedicalItems)
@@ -705,7 +711,6 @@ export function buildDemandLetterSections({
   // it informs the attorney-facing analysis and is never printed as general damages.
   const generalDamages = Math.max(0, targetAmount - specials)
 
-  const isPro = mode === 'pro_se'
   const gaps: DemandGap[] = []
 
   // The letter argues liability only from what the attorney or the record
@@ -747,7 +752,7 @@ export function buildDemandLetterSections({
     })
   }
 
-  const injuries = describeInjuries(facts)
+  const injuries = isPro ? selfHelpInjuries(facts) : describeInjuries(facts)
   const attribution = caseAttribution(facts)
   const excludedConditions = attribution.excludedConditions
   const diagnoses = [
@@ -790,8 +795,10 @@ export function buildDemandLetterSections({
     ? `As a result of this collision, ${clientRef} sustained ${joinList(injuries)}.`
     : diagnoses.length
       ? `As a result of this collision, ${clientRef} was diagnosed with ${joinList(diagnoses.map((dx) => dx.charAt(0).toLowerCase() + dx.slice(1)))}.`
-      : ''
-  if (!injuryClause) {
+      : isPro
+        ? 'I was injured in this collision.'
+        : ''
+  if (!injuries.length && !diagnoses.length) {
     gaps.push({
       key: 'injuries_undocumented',
       tier: 'critical',
@@ -840,7 +847,14 @@ export function buildDemandLetterSections({
     .filter(Boolean)
     .join('\n\n')
 
-  if (medicalTotal <= 0) {
+  if (medicalEstimate) {
+    gaps.push({
+      key: 'medical_specials_estimated',
+      tier: 'critical',
+      title: 'Medical expenses are the claimant\u2019s own estimate',
+      detail: `Intake gave a range (${medicalEstimate.text}), not itemized bills. The letter states it as an estimate.`,
+    })
+  } else if (medicalTotal <= 0) {
     gaps.push({
       key: 'medical_specials_missing',
       tier: 'critical',
@@ -851,6 +865,7 @@ export function buildDemandLetterSections({
 
   const otherByCategory = (cat: string) => sumItems(otherItems.filter((i) => (OTHER_DAMAGE_LABELS[i.category] ? i.category : 'other') === cat))
   const damagesLines = [
+    medicalEstimate ? `- Past medical expenses (my own estimate; itemized bills to follow): ${medicalEstimate.text}` : null,
     medicalTotal > 0
       ? `- Past medical expenses${medicalItems.length ? ` (${medicalItems.length} itemized charge${medicalItems.length === 1 ? '' : 's'})` : ledger.totalBilled > 0 ? ` (${ledger.entries.length} encounter${ledger.entries.length === 1 ? '' : 's'})` : ''}: ${money(medicalTotal)}`
       : null,
@@ -863,7 +878,7 @@ export function buildDemandLetterSections({
           return total > 0 ? `- ${OTHER_DAMAGE_LABELS[cat]}: ${money(total)}` : null
         })
       : [otherEconomic > 0 ? `- Other economic damages: ${money(otherEconomic)}` : null]),
-    specials > 0 ? `- Total economic damages: ${money(specials)}` : null,
+    specials > 0 ? `- Total ${medicalEstimate ? 'documented ' : ''}economic damages: ${money(specials)}` : null,
     `- Non-economic damages (pain, suffering and loss of enjoyment of life): as described above; not separately itemized`,
   ].filter(Boolean) as string[]
   const voice = {
@@ -898,7 +913,9 @@ export function buildDemandLetterSections({
       ].join('\n')
     : medicalTotal > 0
       ? ['TOTAL MEDICAL BILLS', `${isPro ? 'I have' : 'Our client has'} incurred ${money(medicalTotal)} in medical charges to date as a result of this incident.${enclosedNote}`].join('\n')
-      : ''
+      : medicalEstimate
+        ? ['MEDICAL BILLS', `My medical bills have not yet been itemized. I estimate them at ${medicalEstimate.text}, and I will provide the itemized bills.`].join('\n')
+        : ''
 
   const wagesEnclosed = exhibits.some((e) => e.section === 'wages')
   const lostWagesSection =
@@ -978,7 +995,16 @@ export function buildDemandLetterSections({
       .join('\n')
   })()
 
-  const treatmentTimeline = medicalTabTimeline ?? buildTreatmentTimelineSection(ledger, analysis, facts)
+  // A model's chronology is analysis, not a record: it has dated visits the
+  // claimant never reported. The self-help letter states only the care the
+  // claimant named, undated.
+  const selfReported = isPro ? selfReportedCare(facts) : []
+  const treatmentTimeline =
+    medicalTabTimeline ??
+    (buildTreatmentTimelineSection(ledger, isPro ? null : analysis, facts) ||
+      (selfReported.length
+        ? ['MEDICAL TREATMENT', `After the collision I received care at ${joinList(selfReported)}. I can provide my medical records on request.`].join('\n')
+        : ''))
   if (!treatmentTimeline) {
     gaps.push({
       key: 'treatment_chronology_missing',
