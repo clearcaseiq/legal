@@ -29,6 +29,7 @@ import { buildApp } from './build-app'
 import { prisma } from './lib/prisma'
 import { CONSENT_TEMPLATES } from './lib/consent-templates'
 import { resetUniversalPrismaMock } from './test/universalPrismaMock'
+import { createClaimToken } from './lib/claim-token'
 
 const assessmentRow = {
   id: 'assess-int-test-1',
@@ -152,6 +153,7 @@ describe('HTTP API (integration)', () => {
 
     const res = await request(app)
       .post('/v1/assessments/assess-int-test-1/submit-for-review')
+      .set('X-Case-Claim', createClaimToken('assess-int-test-1'))
       .send({
         firstName: 'Taylor',
         email: 'taylor@example.com',
@@ -186,6 +188,7 @@ describe('HTTP API (integration)', () => {
 
     const res = await request(app)
       .post('/v1/assessments/assess-int-test-1/submit-for-review')
+      .set('X-Case-Claim', createClaimToken('assess-int-test-1'))
       .send({ firstName: 'Taylor', email: 'taylor@example.com', phone: '(555) 111-2222' })
       .expect(200)
 
@@ -225,6 +228,7 @@ describe('HTTP API (integration)', () => {
 
     const res = await request(app)
       .post('/v1/assessments/assess-int-test-1/submit-for-review')
+      .set('X-Case-Claim', createClaimToken('assess-int-test-1'))
       .send({
         firstName: 'Jose',
         email: 'jose@example.com',
@@ -267,6 +271,7 @@ describe('HTTP API (integration)', () => {
 
     await request(app)
       .post('/v1/assessments/assess-int-test-1/submit-for-review')
+      .set('X-Case-Claim', createClaimToken('assess-int-test-1'))
       .send({ firstName: 'Taylor', email: 'taylor@example.com', phone: '(555) 111-2222' })
       .expect(409)
 
@@ -351,6 +356,7 @@ describe('HTTP API (integration)', () => {
 
     const ok = await request(app)
       .post('/v1/assessments/assess-int-test-1/submit-for-review')
+      .set('X-Case-Claim', createClaimToken('assess-int-test-1'))
       .send({
         firstName: 'Taylor',
         email: 'taylor@example.com',

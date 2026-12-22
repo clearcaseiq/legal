@@ -5,15 +5,73 @@
  * dashboard payload still carried the claimant's name, email and phone, so the
  * fee-gated contact details were one network-tab away. This runs on the server
  * so the unaccepted payload never contains them.
+ *
+ * The facts are rebuilt from an allowlist rather than scrubbed field by field:
+ * a section added to the case later is withheld until someone decides it is
+ * safe to show before acceptance.
  */
 
 /** Statuses at which the attorney has accepted the case and may see who it is. */
 export const CONTACT_REVEALED_STATUSES = new Set(['contacted', 'consulted', 'retained'])
 
-const PLAINTIFF_CONTACT_FACT_KEYS = ['firstName', 'lastName', 'fullName', 'email', 'phone', 'address', 'dob', 'dateOfBirth']
+/** The case sections an unaccepted offer may show. Everything else is withheld. */
+const OFFER_FACT_SECTIONS = [
+  'claimType',
+  'venue',
+  'incident',
+  'injuries',
+  'treatment',
+  'damages',
+  'liability',
+  'insurance',
+  'evidence',
+  'caseTaxonomy',
+  'caseSubtype',
+  'incidentTags',
+  'taxonomyPath',
+  'caseTypeValidation',
+  'medicalProfile',
+  'medical_expenses',
+  'medicalExpenses',
+] as const
+
+/** Claimant context that describes the claim, not the person. */
+const OFFER_CONTEXT_KEYS = [
+  'employmentType',
+  'primaryIncomeSource',
+  'dependents',
+  'representationStage',
+  'attorneyStatus',
+  'litigationIntent',
+  'settlementOffer',
+  'acceptedSettlement',
+  'painLifestyleImpact',
+] as const
+
+const OFFER_VENUE_KEYS = ['state', 'county'] as const
+
+/** Identity keys withheld wherever they appear inside an allowed section. */
+const IDENTITY_KEYS = new Set(
+  [
+    'firstName', 'lastName', 'fullName', 'middleName', 'name', 'email', 'phone', 'phoneNumber', 'mobile',
+    'address', 'street', 'streetAddress', 'addressLine1', 'addressLine2', 'zip', 'zipCode', 'postalCode',
+    'dob', 'dateOfBirth', 'birthDate', 'ssn', 'driverLicense', 'licensePlate', 'vin',
+    'claimNumber', 'claim_number', 'policyNumber', 'policy_number', 'memberId', 'member_id',
+    'insuredParty', 'insured_party', 'policyHolder', 'policyholder', 'witnesses',
+  ].map((key) => key.toLowerCase())
+)
+
+/** Any other key naming a person or a way to reach one (`adjusterName`, `witnessPhone`, ...). */
+const IDENTITY_SUFFIX_RE = /(name|email|phone|address)$/i
+
+/** Sections where an organisation (provider, carrier, facility) may be named. */
+const ORGANISATION_NAME_SECTIONS = new Set(['treatment', 'insurance', 'medicalProfile'])
+const ORGANISATION_NAME_KEYS = new Set(['name', 'carriername', 'providername', 'facilityname', 'insurername'])
 
 const EMAIL_RE = /[\w.+-]+@[\w-]+(\.[\w-]+)+/g
 const PHONE_RE = /(\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g
+const STREET_RE =
+  /\b\d{1,6}\s+(?:[A-Z][\w'-]*\s+){1,4}(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Way|Ct|Court|Pl|Place|Hwy|Highway|Pkwy|Parkway|Cir|Circle|Ter|Terrace)\b\.?/g
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -28,33 +86,67 @@ function parseFacts(raw: unknown): Record<string, any> {
   }
 }
 
-export function deidentifyAssessmentForOffer<T extends Record<string, any>>(assessment: T): T {
-  const factsIsString = typeof assessment.facts === 'string'
-  const facts = parseFacts(assessment.facts)
+function claimantNames(assessment: Record<string, any>, facts: Record<string, any>): string[] {
   const context = facts.plaintiffContext || {}
-  const names = [assessment.user?.firstName, assessment.user?.lastName, context.firstName, context.lastName]
+  const contact = facts.intakeData?.contact || {}
+  return [
+    assessment.user?.firstName,
+    assessment.user?.lastName,
+    context.firstName,
+    context.lastName,
+    contact.firstName,
+    contact.lastName,
+  ]
     .map((n) => String(n || '').trim())
     .filter((n) => n.length >= 2)
+}
 
-  const scrub = (text: unknown) => {
+function scrubberFor(names: string[]) {
+  return <V>(text: V): V => {
     if (typeof text !== 'string' || !text) return text
-    let out = text.replace(EMAIL_RE, '[email]').replace(PHONE_RE, '[phone]')
+    let out: string = text.replace(EMAIL_RE, '[email]').replace(PHONE_RE, '[phone]').replace(STREET_RE, '[address]')
     for (const name of names) {
-      out = out.replace(new RegExp(`\\b${escapeRegExp(name)}\\b`, 'gi'), '[Client]')
+      out = out.replace(new RegExp(`(?<![A-Za-z])${escapeRegExp(name)}(?![A-Za-z])`, 'gi'), '[Client]')
+    }
+    return out as V
+  }
+}
+
+/** Scrubs the claimant's name, email and phone from text shown with an unaccepted offer (file names, labels). */
+export function offerTextScrubber(assessment: Record<string, any>) {
+  return scrubberFor(claimantNames(assessment, parseFacts(assessment.facts)))
+}
+
+export function deidentifyAssessmentForOffer<T extends Record<string, any>>(assessment: T): T {
+  const factsIsString = typeof assessment.facts === 'string'
+  const source = parseFacts(assessment.facts)
+  const scrub = scrubberFor(claimantNames(assessment, source))
+
+  const clean = (value: unknown, section: string): unknown => {
+    if (typeof value === 'string') return scrub(value)
+    if (Array.isArray(value)) return value.map((item) => clean(item, section))
+    if (!value || typeof value !== 'object') return value
+    const out: Record<string, unknown> = {}
+    for (const [key, inner] of Object.entries(value)) {
+      const lower = key.toLowerCase()
+      const organisation = ORGANISATION_NAME_SECTIONS.has(section) && ORGANISATION_NAME_KEYS.has(lower)
+      if (!organisation && (IDENTITY_KEYS.has(lower) || IDENTITY_SUFFIX_RE.test(key))) continue
+      out[key] = clean(inner, section)
     }
     return out
   }
 
-  if (facts.plaintiffContext) {
-    const nextContext = { ...facts.plaintiffContext }
-    for (const key of PLAINTIFF_CONTACT_FACT_KEYS) delete nextContext[key]
-    facts.plaintiffContext = nextContext
+  const facts: Record<string, any> = {}
+  for (const section of OFFER_FACT_SECTIONS) {
+    if (source[section] !== undefined) facts[section] = clean(source[section], section)
   }
-  if (facts.incident?.narrative) {
-    facts.incident = { ...facts.incident, narrative: scrub(facts.incident.narrative) }
+  if (source.venue && typeof source.venue === 'object') {
+    facts.venue = Object.fromEntries(OFFER_VENUE_KEYS.filter((key) => key in source.venue).map((key) => [key, source.venue[key]]))
   }
-  if (facts.damages?.pain_suffering_narrative) {
-    facts.damages = { ...facts.damages, pain_suffering_narrative: scrub(facts.damages.pain_suffering_narrative) }
+  if (source.plaintiffContext && typeof source.plaintiffContext === 'object') {
+    facts.plaintiffContext = Object.fromEntries(
+      OFFER_CONTEXT_KEYS.filter((key) => key in source.plaintiffContext).map((key) => [key, clean(source.plaintiffContext[key], 'plaintiffContext')])
+    )
   }
 
   return {

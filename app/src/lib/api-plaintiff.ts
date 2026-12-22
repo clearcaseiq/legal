@@ -12,6 +12,11 @@ function caseClaimHeaders(assessmentId: string): Record<string, string> | undefi
   return token ? { 'X-Case-Claim': token } : undefined
 }
 
+function uploadClaimHeaders(formData: FormData): Record<string, string> {
+  const assessmentId = formData.get('assessmentId')
+  return (typeof assessmentId === 'string' && caseClaimHeaders(assessmentId)) || {}
+}
+
 export type PlaintiffMedicalReviewStatus = 'pending' | 'confirmed' | 'skipped'
 
 export interface PlaintiffMedicalReviewEdit {
@@ -235,7 +240,7 @@ export async function saveDamageEstimates(id: string, payload: {
   futureTreatmentEstimate?: number
   notes?: string
 }) {
-  const { data } = await api.post(`/v1/assessments/${id}/damage-estimates`, payload)
+  const { data } = await api.post(`/v1/assessments/${id}/damage-estimates`, payload, { headers: caseClaimHeaders(id) })
   return data
 }
 
@@ -247,7 +252,7 @@ export async function saveDamageEstimates(id: string, payload: {
  * did the milestone never completed.
  */
 export async function saveTreatmentStatus(id: string, stillTreating: boolean) {
-  const { data } = await api.post(`/v1/assessments/${id}/treatment-status`, { stillTreating })
+  const { data } = await api.post(`/v1/assessments/${id}/treatment-status`, { stillTreating }, { headers: caseClaimHeaders(id) })
   return data as { ok: boolean; stillTreating: boolean; caseStage: string | null }
 }
 
@@ -309,7 +314,7 @@ export async function savePlaintiffMedicalReview(
     edits?: PlaintiffMedicalReviewEdit[]
   },
 ): Promise<PlaintiffMedicalReviewPayload> {
-  const { data } = await api.post(`/v1/case-insights/assessments/${assessmentId}/plaintiff-medical-review`, payload)
+  const { data } = await api.post(`/v1/case-insights/assessments/${assessmentId}/plaintiff-medical-review`, payload, {
   return data
 }
 
@@ -416,7 +421,7 @@ export async function submitCaseForReview(
     confirmSeparateCase?: boolean
   }
 ) {
-  const { data } = await api.post(`/v1/assessments/${assessmentId}/submit-for-review`, contactInfo || {})
+  const { data } = await api.post(`/v1/assessments/${assessmentId}/submit-for-review`, contactInfo || {}, {
   return data as { ok: boolean; submitted: boolean; reference_code?: string | null; claim_token?: string; awaitingAttorneyApproval?: boolean }
 }
 
@@ -534,6 +539,7 @@ export async function getSimilarCaseOutcomes(assessmentId: string) {
 export async function uploadEvidenceFile(formData: FormData) {
   const { data } = await api.post('/v1/evidence/upload', formData, {
     headers: {
+      ...uploadClaimHeaders(formData),
       'Content-Type': 'multipart/form-data'
     }
   })

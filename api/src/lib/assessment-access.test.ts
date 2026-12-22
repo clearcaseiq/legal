@@ -7,7 +7,7 @@ vi.mock('./claim-token', () => ({
 
 import { prisma } from './prisma'
 import { resetUniversalPrismaMock } from '../test/universalPrismaMock'
-import { canAccessAssessment, canReadAssessment, enforceAssessmentReadAccess } from './assessment-access'
+import { canAccessAssessment, canReadAssessment, canWriteClaimantIntake, enforceAssessmentReadAccess } from './assessment-access'
 
 function assessment(overrides: Partial<any> = {}) {
   return {
@@ -189,18 +189,20 @@ describe('canReadAssessment', () => {
     expect(result.allowed).toBe(true)
   })
 
-  it('allows an attorney with a pending offer to review the case', async () => {
+  it('refuses an attorney whose offer is still pending; the case itself needs an accepted one', async () => {
     vi.mocked(prisma.assessment.findUnique).mockResolvedValue(
       assessment({ leadSubmission: { assignedAttorneyId: 'other', assignmentType: 'shared', status: 'submitted' } }) as any,
     )
     vi.mocked(prisma.attorney.findFirst).mockResolvedValue({ id: 'att-2', lawFirmId: null } as any)
-    vi.mocked(prisma.introduction.findFirst).mockResolvedValue({ id: 'intro-1', status: 'PENDING' } as any)
+    vi.mocked(prisma.introduction.findFirst).mockImplementation(async (args: any) =>
+      args?.where?.status === 'ACCEPTED' ? null : ({ id: 'intro-1', status: 'PENDING' } as any),
+    )
 
     const result = await canReadAssessment('assess-1', { id: 'user-att2', email: 'b@f.com' })
 
-    expect(result.allowed).toBe(true)
+    expect(result).toMatchObject({ allowed: false, status: 403 })
     expect(prisma.introduction.findFirst).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ status: { in: ['PENDING', 'ACCEPTED'] } }),
+      where: expect.objectContaining({ status: 'ACCEPTED' }),
     }))
   })
 
@@ -232,7 +234,7 @@ describe('canReadAssessment', () => {
 
     expect(result).toMatchObject({ allowed: false, status: 403 })
     expect(prisma.introduction.findFirst).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ status: { in: ['PENDING', 'ACCEPTED'] } }),
+      where: expect.objectContaining({ status: 'ACCEPTED' }),
     }))
   })
 
@@ -291,5 +293,42 @@ describe('canReadAssessment', () => {
     const result = await canReadAssessment('assess-1', { id: 'user-att4', email: 'stale@f.com' })
 
     expect(result).toMatchObject({ allowed: false, status: 403 })
+  })
+})
+
+describe('canWriteClaimantIntake', () => {
+  beforeEach(() => resetUniversalPrismaMock())
+
+  const load = (row: Partial<any> | null) =>
+    vi.mocked(prisma.assessment.findUnique).mockResolvedValue(row ? (assessment(row) as any) : null)
+
+  it('lets the browser holding the case claim token write an unsent ownerless case, and nobody else', async () => {
+    const token = 'good-token'
+    load({ userId: null, user: null, leadSubmission: null })
+    expect(await canWriteClaimantIntake('assess-1', null, token)).toMatchObject({ allowed: true, anonymous: true })
+    expect(await canWriteClaimantIntake('assess-1', null)).toMatchObject({ allowed: false, status: 401 })
+    expect(await canWriteClaimantIntake('assess-1', null, 'token-for-another-case')).toMatchObject({ allowed: false, status: 401 })
+    load({ userId: 'guest-1', user: { email: 'guest+assess-1@caseiq.local' }, leadSubmission: null })
+    expect(await canWriteClaimantIntake('assess-1', null, token)).toMatchObject({ allowed: true })
+    expect(await canWriteClaimantIntake('assess-1', null)).toMatchObject({ allowed: false, status: 401 })
+  })
+
+  it('stops treating the id as a credential once the case is sent for review', async () => {
+    load({ userId: null, user: null, leadSubmission: { id: 'lead-1' } })
+    expect(await canWriteClaimantIntake('assess-1', null)).toMatchObject({ allowed: false, status: 401 })
+    load({ userId: 'guest-1', user: { email: 'guest+assess-1@caseiq.local' }, leadSubmission: { id: 'lead-1' } })
+    expect(await canWriteClaimantIntake('assess-1', { id: 'attorney-user-1' })).toMatchObject({ allowed: false, status: 401 })
+  })
+
+  it('allows only the owner on an owned case, submitted or not', async () => {
+    load({ userId: 'user-1', user: { email: 'jordan.synthetic@example.test' }, leadSubmission: { id: 'lead-1' } })
+    expect(await canWriteClaimantIntake('assess-1', { id: 'user-1' })).toMatchObject({ allowed: true })
+    expect(await canWriteClaimantIntake('assess-1', { id: 'attorney-user-1' })).toMatchObject({ allowed: false, status: 403 })
+    expect(await canWriteClaimantIntake('assess-1', null)).toMatchObject({ allowed: false, status: 403 })
+  })
+
+  it('answers 404 for an unknown case', async () => {
+    load(null)
+    expect(await canWriteClaimantIntake('missing', null)).toMatchObject({ allowed: false, status: 404 })
   })
 })

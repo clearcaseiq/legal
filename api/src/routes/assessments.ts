@@ -17,7 +17,7 @@ import {
 } from '../lib/suggested-documents'
 import { emailVerifiedByAttorneyId } from '../lib/attorney-email-verified'
 import { optionalAuthMiddleware, authMiddleware, AuthRequest } from '../lib/auth'
-import { enforceAssessmentReadAccess } from '../lib/assessment-access'
+import { canWriteClaimantIntake, enforceAssessmentReadAccess } from '../lib/assessment-access'
 import { serializeCaseFacts, updateCaseFacts, type CaseFacts } from '../lib/case-facts'
 import { assignReferenceCode, ensureReferenceCode } from '../lib/case-reference'
 import { caseClaimHeader, createClaimToken, verifyClaimToken } from '../lib/claim-token'
@@ -338,19 +338,8 @@ router.post('/:id/damage-estimates', optionalAuthMiddleware, async (req: AuthReq
       })
     }
 
-    const current = await prisma.assessment.findUnique({ where: { id } })
-    if (!current) {
-      return res.status(404).json({ error: 'Assessment not found' })
-    }
-    if (current.userId && current.userId !== req.user?.id) {
-      const owner = await prisma.user.findUnique({
-        where: { id: current.userId },
-        select: { email: true },
-      })
-      if (!owner || !isGuestCaseUserEmail(owner.email)) {
-        return res.status(403).json({ error: 'Unauthorized to update this assessment' })
-      }
-    }
+    const writable = await canWriteClaimantIntake(id, req.user, req.get('x-case-claim'))
+    if (!writable.allowed) return res.status(writable.status || 403).json({ error: writable.message })
 
     const estimates = parsed.data
     const written = await updateCaseFacts({
@@ -427,16 +416,8 @@ router.post('/:id/treatment-status', optionalAuthMiddleware, async (req: AuthReq
       return res.status(400).json({ error: 'Invalid treatment status', details: parsed.error.flatten() })
     }
 
-    const current = await prisma.assessment.findUnique({ where: { id }, select: { id: true, userId: true } })
-    if (!current) return res.status(404).json({ error: 'Assessment not found' })
-    // Same ownership rule as damage estimates, including the guest-case
-    // tolerance for a claimant who has not created an account yet.
-    if (current.userId && current.userId !== req.user?.id) {
-      const owner = await prisma.user.findUnique({ where: { id: current.userId }, select: { email: true } })
-      if (!owner || !isGuestCaseUserEmail(owner.email)) {
-        return res.status(403).json({ error: 'Unauthorized to update this assessment' })
-      }
-    }
+    const writable = await canWriteClaimantIntake(id, req.user, req.get('x-case-claim'))
+    if (!writable.allowed) return res.status(writable.status || 403).json({ error: writable.message })
 
     const { stillTreating } = parsed.data
     await upsertMedicalStatus(
@@ -1231,14 +1212,8 @@ router.put('/:id/evidence-notes', optionalAuthMiddleware, async (req: AuthReques
       },
     })
     if (!current) return res.status(404).json({ error: 'Assessment not found' })
-    // Same ownership rule as the claimant's other intake writes, including the
-    // guest-case tolerance for a claimant who has not created an account yet.
-    if (current.userId && current.userId !== req.user?.id) {
-      const owner = await prisma.user.findUnique({ where: { id: current.userId }, select: { email: true } })
-      if (!owner || !isGuestCaseUserEmail(owner.email)) {
-        return res.status(403).json({ error: 'Unauthorized to update this assessment' })
-      }
-    }
+    const writable = await canWriteClaimantIntake(id, req.user, req.get('x-case-claim'))
+    if (!writable.allowed) return res.status(writable.status || 403).json({ error: writable.message })
 
     const notes = parseEvidenceNotes(current.evidenceNotes)
     const previous = notes[category]?.note ?? ''

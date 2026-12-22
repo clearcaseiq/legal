@@ -3,8 +3,19 @@ import api from './http'
 import { trackFeature } from './attorneyActivity'
 import { clearStoredAuth } from './auth'
 import { apiDebug } from './debug'
-import { saveCaseClaimToken } from './pendingRegistration'
+import { getCaseClaimToken, saveCaseClaimToken } from './pendingRegistration'
 import type { AttorneyDashboardResponse } from '../../../shared/api-contracts'
+
+/** An ownerless case is only writable by the browser holding its claim token. */
+function caseClaimHeaders(assessmentId: string): Record<string, string> | undefined {
+  const token = getCaseClaimToken(assessmentId)
+  return token ? { 'X-Case-Claim': token } : undefined
+}
+
+function uploadClaimHeaders(formData: FormData): Record<string, string> {
+  const assessmentId = formData.get('assessmentId')
+  return (typeof assessmentId === 'string' && caseClaimHeaders(assessmentId)) || {}
+}
 import type { HeuristicsConfig } from './heuristics'
 import type { FieldMappingsConfig } from './field-mappings'
 import type { NotificationTimingConfig } from './notification-timing'
@@ -289,7 +300,7 @@ export async function saveEvidenceNote(
   label: string,
   note: string,
 ): Promise<{ category: string; note: string | null; updatedAt: string | null }> {
-  const { data } = await api.put(`/v1/assessments/${assessmentId}/evidence-notes`, { category, label, note })
+  const { data } = await api.put(
   return data
 }
 
@@ -530,7 +541,7 @@ export async function submitCaseForReview(
     otpCode?: string
   }
 ) {
-  const { data } = await api.post(`/v1/assessments/${assessmentId}/submit-for-review`, contactInfo || {})
+  const { data } = await api.post(`/v1/assessments/${assessmentId}/submit-for-review`, contactInfo || {}, {
   return data
 }
 
@@ -694,7 +705,11 @@ export async function generateDemandLetter(
   mode?: 'represented' | 'pro_se',
   sender?: { name?: string; contact?: string }
 ) {
-  const { data } = await api.post('/v1/demands/generate', { assessmentId, targetAmount, recipient, message, mode, sender })
+  const { data } = await api.post(
+    '/v1/demands/generate',
+    { assessmentId, targetAmount, recipient, message, mode, sender },
+    { headers: caseClaimHeaders(assessmentId) },
+  )
   return data
 }
 
@@ -1417,6 +1432,7 @@ export async function getSimilarCaseOutcomes(assessmentId: string) {
 export async function uploadEvidenceFile(formData: FormData) {
   const { data } = await api.post('/v1/evidence/upload', formData, {
     headers: {
+      ...uploadClaimHeaders(formData),
       'Content-Type': 'multipart/form-data'
     }
   })
@@ -1426,6 +1442,7 @@ export async function uploadEvidenceFile(formData: FormData) {
 export async function uploadMultipleEvidenceFiles(formData: FormData) {
   const { data } = await api.post('/v1/evidence/upload-multiple', formData, {
     headers: {
+      ...uploadClaimHeaders(formData),
       'Content-Type': 'multipart/form-data'
     }
   })
@@ -1922,7 +1939,7 @@ export async function submitPlaintiffSatisfaction(
   assessmentId: string,
   payload: { satisfaction: number; notes?: string }
 ) {
-  const { data } = await api.post(`/v1/case-insights/assessments/${assessmentId}/satisfaction`, payload)
+  const { data } = await api.post(`/v1/case-insights/assessments/${assessmentId}/satisfaction`, payload, {
   return data
 }
 
