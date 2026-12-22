@@ -321,3 +321,41 @@ describe('plaintiff case-data authorization', () => {
     })
   })
 })
+
+describe('case read by id alone', () => {
+  const app = buildApp()
+  const facts = JSON.stringify({
+    incident: { date: '2026-11-02' },
+    plaintiffContext: { firstName: 'Sri', email: 'sri@example.com', phone: '+16465550100' },
+    intakeData: { contact: { email: 'sri@example.com', phone: '+16465550100' } },
+  })
+
+  beforeEach(() => {
+    resetUniversalPrismaMock()
+    vi.mocked(prisma.assessment.findUnique).mockResolvedValue({
+      ...UNOWNED,
+      referenceCode: 'CC-TEST',
+      facts,
+      predictions: [],
+      introductions: [],
+      leadSubmission: null,
+    } as any)
+  })
+
+  it('serves the case without the claimant\u2019s name, email or phone', async () => {
+    const res = await request(app).get('/v1/assessments/asm-open').expect(200)
+
+    expect(res.body.facts.incident.date).toBe('2026-11-02')
+    expect(JSON.stringify(res.body)).not.toMatch(/sri@example\.com|6465550100|"Sri"/)
+  })
+
+  it('keeps them for the browser that filed the case', async () => {
+    const { createClaimToken } = await import('./lib/claim-token')
+    const res = await request(app)
+      .get('/v1/assessments/asm-open')
+      .set('x-case-claim', createClaimToken('asm-open'))
+      .expect(200)
+
+    expect(res.body.facts.plaintiffContext.email).toBe('sri@example.com')
+  })
+})

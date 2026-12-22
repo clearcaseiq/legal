@@ -69,7 +69,7 @@ export interface PlaintiffMedicalReviewPayload {
 
 export const analyzeCaseWithChatGPT = async (assessmentId: string) => {
   apiDebug.log('Starting ChatGPT analysis for assessment:', assessmentId)
-  const response = await api.post(`/v1/chatgpt/analyze/${assessmentId}`)
+  const response = await api.post(`/v1/chatgpt/analyze/${assessmentId}`, undefined, { headers: caseClaimHeaders(assessmentId) })
   apiDebug.log('ChatGPT analysis completed:', response.data)
   return response.data
 }
@@ -315,6 +315,8 @@ export async function savePlaintiffMedicalReview(
   },
 ): Promise<PlaintiffMedicalReviewPayload> {
   const { data } = await api.post(`/v1/case-insights/assessments/${assessmentId}/plaintiff-medical-review`, payload, {
+    headers: caseClaimHeaders(assessmentId),
+  })
   return data
 }
 
@@ -422,6 +424,8 @@ export async function submitCaseForReview(
   }
 ) {
   const { data } = await api.post(`/v1/assessments/${assessmentId}/submit-for-review`, contactInfo || {}, {
+    headers: caseClaimHeaders(assessmentId),
+  })
   return data as { ok: boolean; submitted: boolean; reference_code?: string | null; claim_token?: string; awaitingAttorneyApproval?: boolean }
 }
 
