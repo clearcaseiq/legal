@@ -1,6 +1,7 @@
 import { ChevronRight } from 'lucide-react'
 import { useLeadTimeline } from '../hooks/useLeadTimeline'
 import { formatCurrency } from '../lib/formatters'
+import { formatCalendarDate } from '../lib/calendarDate'
 import { useHeuristics } from '../contexts/HeuristicsContext'
 import { evidenceCompletenessLabel, opportunityLabel as computeOpportunityLabel } from '../lib/heuristics'
 import { liabilityTier } from '../lib/liabilityGrade'
@@ -93,7 +94,7 @@ export default function AttorneyDashboardWorkstreamOverview({
   const activityItems: { time: string; label: string }[] = []
   const incidentDateForTimeline = facts?.incident?.date
   const submittedAt = selectedLead?.submittedAt || selectedLead?.assessment?.createdAt
-  if (incidentDateForTimeline) activityItems.push({ time: formatShortDate(String(incidentDateForTimeline)), label: 'Accident' })
+  if (incidentDateForTimeline) activityItems.push({ time: formatCalendarDate(String(incidentDateForTimeline), { month: 'short', day: 'numeric', year: 'numeric' }, 'en-US') ?? '—', label: 'Accident' })
   if (submittedAt) activityItems.push({ time: formatShortDate(String(submittedAt)), label: 'Intake submitted' })
   if (['contacted', 'consulted', 'retained'].includes(selectedLead?.status || '')) {
     activityItems.push({ time: submittedAt ? formatShortDate(String(submittedAt)) : '—', label: 'Case accepted' })
@@ -106,7 +107,7 @@ export default function AttorneyDashboardWorkstreamOverview({
   }
   activityItems.reverse()
   const timelineEntries: { date: string; label: string }[] = []
-  const incidentDateStr = facts?.incident?.date ? new Date(facts.incident.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : null
+  const incidentDateStr = facts?.incident?.date ? formatCalendarDate(facts.incident.date, { month: 'short', day: 'numeric', year: 'numeric' }, 'en-US') : null
   if (incidentDateStr) timelineEntries.push({ date: incidentDateStr, label: 'Accident' })
   chrono.timeline.slice(0, 4).forEach((entry: string) => {
     const parts = entry.split(' — ')

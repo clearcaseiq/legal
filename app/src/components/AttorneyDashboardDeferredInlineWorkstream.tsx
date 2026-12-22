@@ -1,4 +1,5 @@
 import { formatCurrency } from '../lib/formatters'
+import { formatCalendarDate } from '../lib/calendarDate'
 import ReferralFeeSplitSections from './ReferralFeeSplitSections'
 
 type Props = {
@@ -82,7 +83,7 @@ export default function AttorneyDashboardDeferredInlineWorkstream({
     const facts: any = selectedLeadFacts || {}
     const chronology = buildMedicalChronology(facts)
     const incidentDateStr = facts?.incident?.date
-      ? new Date(facts.incident.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+      ? formatCalendarDate(facts.incident.date, { month: 'short', day: 'numeric', year: 'numeric' }, 'en-US')
       : null
     const timelineEntries: { date: string; label: string }[] = []
     if (incidentDateStr) timelineEntries.push({ date: incidentDateStr, label: 'Accident' })
