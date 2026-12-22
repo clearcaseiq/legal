@@ -18,7 +18,28 @@
       "Sid": "OwnSessionsOnly",
       "Effect": "Allow",
       "Action": ["ssm:TerminateSession", "ssm:ResumeSession", "ssmmessages:OpenDataChannel"],
-      "Resource": "arn:aws:ssm:us-east-1:302524629649:session/${aws:username}-*"
+      "Resource": "arn:aws:ssm:us-east-1:302524629649:session/impact-assessment-*"
+    },
+    {
+      "Sid": "DenyEveryOtherDocumentAndHost",
+      "Effect": "Deny",
+      "Action": "ssm:StartSession",
+      "NotResource": [
+        "arn:aws:ec2:us-east-1:302524629649:instance/i-04eb8893cb09f1222",
+        "arn:aws:ssm:us-east-1:302524629649:document/ClearCaseIQ-ImpactTunnel"
+      ]
+    },
+    {
+      "Sid": "DenyEverythingElse",
+      "Effect": "Deny",
+      "NotAction": [
+        "ssm:StartSession",
+        "ssm:TerminateSession",
+        "ssm:ResumeSession",
+        "ssmmessages:OpenDataChannel",
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
     }
   ]
 }

@@ -24,6 +24,12 @@ const bin = [
 if (!bin) throw new Error('PostgreSQL programs not found. Set PG_BIN.')
 const pg = (name, args) => execFileSync(path.join(bin, name + exe), args, { stdio: ['ignore', 'ignore', 'inherit'] })
 
+// The production access test must prove that certificate checks work, so the
+// server gets a throwaway certificate for a made-up name.
+const openssl = [process.env.OPENSSL_BIN, 'C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe', '/usr/bin/openssl'].find((f) => f && existsSync(f))
+if (!openssl) throw new Error('openssl not found. Set OPENSSL_BIN.')
+const TLS_NAME = 'db.impact.test'
+
 const port = await new Promise((resolve, reject) => {
   const server = net.createServer()
   server.on('error', reject)
@@ -41,7 +47,9 @@ let code = 1
 let started = false
 try {
   pg('initdb', ['-D', data, '-U', 'test', '-A', 'trust', '-E', 'UTF8', '--no-sync'])
-  pg('pg_ctl', ['-D', data, '-l', path.join(root, 'log.txt'), '-w', '-o', `-p ${port} -c listen_addresses=127.0.0.1`, 'start'])
+  execFileSync(openssl, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', `/CN=${TLS_NAME}`,
+    '-addext', `subjectAltName=DNS:${TLS_NAME}`, '-keyout', path.join(data, 'server.key'), '-out', path.join(data, 'server.crt')], { stdio: 'ignore' })
+  pg('pg_ctl', ['-D', data, '-l', path.join(root, 'log.txt'), '-w', '-o', `-p ${port} -c listen_addresses=127.0.0.1 -c ssl=on`, 'start'])
   started = true
   pg('createdb', ['-h', '127.0.0.1', '-p', String(port), '-U', 'test', database])
   const env = {
@@ -51,6 +59,8 @@ try {
     RUN_LINEAGE_POSTGRES_QA: 'true',
     DEMAND_LOCK_PG_URL: url,
     IMPACT_TEST_ADMIN_URL: url,
+    IMPACT_TEST_CA: path.join(data, 'server.crt'),
+    IMPACT_TEST_TLS_NAME: TLS_NAME,
     IMPACT_TEST_PSQL: path.join(bin, `psql${exe}`),
   }
   const run = (script, args) => spawnSync(process.execPath, [script, ...args], { cwd: apiDir, env, stdio: 'inherit' }).status ?? 1
