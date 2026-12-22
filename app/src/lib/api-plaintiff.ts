@@ -64,7 +64,7 @@ export interface PlaintiffMedicalReviewPayload {
 
 export const analyzeCaseWithChatGPT = async (assessmentId: string) => {
   apiDebug.log('Starting ChatGPT analysis for assessment:', assessmentId)
-  const response = await api.post(`/v1/chatgpt/analyze/${assessmentId}`)
+  const response = await api.post(`/v1/chatgpt/analyze/${assessmentId}`, undefined, { headers: caseClaimHeaders(assessmentId) })
   apiDebug.log('ChatGPT analysis completed:', response.data)
   return response.data
 }
