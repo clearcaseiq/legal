@@ -12,7 +12,7 @@ async function main() {
     ['TX', 'auto'],
     ['FL', 'auto'],
   ] as const) {
-    const cites = await searchSolCitations({ state, claimType, topK: 3 })
+    const cites = await searchSolCitations({ state, claimType, topK: 4 })
     console.log(
       JSON.stringify(
         {
