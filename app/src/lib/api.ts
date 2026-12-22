@@ -3,7 +3,16 @@ import api from './http'
 import { trackFeature } from './attorneyActivity'
 import { clearStoredAuth } from './auth'
 import { apiDebug } from './debug'
-import { saveCaseClaimToken } from './pendingRegistration'
+import { getCaseClaimToken, saveCaseClaimToken } from './pendingRegistration'
+
+/**
+ * The claim token this browser got when it created the case. Without it a read
+ * by id alone comes back without the claimant's contact details.
+ */
+function caseClaimConfig(assessmentId: string) {
+  const token = getCaseClaimToken(assessmentId)
+  return token ? { headers: { 'x-case-claim': token } } : undefined
+}
 import type { AttorneyDashboardResponse } from '../../../shared/api-contracts'
 import type { HeuristicsConfig } from './heuristics'
 import type { FieldMappingsConfig } from './field-mappings'
@@ -142,13 +151,13 @@ export const updateConsent = async (consentId: string, updates: {
 // ChatGPT Analysis API
 export const analyzeCaseWithChatGPT = async (assessmentId: string) => {
   apiDebug.log('Starting ChatGPT analysis for assessment:', assessmentId)
-  const response = await api.post(`/v1/chatgpt/analyze/${assessmentId}`)
+  const response = await api.post(`/v1/chatgpt/analyze/${assessmentId}`, undefined, caseClaimConfig(assessmentId))
   apiDebug.log('ChatGPT analysis completed:', response.data)
   return response.data
 }
 
 export const getChatGPTAnalysis = async (assessmentId: string) => {
-  const response = await api.get(`/v1/chatgpt/analysis/${assessmentId}`)
+  const response = await api.get(`/v1/chatgpt/analysis/${assessmentId}`, caseClaimConfig(assessmentId))
   return response.data
 }
 
@@ -215,7 +224,7 @@ export async function updateAssessment(id: string, patch: any) {
 }
 
 export async function getAssessment(id: string) {
-  const { data } = await api.get(`/v1/assessments/${id}`)
+  const { data } = await api.get(`/v1/assessments/${id}`, caseClaimConfig(id))
   return data
 }
 

@@ -185,25 +185,36 @@ export async function enforceAssessmentReadAccess(params: {
   /** Signed claim token from the browser that submitted this case. Read only. */
   claimToken?: string | null
 }): Promise<boolean> {
+  return (await enforceAssessmentAccess(params)).allowed
+}
+
+export interface EnforcedAssessmentAccess {
+  allowed: boolean
+  /**
+   * The caller reached the case by its id alone: no owner, assignment, firm or
+   * claim token stands behind the read. The claimant's contact details are not
+   * theirs to see.
+   */
+  idOnly: boolean
+}
+
+/** `enforceAssessmentReadAccess`, also saying whether the caller holds anything beyond the id. */
+export async function enforceAssessmentAccess(params: Parameters<typeof enforceAssessmentReadAccess>[0]): Promise<EnforcedAssessmentAccess> {
   const decision = await canAccessAssessment(
     params.assessmentId,
     params.user,
     params.access ?? 'read',
   )
+  const claimToken = params.claimToken?.trim()
+  const holdsClaimToken = Boolean(claimToken) && verifyClaimToken(claimToken as string) === params.assessmentId
   if (decision.allowed) {
     if (decision.anonymous) noIndexAssessmentResponse(params.res)
-    return true
+    return { allowed: true, idOnly: Boolean(decision.anonymous) && !holdsClaimToken }
   }
 
-  const claimToken = params.claimToken?.trim()
-  if (
-    (params.access ?? 'read') === 'read' &&
-    decision.status !== 404 &&
-    claimToken &&
-    verifyClaimToken(claimToken) === params.assessmentId
-  ) {
+  if ((params.access ?? 'read') === 'read' && decision.status !== 404 && holdsClaimToken) {
     noIndexAssessmentResponse(params.res)
-    return true
+    return { allowed: true, idOnly: false }
   }
 
   if (decision.status === 403) {
@@ -214,5 +225,26 @@ export async function enforceAssessmentReadAccess(params: {
     })
   }
   params.res.status(decision.status || 403).json({ error: decision.message || 'Not authorized' })
-  return false
+  return { allowed: false, idOnly: false }
+}
+
+const CONTACT_FIELDS = ['firstName', 'lastName', 'fullName', 'name', 'email', 'phone', 'preferredContactMethod', 'address', 'dateOfBirth']
+
+/**
+ * The case facts without the claimant's name and contact details, for a caller
+ * who reached the case by id alone. The id travels in links, emails and
+ * browser history; the person's email and phone should not travel with it.
+ */
+export function withoutClaimantContact<T>(facts: T): T {
+  if (!facts || typeof facts !== 'object') return facts
+  const out: any = { ...(facts as any) }
+  if (out.plaintiffContext && typeof out.plaintiffContext === 'object') {
+    out.plaintiffContext = { ...out.plaintiffContext }
+    for (const field of CONTACT_FIELDS) delete out.plaintiffContext[field]
+  }
+  if (out.intakeData && typeof out.intakeData === 'object' && 'contact' in out.intakeData) {
+    const { contact: _contact, ...rest } = out.intakeData
+    out.intakeData = rest
+  }
+  return out
 }

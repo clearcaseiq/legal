@@ -4,38 +4,10 @@ import { logger } from '../lib/logger'
 import { authMiddleware, optionalAuthMiddleware, AuthRequest } from '../lib/auth'
 import { ENV } from '../env'
 import { prisma } from '../lib/prisma'
+import { enforceAssessmentAccess } from '../lib/assessment-access'
+import { caseClaimHeader } from '../lib/claim-token'
 
 const router = express.Router()
-
-async function canAccessAssessment(assessmentId: string, userId?: string, userEmail?: string) {
-  if (!userId) return false
-  const assessment = await prisma.assessment.findUnique({
-    where: { id: assessmentId },
-    select: { userId: true }
-  })
-  if (!assessment) return false
-  if (!assessment.userId || assessment.userId === userId) return true
-
-  if (!userEmail) return false
-  const attorney = await prisma.attorney.findFirst({ where: { email: userEmail } })
-  if (!attorney) return false
-
-  const intro = await prisma.introduction.findFirst({
-    where: { assessmentId, attorneyId: attorney.id }
-  })
-  if (intro) return true
-
-  // Access has to name this attorney. A blanket `assignmentType: 'shared'` term
-  // used to sit alongside the assignment check, and since "shared" is the default
-  // every un-accepted lead in the table matched it for every caller.
-  const lead = await prisma.leadSubmission.findFirst({
-    where: {
-      assessmentId,
-      assignedAttorneyId: attorney.id
-    }
-  })
-  return !!lead
-}
 
 // Analyze assessment with ChatGPT
 router.post('/analyze/:assessmentId', optionalAuthMiddleware, async (req: AuthRequest, res) => {
@@ -63,21 +35,17 @@ router.post('/analyze/:assessmentId', optionalAuthMiddleware, async (req: AuthRe
       })
     }
 
-    // Check if user has permission (if assessment has a userId)
-    if (assessment.userId && assessment.userId !== req.user?.id) {
-      const allowed = await canAccessAssessment(assessmentId, req.user?.id, req.user?.email)
-      if (!allowed) {
-        return res.status(403).json({
-          success: false,
-          error: 'Unauthorized to analyze this assessment'
-        })
-      }
-    }
-    if (assessment.userId && !req.user?.id) {
-      return res.status(403).json({
-        success: false,
-        error: 'Unauthorized to analyze this assessment'
-      })
+    const access = await enforceAssessmentAccess({
+      assessmentId,
+      user: req.user,
+      res,
+      route: 'POST /chatgpt/analyze/:assessmentId',
+      claimToken: caseClaimHeader(req.get('x-case-claim')),
+    })
+    if (!access.allowed) return
+    // Each run is a paid model call; an id found in a link is not enough to start one.
+    if (access.idOnly) {
+      return res.status(403).json({ success: false, error: 'Unauthorized to analyze this assessment' })
     }
 
     // Parse the facts
@@ -170,22 +138,14 @@ router.get('/analysis/:assessmentId', optionalAuthMiddleware, async (req: AuthRe
       })
     }
 
-    // Check if user has permission (if assessment has a userId)
-    if (assessment.userId && assessment.userId !== req.user?.id) {
-      const allowed = await canAccessAssessment(assessmentId, req.user?.id, req.user?.email)
-      if (!allowed) {
-        return res.status(403).json({
-          success: false,
-          error: 'Unauthorized to view this analysis'
-        })
-      }
-    }
-    if (assessment.userId && !req.user?.id) {
-      return res.status(403).json({
-        success: false,
-        error: 'Unauthorized to view this analysis'
-      })
-    }
+    const access = await enforceAssessmentAccess({
+      assessmentId,
+      user: req.user,
+      res,
+      route: 'GET /chatgpt/analysis/:assessmentId',
+      claimToken: caseClaimHeader(req.get('x-case-claim')),
+    })
+    if (!access.allowed) return
 
     if (!assessment.chatgptAnalysis) {
       return res.status(404).json({

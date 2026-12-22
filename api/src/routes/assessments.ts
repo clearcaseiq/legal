@@ -17,7 +17,7 @@ import {
 } from '../lib/suggested-documents'
 import { emailVerifiedByAttorneyId } from '../lib/attorney-email-verified'
 import { optionalAuthMiddleware, authMiddleware, AuthRequest } from '../lib/auth'
-import { enforceAssessmentReadAccess } from '../lib/assessment-access'
+import { enforceAssessmentAccess, enforceAssessmentReadAccess, withoutClaimantContact } from '../lib/assessment-access'
 import { serializeCaseFacts, updateCaseFacts, type CaseFacts } from '../lib/case-facts'
 import { assignReferenceCode, ensureReferenceCode } from '../lib/case-reference'
 import { caseClaimHeader, createClaimToken, verifyClaimToken } from '../lib/claim-token'
@@ -586,14 +586,14 @@ router.patch(
 router.get('/:id', optionalAuthMiddleware, async (req: AuthRequest, res) => {
   try {
     const id = req.params.id
-    const permitted = await enforceAssessmentReadAccess({
+    const access = await enforceAssessmentAccess({
       assessmentId: id,
       user: req.user,
       res,
       route: 'GET /assessments/:id',
       claimToken: caseClaimHeader(req.get('x-case-claim')),
     })
-    if (!permitted) return
+    if (!access.allowed) return
 
     const assessment = await prisma.assessment.findUnique({ 
       where: { id },
@@ -695,7 +695,7 @@ router.get('/:id', optionalAuthMiddleware, async (req: AuthRequest, res) => {
       status: assessment.status,
       caseStage: assessment.caseStage ?? null,
       closedAt: assessment.closedAt ?? null,
-      facts: JSON.parse(assessment.facts),
+      facts: access.idOnly ? withoutClaimantContact(JSON.parse(assessment.facts)) : JSON.parse(assessment.facts),
       created_at: assessment.createdAt,
       submittedForReview: !!assessment.leadSubmission,
       // `submittedForReview` is true from the moment a lead exists and never
