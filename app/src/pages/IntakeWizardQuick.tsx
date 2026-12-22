@@ -28,8 +28,9 @@ import DynamicInjuryCards from '../components/DynamicInjuryCards'
 import BodyRegionPicker from '../components/BodyRegionPicker'
 import CaseTypeIntakePanel from '../components/CaseTypeIntakePanel'
 import RecoveryImpactSection from '../components/RecoveryImpactSection'
-import { REGION_LIBRARY, ALL_REGION_OPTIONS, deriveLegacyInjuryFields, type RegionDetailMap } from '../data/injuryQuestionLibrary'
+import { REGION_LIBRARY, ALL_REGION_OPTIONS, type RegionDetailMap } from '../data/injuryQuestionLibrary'
 import { caseTypeModuleFor } from '../data/caseTypeIntake'
+import { applicableIntakeAnswers, regionDerivedFields, selectedRegionDetail } from '../lib/intakeApplicability'
 import { useLanguage } from '../contexts/LanguageContext'
 import { hasTranslation } from '../i18n'
 import { buildCaseTaxonomy, injuryTypeToClaimType, planDetectionFill, sanitizeDetectedCounty, usesPoliceReportLabel } from '../lib/intakeQuickHelpers'
@@ -2241,7 +2242,7 @@ export default function IntakeWizardQuick() {
   const formatVenueLocation = (venue: { city?: string; county?: string; state?: string }) =>
     [venue.city, venue.county, venue.state].filter(Boolean).join(', ')
 
-  const buildNarrative = (): string => {
+  const buildNarrative = (formData = applicableIntakeAnswers(formDataRef.current)): string => {
     const parts: string[] = []
     const it = INJURY_TYPES.find(a => a.value === formData.injuryType)
     const subtype = getIncidentSubtypes(formData.injuryType).find(o => o.value === formData.incidentSubtype)
@@ -2842,6 +2843,7 @@ export default function IntakeWizardQuick() {
    * second formula did, and rather less visibly.
    */
   const buildAssessmentPayload = (consents: { tos: boolean; privacy: boolean; ml_use: boolean }) => {
+    const formData = applicableIntakeAnswers(formDataRef.current)
     const claimType = injuryTypeToClaimType(formData.injuryType)
     const caseTaxonomy = buildCaseTaxonomy({
       injuryType: formData.injuryType,
@@ -2886,7 +2888,7 @@ export default function IntakeWizardQuick() {
       incident: {
         date: getIncidentDate(),
         location: formatVenueLocation(formData.venue),
-        narrative: buildNarrative(),
+        narrative: buildNarrative(formData),
         caseSubtype: caseTaxonomy.caseSubtype,
         incidentTags: caseTaxonomy.incidentTags,
         taxonomyPath: caseTaxonomy.taxonomyPath,
@@ -3410,7 +3412,11 @@ export default function IntakeWizardQuick() {
             ? {
                 bodyPartSeverity: Object.fromEntries(
                   Object.entries(prev.injuryDetails.bodyPartSeverity).filter(([part]) => next.includes(part))
-                )
+                ),
+                // A deselected region's card goes with it, along with what it contributed.
+                ...(Object.keys(prev.injuryDetails.regionDetail || {}).some((region) => !next.includes(region))
+                  ? regionDerivedFields(selectedRegionDetail(next, prev.injuryDetails.regionDetail, false), prev.injuryDetails)
+                  : {}),
               }
             : {})
         }
@@ -3437,36 +3443,12 @@ export default function IntakeWizardQuick() {
   // findings / treatment. On every change we also derive the flat legacy fields
   // (diagnoses, currentSymptoms, concussion/shoulder/back findings) so the
   // existing scoring, AI summary, and submit payload keep working untouched.
+  // Clinical treatments live per-region; regionDerivedFields keeps the legacy
+  // `imaging` signal and the region-card "Other" text populated from them.
   const handleRegionDetailChange = (next: RegionDetailMap) => {
-    const derived = deriveLegacyInjuryFields(next)
-    // Clinical treatments now live per-region. Keep the legacy `imaging` signal
-    // populated (MRI) so downstream scoring, insights, and the submit payload
-    // still see imaging without a separate global imaging question.
-    const regionTx = new Set<string>(
-      Object.values(next || {}).flatMap((d: any) => (Array.isArray(d?.treatments) ? (d.treatments as string[]) : []))
-    )
-    const imaging: string[] = []
-    if (regionTx.has('mri')) imaging.push('mri')
-    if (regionTx.has('ct')) imaging.push('ct_scan')
-    if (regionTx.has('xray')) imaging.push('xray')
-    const hasRegionDetail = Object.keys(next || {}).length > 0
     setFormData(prev => ({
       ...prev,
-      injuryDetails: {
-        ...prev.injuryDetails,
-        regionDetail: next,
-        imaging,
-        diagnoses: derived.diagnoses,
-        currentSymptoms: derived.currentSymptoms,
-        concussionSymptoms: derived.concussionSymptoms,
-        shoulderFindings: derived.shoulderFindings,
-        backFindings: derived.backFindings,
-        // Region-card "Other" free text folds into the legacy catch-all field so
-        // summaries/submit still surface it when the generic symptoms list is hidden.
-        otherSymptomDescription: hasRegionDetail
-          ? derived.otherSymptomDescription
-          : prev.injuryDetails.otherSymptomDescription,
-      },
+      injuryDetails: { ...prev.injuryDetails, ...regionDerivedFields(next, prev.injuryDetails) },
     }))
   }
 
@@ -6704,6 +6686,8 @@ export default function IntakeWizardQuick() {
       case 'financial_impact': {
         const icFinancial = formData.insuranceCoverage
         const cpFinancial = formData.casePosture || {}
+      // Estimates count only answers to questions still on screen.
+      const applicableFinancial = applicableIntakeAnswers(formData)
         const hasIncomeImpact = cpFinancial.missedWork && cpFinancial.missedWork !== 'no'
         // Uploaded evidence must count toward the verification factors below.
         // Previously these were keyed only off typed answers, so a medical bill
@@ -6719,7 +6703,7 @@ export default function IntakeWizardQuick() {
         const hasUploadedWageDocs = evCountFinancial('wage_verification') > 0
         const hasMedicalBillsInfo = (!!icFinancial.medicalBillRange && icFinancial.medicalBillRange !== 'not_sure') || hasUploadedBills
         const medicalBillEstimate = MEDICAL_BILL_RANGE_OPTIONS.find((option) => option.value === icFinancial.medicalBillRange)?.estimate || 0
-        const futureMedicalEstimate = FUTURE_MEDICAL_RANGE_OPTIONS.find((option) => option.value === icFinancial.futureMedicalRange)?.estimate || 0
+        const futureMedicalEstimate = FUTURE_MEDICAL_RANGE_OPTIONS.find((option) => option.value === applicableFinancial.insuranceCoverage.futureMedicalRange)?.estimate || 0
         const completedFinancialFactors = [
           !!icFinancial.medicalBillRange,
           !!cpFinancial.missedWork,
@@ -6752,7 +6736,7 @@ export default function IntakeWizardQuick() {
         const billsDocTotal = docFinancials['bills']?.total || 0
         const pastMedical = Math.max(selfReportedMedical, billsDocTotal)
         const futureMedical = futureMedicalEstimate
-        const selfReportedLostWages = parseMoney(cpFinancial.lostWagesEstimate)
+        const selfReportedLostWages = parseMoney(applicableFinancial.casePosture.lostWagesEstimate)
         // A pay stub documents weekly income; combined with the missed-work duration this
         // yields a documented wage loss. Prefer it when it exceeds the coarse self-reported
         // range so real income drives the estimate instead of the dropdown bucket. Without
@@ -6762,7 +6746,7 @@ export default function IntakeWizardQuick() {
         const missedWorkWeeks = MISSED_WORK_WEEKS[cpFinancial.missedWork as string] || 0
         const documentedLostWages = Math.round(wageWeeklyIncome * missedWorkWeeks)
         const lostWages = Math.max(selfReportedLostWages, documentedLostWages)
-        const propertyDamage = isVehicle ? computePropertyDamage(formData.branch) : 0
+        const propertyDamage = isVehicle ? computePropertyDamage(applicableFinancial.branch) : 0
         const specials = pastMedical + futureMedical
         const economicTotal = specials + lostWages + propertyDamage
         // Clinical treatments now come from the per-region injury cards; fold
@@ -6963,8 +6947,8 @@ export default function IntakeWizardQuick() {
         const consents = formData.consents || { tos: false, privacy: false, ml_use: false }
         {
           const previewMedicalBillEstimate = MEDICAL_BILL_RANGE_OPTIONS.find(option => option.value === formData.insuranceCoverage.medicalBillRange)?.estimate || 0
-          const previewFutureMedicalEstimate = FUTURE_MEDICAL_RANGE_OPTIONS.find(option => option.value === formData.insuranceCoverage.futureMedicalRange)?.estimate || 0
-          const previewWageLossEstimate = Number(String(formData.casePosture.lostWagesEstimate || '').replace(/[$,]/g, '')) || 0
+          const previewFutureMedicalEstimate = FUTURE_MEDICAL_RANGE_OPTIONS.find(option => option.value === applicableIntakeAnswers(formData).insuranceCoverage.futureMedicalRange)?.estimate || 0
+          const previewWageLossEstimate = Number(String(applicableIntakeAnswers(formData).casePosture.lostWagesEstimate || '').replace(/[$,]/g, '')) || 0
           const previewConfidence = getEstimateConfidence()
 
           const evCount = (cat: string) => (pendingEvidenceFiles[cat]?.length || 0)
