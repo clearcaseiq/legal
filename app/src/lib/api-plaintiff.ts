@@ -260,6 +260,15 @@ export async function getAssessment(id: string, options?: { skipAuth?: boolean }
   return data
 }
 
+/** Email/phone from the results page for a claimant who skipped them at intake. Never replaces what is on file. */
+export async function saveResultsContact(
+  id: string,
+  contact: { email?: string; phone?: string; smsConsent?: { version: string; locale?: string } },
+) {
+  const { data } = await api.post(`/v1/assessments/${id}/contact`, contact, { headers: caseClaimHeaders(id) })
+  return data as { saved: string[]; alreadyOnFile: string[] }
+}
+
 export async function getAssessmentCommandCenter(id: string) {
   const { data } = await api.get(`/v1/assessments/${id}/command-center`, {
     params: freshParams(),

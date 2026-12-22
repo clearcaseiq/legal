@@ -6,6 +6,7 @@ import { Fragment, useCallback, useMemo, useState, useEffect, useLayoutEffect, u
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { nameTokens, storedPlaintiffName } from '../lib/documentNameCheck'
+import { SMS_CONSENT_VERSION } from '../lib/smsConsent'
 import { createAssessment, predict, uploadEvidenceFile, processEvidenceFile, extractEvidenceData, analyzeCaseWithChatGPT, calculateSOL, createIntakeLead, updateIntakeLead, getIntakeLead, getEvidenceFiles, lookupZipCounties, checkContactDuplicates, type ContactDuplicateCheck, type IntakeLeadPayload } from '../lib/api-plaintiff'
 import {
   deleteEvidenceFile,
@@ -56,7 +57,6 @@ import {
 // Fallback only — prefer the live template version from fetchPublicConsentTemplate.
 const HIPAA_CONSENT_VERSION = '1.1'
 /** Version of the `contact_smsConsent` disclosure; must exist in api/src/lib/sms-consent.ts. */
-const SMS_CONSENT_VERSION = '1.0'
 // PHI-bearing document types gated behind health-info authorization. Medical bills
 // reveal treatment/diagnosis, so they carry PHI just like medical records.
 const HIPAA_UPLOAD_CATEGORIES = ['medical_records', 'bills']
@@ -1441,7 +1441,6 @@ export default function IntakeWizardQuick() {
           ...(needsSubtype ? [subtypeOk] : []),
           dateOk,
           !!formData.venue.state && !!formData.venue.county?.trim(),
-          !!formData.contact.email.trim() && !!formData.contact.phone.trim(),
         ]
         return checks.filter(Boolean).length / checks.length
       }
@@ -2722,9 +2721,7 @@ export default function IntakeWizardQuick() {
       (!!errors.incidentSubtype && !formData.incidentSubtype && !formData.otherInjuryDescription.trim()),
     incidentDate: !!errors.incidentDate && !formData.incidentDate,
     location: (!!errors.state && !formData.venue.state) || (!!errors.county && !formData.venue.county?.trim()),
-    contact:
-      (!!errors.contact && (!formData.contact.email.trim() || !formData.contact.phone.trim())) ||
-      !!errors.contactEmail || !!errors.contactPhone,
+    contact: !!errors.contactEmail || !!errors.contactPhone,
     severity: !!errors.injurySeverity && !formData.injurySeverity,
     treatment: !!errors.medicalTreatment && formData.medicalTreatment.length === 0,
     bills: !!errors.medicalBillRange && !formData.insuranceCoverage.medicalBillRange,
@@ -2766,9 +2763,9 @@ export default function IntakeWizardQuick() {
       }
       if (!formData.venue.state) err.state = t('intake.selectStateError')
       if (!formData.venue.county?.trim()) err.county = t('intake.enterCounty')
-      // Narrative text is optional but recommended; contact fields live on this combined screen too.
+      // Contact is optional here: it saves progress, and the results page asks
+      // again for anyone who skipped it. What is typed must still be valid.
       const email = formData.contact.email.trim()
-      if (!email || !formData.contact.phone.trim()) err.contact = tx('contact_required')
       if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) err.contactEmail = tx('contact_emailError')
       else if (email && emailDeliverable === 'bad') err.contactEmail = tx('contact_emailUndeliverable')
       const phoneError = validatePhoneField(formData.contact.phone)
@@ -3084,12 +3081,6 @@ export default function IntakeWizardQuick() {
     // The assessment was already created but some documents failed: retry uploads instead of re-submitting.
     if (assessmentId) {
       await retryFailedUploads()
-      return
-    }
-    if (!formData.contact.email.trim() || !formData.contact.phone.trim()) {
-      setErrors({ contact: tx('contact_required') })
-      setReturnToReviewFromStep('injury_type')
-      setCurrentStep('injury_type')
       return
     }
     if (!formData.insuranceCoverage.medicalBillRange) {
@@ -3692,7 +3683,7 @@ export default function IntakeWizardQuick() {
     }
     return (
     <div id="intake-contact" className="scroll-mt-24">
-      <SectionHeader title={<>{tx('contact_requiredTitle')}<RequiredTag label={tx('required_tag')} missing={missingRequired.contact} /></>} helper={tx('contact_requiredDesc')} />
+      <SectionHeader title={<>{tx('contact_requiredTitle')}<RequiredTag label={tx('optional_tag')} missing={missingRequired.contact} /></>} helper={tx('contact_optionalDesc')} />
       <div className="mt-3 space-y-2">
           {/*
             Each row is a grid item, and grid items default to min-width:auto —
@@ -3852,9 +3843,11 @@ export default function IntakeWizardQuick() {
 
     let questions: ReactNode[] = []
     if (isVehicle) {
+      // A pedestrian had no vehicle to damage or rent a replacement for.
+      const wasPedestrian = formData.incidentSubtype === 'pedestrian_accident' || b.crashType === 'pedestrian'
       questions = [
         question('crash', t('intake.vehicle_crashQuestion'), single('crashType', VEHICLE_CRASH_OPTIONS, 'grid-cols-2 sm:grid-cols-4'), tx('vehicle_crashHelper')),
-        question('damage', t('intake.vehicle_propertyDamage'), (
+        (!wasPedestrian || !!b.propertyDamage) && question('damage', t('intake.vehicle_propertyDamage'), (
           <>
             {single('propertyDamage', PROPERTY_DAMAGE_OPTIONS, 'grid-cols-2 sm:grid-cols-4')}
             {!!b.propertyDamage && (
@@ -4161,9 +4154,7 @@ export default function IntakeWizardQuick() {
         ? 'intake-incident-basics'
         : !(fd.venue.state && fd.venue.county?.trim())
           ? 'intake-where'
-          : !fd.contact.email.trim() || !fd.contact.phone.trim()
-            ? 'intake-contact'
-            : null
+          : null
       if (!targetId) return
       // Closing the panel brings the other case-type cards back above the target;
       // scrolling before that layout lands far past it on phones.
@@ -5127,6 +5118,7 @@ export default function IntakeWizardQuick() {
                   field. Repeating it here showed the message twice. */}
             </div>
         )
+        const noCareYet = formData.medicalTreatment.length > 0 && formData.medicalTreatment.every((value) => value === 'none')
         const injuryOptional = (
           <div className="space-y-4">
             {/* Case-type module that leads (toxic / med-mal / wrongful death):
@@ -5200,7 +5192,8 @@ export default function IntakeWizardQuick() {
             {/* Clinical treatment (PT, MRI, injections, surgery, ...) is captured
                 per body region in the dynamic injury cards above, so this generic
                 diagnoses list only appears when the claimant skipped the body map. */}
-            {!hasDynamicRegions && (
+            {/* A diagnosis needs a provider, so it is not asked of someone with no care yet. */}
+            {!hasDynamicRegions && (!noCareYet || formData.injuryDetails.diagnoses.length > 0) && (
             <div className="border-t border-slate-200 pt-4 dark:border-slate-700">
               <div>
                 <SectionHeader icon={ClipboardCheck} title={tx('injuryDetails_diagnosesQuestion')} helper={tx('injuryDetails_diagnosesHelper')} />
@@ -5281,8 +5274,8 @@ export default function IntakeWizardQuick() {
 
                 {/* Future treatment is asked once: what was recommended, then roughly
                     what it will cost once something has been. A deceased claimant
-                    will have no future treatment. */}
-                {!isDeceased && (
+                    will have no future treatment, nor will someone fully recovered. */}
+                {!isDeceased && (formData.injuryDetails.recoveryStatus !== 'fully_recovered' || formData.injuryDetails.futureTreatment.length > 0) && (
                 <section className="border-t border-slate-200 pt-4 dark:border-slate-700">
                   <SectionHeader icon={CalendarClock} title={tx('injuryDetails_futureTreatmentQuestion')} helper={tx('injuryDetails_selectAllApply')} />
                   <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
@@ -7252,7 +7245,7 @@ export default function IntakeWizardQuick() {
     if (currentStep === 'injury_type') {
       return (
         <div className="space-y-6">
-          <RequiredSummary text={tx('required_summary').replace('{count}', '4')} />
+          <RequiredSummary text={tx('required_summary').replace('{count}', '3')} />
           {renderStepContent('injury_type')}
           <div className="min-w-0 space-y-6">
               {renderStepContent('when', 'basics')}
