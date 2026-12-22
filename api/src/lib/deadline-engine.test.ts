@@ -41,7 +41,11 @@ describe('Florida and Louisiana amendments', () => {
 
   it('uses the shorter period when an approximate date spans an amendment', () => {
     const input = { state: 'FL', claimType: 'auto', incidentDate: '2023-03-15', incidentDateApproximate: true }
-    expect(day(run(input).expiresAt)).toBe('2025-03-31')
+    // The change fell mid-month: March 25 is the first two-year day and March
+    // 24 the last four-year day, so the month's first and last days are not enough.
+    expect(day(run(input).expiresAt)).toBe('2025-03-25')
+    expect(day(run(input).earliestAt)).toBe('2025-03-25')
+    expect(day(run(input).latestAt!)).toBe('2027-03-24')
     expect(run(input).status).not.toBe('expired')
     expect(codes(input)).toEqual(expect.arrayContaining(['incident_date_approximate', 'amendment_applicability']))
   })

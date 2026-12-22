@@ -123,9 +123,11 @@ const toDate = (day: string) => new Date(`${day}T12:00:00.000Z`)
 const daysBetween = (from: string, to: string) =>
   Math.round((toDate(to).getTime() - toDate(from).getTime()) / 86_400_000)
 
-function monthBounds(day: string): [string, string] {
+/** Every day, not just the first and last: a law can change mid-month. */
+function daysInMonth(day: string): string[] {
   const first = `${day.slice(0, 7)}-01`
-  return [first, addPeriod(addPeriod(first, { months: 1 }), { days: -1 })]
+  const count = daysBetween(first, addPeriod(first, { months: 1 }))
+  return Array.from({ length: count }, (_, i) => addPeriod(first, { days: i }))
 }
 
 /** Table periods that are not whole years, in the units the period is stated in. */
@@ -449,7 +451,7 @@ export function resolveDeadline(input: DeadlineInput, now: Date = new Date()): D
 
   // An approximate date, or a timestamp that was the evening before locally,
   // may fall on either side of an amendment. Work to the shortest reading.
-  const possibleDays = input.incidentDateApproximate ? monthBounds(incident.day) : [incident.earliestDay, incident.day]
+  const possibleDays = input.incidentDateApproximate ? daysInMonth(incident.day) : [incident.earliestDay, incident.day]
   const main = factsOn(incident.day)
   const windows = [...new Set(possibleDays)].map((day) => windowFor(factsOn(day), rule))
   const primary = windowFor(main, rule)
