@@ -1,6 +1,7 @@
 import { clearStoredAuth, getLoginRedirect } from './auth'
 import { apiDebug } from './debug'
 import { requestMfa } from './mfa-prompt'
+import { caseClaimTokenForRequest } from './pendingRegistration'
 import { getApiOrigin } from './runtimeEnv'
 
 // Resolve per request (same-origin proxy on local/LAN). Keep a `baseURL`
@@ -179,6 +180,13 @@ async function request<T = any>(method: string, url: string, data?: unknown, con
     url,
     hasToken: !!token,
   })
+
+  // A guest case sent for review is no longer readable by id alone; the browser
+  // that created it proves itself with the claim token on every call about it.
+  if (!headers.has('X-Case-Claim')) {
+    const claim = caseClaimTokenForRequest(url, config.params as Record<string, unknown> | undefined)
+    if (claim) headers.set('X-Case-Claim', claim)
+  }
 
   if (token && !config.skipAuth) {
     try {

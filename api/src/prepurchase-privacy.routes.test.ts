@@ -392,3 +392,42 @@ describe('pre-purchase claimant privacy (synthetic lead, pending offer)', () => 
     expect(anonymous.status).toBe(401)
   })
 })
+
+describe('demand letters before acquisition', () => {
+  const app = buildApp()
+  let introStatus: string
+
+  beforeEach(() => {
+    resetUniversalPrismaMock()
+    introStatus = 'PENDING'
+    const db = prisma as any
+    db.attorney.findFirst.mockResolvedValue({ id: 'att-1', lawFirmId: null })
+    db.introduction.findFirst.mockImplementation(async (args: any) => {
+      const wanted = args?.where?.status
+      return !wanted || wanted === introStatus ? { id: 'intro-1', status: introStatus } : null
+    })
+    db.leadSubmission.findFirst.mockResolvedValue(null)
+    db.firmMember.findFirst.mockResolvedValue(null)
+    db.caseWorkflow.findUnique.mockResolvedValue(null)
+    db.demandLetter.findMany.mockResolvedValue([{ id: 'demand-1', targetAmount: 30000, status: 'DRAFT', createdAt: new Date() }])
+  })
+
+  it('does not list a case’s letters to an attorney whose offer is pending, declined or expired', async () => {
+    ;(prisma as any).assessment.findUnique.mockResolvedValue({ userId: 'claimant-user-1' })
+    for (const status of ['PENDING', 'DECLINED', 'EXPIRED']) {
+      introStatus = status
+      const res = await request(app).get('/v1/demands/assessment/asm-1').set('Authorization', 'Bearer attorney')
+      expect(res.status).toBe(403)
+    }
+    introStatus = 'ACCEPTED'
+    const accepted = await request(app).get('/v1/demands/assessment/asm-1').set('Authorization', 'Bearer attorney')
+    expect(accepted.status).toBe(200)
+  })
+
+  it('does not treat an account-less case as open to any signed-in user', async () => {
+    ;(prisma as any).assessment.findUnique.mockResolvedValue({ userId: null })
+    ;(prisma as any).attorney.findFirst.mockResolvedValue(null)
+    const res = await request(app).get('/v1/demands/assessment/asm-1').set('Authorization', 'Bearer plaintiff')
+    expect(res.status).toBe(403)
+  })
+})
