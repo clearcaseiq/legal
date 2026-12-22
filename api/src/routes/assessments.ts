@@ -38,7 +38,8 @@ import {
 } from '../lib/client-consent-guard'
 import { assessmentContactEmails, isTransferableCaseOwner } from '../lib/guest-case-adoption'
 import { findOrCreateIntakeUser } from '../lib/intake-account'
-import { plaintiffContextFromIntake } from '../lib/claimant-contact'
+import { plaintiffContextFromIntake, updateClaimantContact } from '../lib/claimant-contact'
+import { normalizeSmsConsentLocale, recordSmsConsent } from '../lib/sms-consent'
 import { analyzeCaseWithChatGPT, CaseAnalysisRequest } from '../services/chatgpt'
 import { startAssessmentRouting } from '../lib/assessment-routing'
 import { generateSceneImageForAssessment } from '../services/incident-scene'
@@ -1573,6 +1574,75 @@ router.get('/', optionalAuthMiddleware, async (req: AuthRequest, res) => {
     }))
   } catch (error) {
     logger.error('Failed to list assessments', { error })
+    res.status(500).json({ error: 'Internal server error' })
+  }
+})
+
+const ResultsContact = z.object({
+  email: z.string().trim().max(254).optional(),
+  phone: z.string().trim().max(32).optional(),
+  smsConsent: z.object({ version: z.string().max(16), locale: z.string().max(8).optional() }).optional(),
+})
+
+/**
+ * Contact details for a claimant who skipped them at intake, asked for on the
+ * results page. Fill-only: a case id travels in links, so this never replaces
+ * an email or phone already on the case, and it answers only to the owner or
+ * the browser holding the case's claim token.
+ */
+router.post('/:id/contact', intakeLimiter, optionalAuthMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const id = req.params.id
+    const parsed = ResultsContact.safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid input' })
+
+    const assessment = await prisma.assessment.findUnique({ where: { id }, select: { userId: true, facts: true } })
+    if (!assessment) return res.status(404).json({ error: 'Assessment not found' })
+    const claimToken = caseClaimHeader(req.get('x-case-claim'))
+    const isOwner = !!req.user?.id && assessment.userId === req.user.id
+    if (!isOwner && !(claimToken && verifyClaimToken(claimToken) === id)) {
+      return res.status(403).json({ error: 'Not authorized' })
+    }
+
+    let facts: Record<string, any> = {}
+    try {
+      facts = JSON.parse(assessment.facts || '{}')
+    } catch {
+      facts = {}
+    }
+    const onFile = { ...plaintiffContextFromIntake(facts.intakeData), ...(facts.plaintiffContext || {}) }
+    const email = parsed.data.email || undefined
+    const phone = parsed.data.phone || undefined
+    if (!email && !phone) return res.status(400).json({ error: 'Enter an email or phone number' })
+    const patch = {
+      ...(email && !onFile.email ? { email } : {}),
+      ...(phone && !onFile.phone ? { phone } : {}),
+    }
+    const alreadyOnFile = [email && onFile.email ? 'email' : null, phone && onFile.phone ? 'phone' : null].filter(Boolean)
+    if (!Object.keys(patch).length) return res.json({ saved: [], alreadyOnFile })
+
+    const result = await updateClaimantContact({
+      assessmentId: id,
+      patch,
+      audit: { source: 'web', actor: { type: 'user', id: req.user?.id ?? null, label: req.user?.email ?? 'claimant (results page)' } },
+    })
+    if (!result.ok) return res.status(result.status).json({ error: result.message })
+
+    if (patch.phone && result.contact.phone && parsed.data.smsConsent) {
+      await recordSmsConsent({
+        phone: result.contact.phone,
+        version: parsed.data.smsConsent.version,
+        locale: normalizeSmsConsentLocale(parsed.data.smsConsent.locale),
+        source: 'results_contact',
+        userId: req.user?.id ?? null,
+        ipAddress: req.ip || null,
+        userAgent: req.get('user-agent') || null,
+      })
+    }
+
+    res.json({ saved: Object.keys(patch), alreadyOnFile })
+  } catch (error: any) {
+    logger.error('Failed to save results-page contact', { assessmentId: req.params.id, error: error?.message })
     res.status(500).json({ error: 'Internal server error' })
   }
 })

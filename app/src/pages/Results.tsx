@@ -57,6 +57,8 @@ import PlaintiffFactConfirmations from '../components/PlaintiffFactConfirmations
 import InfoDisclosure from '../components/InfoDisclosure'
 import EstimateAccuracyStages from '../components/EstimateAccuracyStages'
 import CaseFileChecklist from '../components/CaseFileChecklist'
+import ResultsContactPrompt from '../components/ResultsContactPrompt'
+import { resolveClaimantContact } from '../lib/claimantContact'
 import { useLanguage } from '../contexts/LanguageContext'
 import { formatPhoneInput, validatePhoneField } from '../lib/phone'
 import { isValidEmail } from '../lib/email'
@@ -917,6 +919,17 @@ export default function Results() {
     }
     return assessment?.facts || {}
   })()
+
+  // Intake lets the claimant skip email and phone; ask once more here. Only the
+  // browser that filed the case can add them, so only it is asked.
+  const claimantContactOnFile = resolveClaimantContact({ facts: parsedFacts })
+  const askForContact =
+    !!assessment?.id &&
+    !isSharedReadOnly &&
+    !hasValidAuthToken() &&
+    !!getCaseClaimToken(assessment.id) &&
+    !claimantContactOnFile.email &&
+    !claimantContactOnFile.phone
 
   const venueState = assessment?.venue?.state || assessment?.venueState || 'Unknown'
   const venueCounty = assessment?.venue?.county || assessment?.venueCounty
@@ -4729,6 +4742,8 @@ Checklist:
             <p className="text-sm text-slate-600">{t('results.overview.intro')}</p>
           </div>
 
+          {askForContact && <ResultsContactPrompt assessmentId={assessment.id} />}
+
           {/* Medical timeline | Damages | What's missing */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -4794,6 +4809,28 @@ Checklist:
               <button type="button" onClick={() => setActiveResultsTab('documents')} className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-brand-700 hover:text-brand-800">{t('results.overview.uploadToIncrease')} <ChevronRight className="h-3 w-3" /></button>
             </div>
           </div>
+
+          {/* Your options: the self-help demand used to be reachable only from the bottom of the Value tab */}
+          {!isSharedReadOnly && (
+            <div className="min-w-0 rounded-2xl border border-indigo-200 bg-indigo-50/60 p-5 shadow-sm" data-testid="results-overview-options">
+              <p className="font-display text-base font-semibold text-slate-900">{t('results.overview.optionsTitle')}</p>
+              <div className={`mt-3 grid grid-cols-1 gap-3 ${caseSubmittedForReview ? '' : 'md:grid-cols-2'}`}>
+                <div className="flex flex-col rounded-xl border border-indigo-100 bg-white p-4">
+                  <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-900"><FileText className="h-4 w-4 text-indigo-600" aria-hidden /> {t('results.overview.diyTitle')}</p>
+                  <p className="mt-1 text-sm leading-relaxed text-slate-600">{t('results.overview.diyBody')}</p>
+                  <p className="mt-2 text-xs text-slate-500"><span className="font-semibold text-slate-700">{diySuitabilityLabel}</span>{diyRiskFlags.length > 0 ? ` ${diyRiskFlags[0]}` : ''}</p>
+                  <Link to={`/demand/${assessment.id}`} className="btn-primary mt-3 self-start">{t('results.overview.diyCta')}</Link>
+                </div>
+                {!caseSubmittedForReview && (
+                  <div className="flex flex-col rounded-xl border border-indigo-100 bg-white p-4">
+                    <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-900"><Briefcase className="h-4 w-4 text-indigo-600" aria-hidden /> {t('results.overview.attorneyTitle')}</p>
+                    <p className="mt-1 text-sm leading-relaxed text-slate-600">{t('results.overview.attorneyBody')}</p>
+                    <button type="button" onClick={openAttorneyReviewFlow} className="btn-outline mt-3 self-start">{t('results.overview.attorneyCta')}</button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Important notes */}
           <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -5794,9 +5831,10 @@ Checklist:
               ) : (
                 <p className="text-xs font-medium text-emerald-600">{t('results.documents.allKeyUploaded')}</p>
               )}
-              <Link to={`/demand/${assessment.id}`} className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold ${missingDocItems.length > 0 ? 'bg-slate-100 text-slate-400' : 'bg-violet-600 text-white hover:bg-violet-700'}`}>
-                {missingDocItems.length > 0 ? <Lock className="h-4 w-4" aria-hidden /> : <FileText className="h-4 w-4" aria-hidden />}
-                {missingDocItems.length > 0 ? t('results.documents.unlockDemand') : t('results.documents.buildDemand')}
+              {/* The builder works without these documents, so the button never looks locked. */}
+              <Link to={`/demand/${assessment.id}`} className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-700">
+                <FileText className="h-4 w-4" aria-hidden />
+                {t('results.documents.buildDemand')}
               </Link>
             </div>
           </div>
