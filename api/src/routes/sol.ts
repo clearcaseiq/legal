@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { calculateSOL, getSOLStatus } from '../lib/solRules'
-import { searchSolCitations } from '../lib/legal-grounding'
+import { resolveSolAuthority, solAuthoritySummary } from '../lib/legal-grounding'
 import { logger } from '../lib/logger'
 import { z } from 'zod'
 
@@ -12,7 +12,8 @@ const SOLRequest = z.object({
     state: z.string(),
     county: z.string().optional()
   }),
-  claimType: z.string()
+  claimType: z.string(),
+  defendantType: z.enum(['private', 'government']).optional()
 })
 
 // Calculate statute of limitations
@@ -26,7 +27,7 @@ router.post('/calculate', async (req, res) => {
       })
     }
 
-    const { incidentDate, venue, claimType } = parsed.data
+    const { incidentDate, venue, claimType, defendantType } = parsed.data
     
     const result = calculateSOL(incidentDate, venue, claimType)
     const status = getSOLStatus(result.daysRemaining)
@@ -37,16 +38,20 @@ router.post('/calculate', async (req, res) => {
       daysRemaining: result.daysRemaining 
     })
 
-    const citations = await searchSolCitations({
+    // Citations never change the calculated deadline above.
+    const authority = resolveSolAuthority({
       state: venue.state,
       claimType,
-      topK: 4,
-    }).catch((error) => {
-      logger.warn('SOL citation lookup failed', {
-        error: error instanceof Error ? error.message : String(error),
-      })
-      return []
+      accrualDate: incidentDate,
+      defendantType: defendantType ?? null,
     })
+    if (authority.requiresAttorneyDeadlineVerification) {
+      logger.info('SOL authority requires attorney deadline verification', {
+        venue: venue.state,
+        claimType,
+        reasons: authority.reasons,
+      })
+    }
 
     res.json({
       ...result,
@@ -54,7 +59,8 @@ router.post('/calculate', async (req, res) => {
       incident_date: incidentDate,
       venue,
       claim_type: claimType,
-      citations,
+      citations: authority.citations,
+      authority: solAuthoritySummary(authority),
     })
   } catch (error) {
     // "No SOL rule found" is an expected, handled condition (a venue/claim-type combo

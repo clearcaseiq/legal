@@ -2,7 +2,11 @@ import { type FormEvent, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, CalendarClock, CheckCircle2, ShieldAlert } from 'lucide-react'
 import SeoCiteEmbed from '../components/SeoCiteEmbed'
-import SolAuthorityCitations from '../components/SolAuthorityCitations'
+import SolAuthorityCitations, {
+  SOL_AUTHORITY_UNAVAILABLE,
+  type SolAuthorityCite,
+  type SolAuthorityStatus,
+} from '../components/SolAuthorityCitations'
 import { START_ASSESSMENT_HREF } from '../data/appRoutes'
 import { calculateSOL } from '../lib/api-plaintiff'
 import {
@@ -14,13 +18,7 @@ import {
   type PublicSolResult,
 } from '../lib/publicCaSol'
 
-type SolCitation = {
-  citation: string
-  title?: string | null
-  url?: string | null
-  excerpt?: string | null
-  source?: string | null
-}
+type SolCitation = SolAuthorityCite
 
 const statusStyles: Record<PublicSolResult['status'], string> = {
   ok: 'border-emerald-200 bg-emerald-50 text-emerald-900',
@@ -38,6 +36,7 @@ export default function CaliforniaSolChecker() {
   const [againstGovernment, setAgainstGovernment] = useState(false)
   const [result, setResult] = useState<PublicSolResult | null>(null)
   const [citations, setCitations] = useState<SolCitation[]>([])
+  const [authority, setAuthority] = useState<SolAuthorityStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const maxDate = useMemo(() => new Date().toISOString().slice(0, 10), [])
@@ -48,19 +47,27 @@ export default function CaliforniaSolChecker() {
     if ('error' in computed) {
       setResult(null)
       setCitations([])
+      setAuthority(null)
       setError(computed.error)
       return
     }
     setError(null)
     setResult(computed)
     try {
-      const data = await calculateSOL(incidentDate, { state: 'CA' }, claimType)
+      const data = await calculateSOL(
+        incidentDate,
+        { state: 'CA' },
+        claimType,
+        againstGovernment ? 'government' : undefined,
+      )
       const cites = Array.isArray(data?.citations)
         ? (data.citations as SolCitation[]).filter((c) => c?.citation)
         : []
       setCitations(cites)
+      setAuthority(data?.authority ?? SOL_AUTHORITY_UNAVAILABLE)
     } catch {
       setCitations([])
+      setAuthority(SOL_AUTHORITY_UNAVAILABLE)
     }
   }
 
@@ -176,7 +183,7 @@ export default function CaliforniaSolChecker() {
             </div>
           </div>
 
-          {citations.length > 0 ? <SolAuthorityCitations citations={citations} /> : null}
+          <SolAuthorityCitations citations={citations} authority={authority} />
 
           {result.governmentDeadline && result.governmentStatus && result.governmentDaysRemaining != null && (
             <div className={`rounded-2xl border p-5 ${statusStyles[result.governmentStatus]}`}>

@@ -165,9 +165,13 @@ export default function CaseCoachPanel({
                 )}
               </div>
               <p className="mt-1 text-xs leading-5 text-slate-500">{insight.why}</p>
-              {insight.citations && insight.citations.length > 0 ? (
+              {insight.citations?.length || insight.authority?.requiresAttorneyDeadlineVerification ? (
                 <div className="mt-2">
-                  <SolAuthorityCitations citations={insight.citations} variant="compact" />
+                  <SolAuthorityCitations
+                    citations={insight.citations ?? []}
+                    authority={insight.authority}
+                    variant="compact"
+                  />
                 </div>
               ) : null}
               <div className="mt-2 flex flex-wrap items-center gap-2">

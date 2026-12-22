@@ -642,8 +642,13 @@ export async function listFiles(assessmentId: string) {
 }
 
 // SOL API
-export async function calculateSOL(incidentDate: string, venue: { state: string; county?: string }, claimType: string) {
-  const { data } = await api.post('/v1/sol/calculate', { incidentDate, venue, claimType })
+export async function calculateSOL(
+  incidentDate: string,
+  venue: { state: string; county?: string },
+  claimType: string,
+  defendantType?: 'private' | 'government',
+) {
+  const { data } = await api.post('/v1/sol/calculate', { incidentDate, venue, claimType, defendantType })
   return data
 }
 
@@ -3451,6 +3456,8 @@ export interface CoachCitation {
   url?: string | null
   excerpt?: string | null
   source?: string | null
+  lastVerified?: string | null
+  attorneyReviewStatus?: 'pending' | 'approved' | 'rejected' | null
 }
 
 export interface CoachInsight {
@@ -3465,6 +3472,15 @@ export interface CoachInsight {
   actions: CaseIntelligenceGapAction[]
   /** Primary-authority cites from the Legal Knowledge Engine (SOL insights). */
   citations?: CoachCitation[]
+  /** SOL authority verification status, present even when nothing could be cited. */
+  authority?: {
+    status: 'source_checked' | 'not_verified'
+    attorneyReviewStatus: 'pending' | 'approved' | 'rejected' | null
+    requiresAttorneyDeadlineVerification: boolean
+    reasons: string[]
+    message: string | null
+    deadlineNotice: string
+  }
   autoTaskId?: string
   autoTaskCreated?: boolean
 }

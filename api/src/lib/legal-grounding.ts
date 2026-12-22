@@ -1,79 +1,51 @@
 /**
- * Cite-backed legal retrieval for SOL + case coach.
+ * Cite-backed legal authority for SOL + case coach.
  *
- * Queries the ML retrieval service (pgvector or JSONL fallback) for California
- * PI authority and returns attorney-facing citation cards. Fail-soft: returns []
- * when ML is off or unreachable. CA SOL also has a curated public-domain
- * fallback so cite-backed answers work before embeddings are indexed.
+ * SOL citations come only from the curated, source-checked rows in
+ * data/sol-authority.json. Retrieval is never used for SOL citations: a
+ * semantic neighbor does not establish that a statute applies. When no curated
+ * row applies, the result carries no citations and flags the case for attorney
+ * deadline verification instead.
+ *
+ * This module never computes or stores deadlines; solRules.ts does that.
+ *
+ * General PI grounding (searchPiLegalContext) still queries the ML retrieval
+ * service and fails soft when it is off or unreachable.
  */
 import { readFileSync } from 'fs'
 import path from 'path'
 import { ENV } from '../env'
 import { searchGroundedLegalContext, type GroundedContextMatch } from './ml-service'
 
-type SolAuthorityRow = {
-  states?: string[]
+export type SolAuthorityRole = 'limitations' | 'claim_presentation' | 'pre_suit_notice'
+export type SolDefendantType = 'private' | 'government'
+export type AttorneyReviewStatus = 'pending' | 'approved' | 'rejected'
+
+export type SolAuthorityRow = {
+  id: string
+  jurisdiction: string
+  role: SolAuthorityRole
   claimTypes: string[]
+  defendantTypes: SolDefendantType[]
   citation: string
   title: string
   excerpt: string
-  url: string
+  officialSourceUrl: string
   source: string
-}
-
-let cachedSolAuthority: SolAuthorityRow[] | null = null
-
-function loadSolAuthority(): SolAuthorityRow[] {
-  if (cachedSolAuthority) return cachedSolAuthority
-  const candidates = [
-    // Multi-state curated authority (preferred)
-    path.resolve(__dirname, '../../data/sol-authority.json'),
-    path.resolve(__dirname, '../../../data/sol-authority.json'),
-    path.resolve(process.cwd(), 'data/sol-authority.json'),
-    path.resolve(process.cwd(), 'api/data/sol-authority.json'),
-    // Legacy CA-only file
-    path.resolve(__dirname, '../../data/ca-sol-authority.json'),
-    path.resolve(__dirname, '../../../data/ca-sol-authority.json'),
-    path.resolve(process.cwd(), 'data/ca-sol-authority.json'),
-    path.resolve(process.cwd(), 'api/data/ca-sol-authority.json'),
-  ]
-  for (const filePath of candidates) {
-    try {
-      cachedSolAuthority = JSON.parse(readFileSync(filePath, 'utf8')) as SolAuthorityRow[]
-      return cachedSolAuthority
-    } catch {
-      /* try next */
-    }
+  /** Inclusive accrual-date window (YYYY-MM-DD); null is unbounded. */
+  effectiveFrom: string | null
+  effectiveTo: string | null
+  effectiveDateBasis: 'accrual'
+  effectiveDateNote: string
+  applicabilityConditions: string[]
+  exceptions: string[]
+  sourceVerification: { lastVerified: string; method: string }
+  attorneyReview: {
+    status: AttorneyReviewStatus
+    reviewedBy: string | null
+    reviewedAt: string | null
+    notes: string | null
   }
-  cachedSolAuthority = []
-  return cachedSolAuthority
-}
-
-function localSolCitations(state?: string | null, claimType?: string | null): LegalCitation[] {
-  const stateKey = String(state || 'CA').trim().toUpperCase() || 'CA'
-  const key = String(claimType || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, '_')
-  const rows = loadSolAuthority().filter((row) => {
-    const states = (row.states && row.states.length ? row.states : ['CA']).map((s) => s.toUpperCase())
-    if (!states.includes(stateKey) && !states.includes('*')) return false
-    if (row.claimTypes.includes('*')) return true
-    if (!key) return row.claimTypes.includes('personal_injury')
-    return row.claimTypes.some((t) => t.toLowerCase() === key || t.toLowerCase() === 'personal_injury')
-  })
-  const specific = rows.filter((r) => !r.claimTypes.includes('*'))
-  const wildcard = rows.filter((r) => r.claimTypes.includes('*'))
-  const ordered = [...specific, ...wildcard]
-  return ordered.slice(0, 4).map((row) => ({
-    citation: row.citation,
-    title: row.title,
-    excerpt: row.excerpt,
-    url: row.url,
-    source: row.source,
-    score: 1,
-    externalId: `local:${row.citation}`,
-  }))
 }
 
 export type LegalCitation = {
@@ -86,58 +58,291 @@ export type LegalCitation = {
   externalId: string
 }
 
-const STATE_NAME_TO_CODE: Record<string, string> = {
-  CALIFORNIA: 'CA',
-  TEXAS: 'TX',
-  'NEW YORK': 'NY',
-  FLORIDA: 'FL',
+export type SolCitation = LegalCitation & {
+  authorityId: string
+  role: SolAuthorityRole
+  effectiveFrom: string | null
+  effectiveTo: string | null
+  effectiveDateNote: string
+  applicabilityConditions: string[]
+  exceptions: string[]
+  lastVerified: string
+  attorneyReviewStatus: AttorneyReviewStatus
+}
+
+export type SolAuthorityGap =
+  | 'unsupported_jurisdiction'
+  | 'unsupported_claim_type'
+  | 'government_defendant'
+  | 'accrual_date_required'
+  | 'no_authority_for_accrual_date'
+  | 'conflicting_authority'
+
+export type SolAuthorityResult = {
+  jurisdiction: string | null
+  claimType: string | null
+  /** source_checked: every citation matches its official text. It does not mean attorney-reviewed. */
+  status: 'source_checked' | 'not_verified'
+  citations: SolCitation[]
+  /** Least-reviewed status across the returned citations; null when there are none. */
+  attorneyReviewStatus: AttorneyReviewStatus | null
+  requiresAttorneyDeadlineVerification: boolean
+  reasons: SolAuthorityGap[]
+  message: string | null
+  deadlineNotice: string
+}
+
+export const SOL_AUTHORITY_NOT_VERIFIED_MESSAGE =
+  'Legal authority not yet verified for this jurisdiction and claim type.'
+export const SOL_AUTHORITY_PARTIAL_MESSAGE =
+  'Verified authority covers only part of this claim. Other deadlines may apply.'
+export const SOL_DEADLINE_NOTICE =
+  'A filing deadline may still apply. An attorney must verify the deadline for this case.'
+
+let cachedSolAuthority: SolAuthorityRow[] | null = null
+
+function loadSolAuthority(): SolAuthorityRow[] {
+  if (cachedSolAuthority) return cachedSolAuthority
+  const candidates = [
+    path.resolve(__dirname, '../../data/sol-authority.json'),
+    path.resolve(__dirname, '../../../data/sol-authority.json'),
+    path.resolve(process.cwd(), 'data/sol-authority.json'),
+    path.resolve(process.cwd(), 'api/data/sol-authority.json'),
+  ]
+  for (const filePath of candidates) {
+    try {
+      cachedSolAuthority = JSON.parse(readFileSync(filePath, 'utf8')) as SolAuthorityRow[]
+      return cachedSolAuthority
+    } catch {
+      /* try next */
+    }
+  }
+  // Fail closed: without the curated file every lookup is not_verified.
+  cachedSolAuthority = []
+  return cachedSolAuthority
+}
+
+export function getSolAuthorityRows(): readonly SolAuthorityRow[] {
+  return loadSolAuthority()
+}
+
+const US_JURISDICTIONS: Record<string, string> = {
+  ALABAMA: 'AL',
+  ALASKA: 'AK',
   ARIZONA: 'AZ',
-  NEVADA: 'NV',
-  WASHINGTON: 'WA',
-  OREGON: 'OR',
+  ARKANSAS: 'AR',
+  CALIFORNIA: 'CA',
   COLORADO: 'CO',
-  ILLINOIS: 'IL',
-  PENNSYLVANIA: 'PA',
+  CONNECTICUT: 'CT',
+  DELAWARE: 'DE',
+  'DISTRICT OF COLUMBIA': 'DC',
+  FLORIDA: 'FL',
   GEORGIA: 'GA',
-  'NORTH CAROLINA': 'NC',
-  'NEW JERSEY': 'NJ',
-  OHIO: 'OH',
-  MICHIGAN: 'MI',
-  VIRGINIA: 'VA',
-  MASSACHUSETTS: 'MA',
+  HAWAII: 'HI',
+  IDAHO: 'ID',
+  ILLINOIS: 'IL',
+  INDIANA: 'IN',
+  IOWA: 'IA',
+  KANSAS: 'KS',
+  KENTUCKY: 'KY',
+  LOUISIANA: 'LA',
+  MAINE: 'ME',
   MARYLAND: 'MD',
+  MASSACHUSETTS: 'MA',
+  MICHIGAN: 'MI',
+  MINNESOTA: 'MN',
+  MISSISSIPPI: 'MS',
+  MISSOURI: 'MO',
+  MONTANA: 'MT',
+  NEBRASKA: 'NE',
+  NEVADA: 'NV',
+  'NEW HAMPSHIRE': 'NH',
+  'NEW JERSEY': 'NJ',
+  'NEW MEXICO': 'NM',
+  'NEW YORK': 'NY',
+  'NORTH CAROLINA': 'NC',
+  'NORTH DAKOTA': 'ND',
+  OHIO: 'OH',
+  OKLAHOMA: 'OK',
+  OREGON: 'OR',
+  PENNSYLVANIA: 'PA',
+  'RHODE ISLAND': 'RI',
+  'SOUTH CAROLINA': 'SC',
+  'SOUTH DAKOTA': 'SD',
   TENNESSEE: 'TN',
+  TEXAS: 'TX',
+  UTAH: 'UT',
+  VERMONT: 'VT',
+  VIRGINIA: 'VA',
+  WASHINGTON: 'WA',
+  'WEST VIRGINIA': 'WV',
+  WISCONSIN: 'WI',
+  WYOMING: 'WY',
 }
+const US_JURISDICTION_CODES = new Set(Object.values(US_JURISDICTIONS))
 
-/** Normalize venue strings like "California" / "ca" → "CA". */
+/**
+ * Normalize venue strings like "California" / "ca" → "CA". Anything that is
+ * not a U.S. state or DC returns null rather than a guessed code.
+ */
 export function normalizeJurisdictionCode(state: string | null | undefined): string | null {
-  const raw = String(state || '').trim()
+  const raw = String(state || '').trim().replace(/\s+/g, ' ').toUpperCase()
   if (!raw) return null
-  if (raw.length === 2) return raw.toUpperCase()
-  const fromName = STATE_NAME_TO_CODE[raw.toUpperCase()]
-  return fromName || raw.toUpperCase().slice(0, 2)
+  if (US_JURISDICTION_CODES.has(raw)) return raw
+  return US_JURISDICTIONS[raw] ?? null
 }
 
-function formatClaimType(claimType?: string | null): string {
-  return String(claimType || 'personal injury').replace(/_/g, ' ')
-}
-
-function isMedicalMalpracticeClaim(claimType?: string | null): boolean {
+function normalizeClaimTypeKey(claimType?: string | null): string | null {
   const key = String(claimType || '').trim().toLowerCase().replace(/[\s-]+/g, '_')
-  return /med|malpractice|healthcare|health_care/.test(key)
+  return key || null
 }
 
-function californiaCcpSection(match: GroundedContextMatch): string | undefined {
-  const citedSection = /^(?:Cal(?:ifornia)?\.?\s+)?(?:Code (?:of Civil Procedure|Civ\.?\s+Proc\.?)|CCP)\s+(?:§\s*)?(\d+(?:\.\d+)?)(?:\s*\([a-z0-9]+\))*\.?$/i
-  const fromCitation = citedSection.exec(match.citation?.trim() || '')?.[1]
-  if (!fromCitation) return undefined
-  const fromId = /^leginfo:([^:]+):([^:]+):/i.exec(match.external_id)
-  if (fromId && (fromId[1].toUpperCase() !== 'CCP' || fromId[2] !== fromCitation)) return undefined
-  const meta = match.metadata
-  const code = String(meta?.law_code || '').trim().toUpperCase()
-  const section = String(meta?.section_num || '').trim().replace(/\.$/, '')
-  if ((code && code !== 'CCP') || (section && section !== fromCitation)) return undefined
-  return fromCitation
+function toIsoDay(value: string | Date | null | undefined): string | null | 'invalid' {
+  if (value == null || value === '') return null
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value)) return value.slice(0, 10)
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isNaN(date.getTime()) ? 'invalid' : date.toISOString().slice(0, 10)
+}
+
+function inEffectiveWindow(row: SolAuthorityRow, day: string): boolean {
+  if (row.effectiveFrom && day < row.effectiveFrom) return false
+  if (row.effectiveTo && day > row.effectiveTo) return false
+  return true
+}
+
+const ROLE_ORDER: Record<SolAuthorityRole, number> = {
+  limitations: 0,
+  claim_presentation: 1,
+  pre_suit_notice: 2,
+}
+const REVIEW_ORDER: Record<AttorneyReviewStatus, number> = { rejected: 0, pending: 1, approved: 2 }
+
+function toSolCitation(row: SolAuthorityRow): SolCitation {
+  return {
+    citation: row.citation,
+    title: row.title,
+    excerpt: row.excerpt,
+    url: row.officialSourceUrl,
+    source: row.source,
+    score: 1,
+    externalId: `local:${row.id}`,
+    authorityId: row.id,
+    role: row.role,
+    effectiveFrom: row.effectiveFrom,
+    effectiveTo: row.effectiveTo,
+    effectiveDateNote: row.effectiveDateNote,
+    applicabilityConditions: row.applicabilityConditions,
+    exceptions: row.exceptions,
+    lastVerified: row.sourceVerification.lastVerified,
+    attorneyReviewStatus: row.attorneyReview.status,
+  }
+}
+
+export type SolAuthorityInput = {
+  state?: string | null
+  claimType?: string | null
+  /** Accrual date, or the incident date as a proxy. Selects the statute version in force. */
+  accrualDate?: string | Date | null
+  /** Unknown (null) is treated as non-government: government-only authority is not returned. */
+  defendantType?: SolDefendantType | null
+}
+
+/** Pure selection over the given rows; resolveSolAuthority supplies the curated file. */
+export function selectSolAuthority(
+  rows: readonly SolAuthorityRow[],
+  input: SolAuthorityInput,
+): SolAuthorityResult {
+  const jurisdiction = normalizeJurisdictionCode(input.state)
+  const claimType = normalizeClaimTypeKey(input.claimType)
+  const government = input.defendantType === 'government'
+  const notVerified = (reasons: SolAuthorityGap[]): SolAuthorityResult => ({
+    jurisdiction,
+    claimType,
+    status: 'not_verified',
+    citations: [],
+    attorneyReviewStatus: null,
+    requiresAttorneyDeadlineVerification: true,
+    reasons,
+    message: SOL_AUTHORITY_NOT_VERIFIED_MESSAGE,
+    deadlineNotice: SOL_DEADLINE_NOTICE,
+  })
+
+  if (!jurisdiction) return notVerified(['unsupported_jurisdiction'])
+  const inJurisdiction = rows.filter(
+    (row) => row.jurisdiction === jurisdiction && row.attorneyReview.status !== 'rejected',
+  )
+  if (!inJurisdiction.length) return notVerified(['unsupported_jurisdiction'])
+  if (!claimType) return notVerified(['unsupported_claim_type'])
+
+  const eligible = inJurisdiction.filter(
+    (row) =>
+      row.claimTypes.includes(claimType) &&
+      (government ? row.defendantTypes.includes('government') : row.defendantTypes.includes('private')),
+  )
+  if (!eligible.length) {
+    return notVerified(government ? ['government_defendant'] : ['unsupported_claim_type'])
+  }
+
+  const accrual = toIsoDay(input.accrualDate)
+  let applicable: SolAuthorityRow[]
+  if (accrual === 'invalid' || accrual === null) {
+    // Without an accrual date, a role with more than one version cannot be resolved.
+    const roles = eligible.map((row) => row.role)
+    if (new Set(roles).size !== roles.length) return notVerified(['accrual_date_required'])
+    applicable = eligible
+  } else {
+    applicable = eligible.filter((row) => inEffectiveWindow(row, accrual))
+    if (!applicable.length) return notVerified(['no_authority_for_accrual_date'])
+  }
+
+  const byRole = new Map<SolAuthorityRole, Set<string>>()
+  for (const row of applicable) {
+    const cites = byRole.get(row.role) ?? new Set<string>()
+    cites.add(row.citation)
+    byRole.set(row.role, cites)
+  }
+  if ([...byRole.values()].some((cites) => cites.size > 1)) return notVerified(['conflicting_authority'])
+
+  const hasLimitations = byRole.has('limitations')
+  if (!hasLimitations && !government) return notVerified(['no_authority_for_accrual_date'])
+
+  const citations = [...applicable]
+    .sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role])
+    .map(toSolCitation)
+  const attorneyReviewStatus = citations.reduce<AttorneyReviewStatus>(
+    (least, c) => (REVIEW_ORDER[c.attorneyReviewStatus] < REVIEW_ORDER[least] ? c.attorneyReviewStatus : least),
+    'approved',
+  )
+  // Government claims always need attorney confirmation: suit deadlines after a
+  // claim decision are not in the curated authority.
+  const reasons: SolAuthorityGap[] = government ? ['government_defendant'] : []
+  return {
+    jurisdiction,
+    claimType,
+    status: 'source_checked',
+    citations,
+    attorneyReviewStatus,
+    requiresAttorneyDeadlineVerification: reasons.length > 0,
+    reasons,
+    message: reasons.length ? SOL_AUTHORITY_PARTIAL_MESSAGE : null,
+    deadlineNotice: SOL_DEADLINE_NOTICE,
+  }
+}
+
+export function resolveSolAuthority(input: SolAuthorityInput): SolAuthorityResult {
+  return selectSolAuthority(loadSolAuthority(), input)
+}
+
+/** Response shape for clients: everything except the citations themselves. */
+export function solAuthoritySummary(result: SolAuthorityResult) {
+  return {
+    status: result.status,
+    attorneyReviewStatus: result.attorneyReviewStatus,
+    requiresAttorneyDeadlineVerification: result.requiresAttorneyDeadlineVerification,
+    reasons: result.reasons,
+    message: result.message,
+    deadlineNotice: result.deadlineNotice,
+  }
 }
 
 function toCitation(match: GroundedContextMatch): LegalCitation {
@@ -170,12 +375,6 @@ export function citationAppearsInSource(citation: string, sourceText: string): b
   return sections.some((section) => hay.includes(section))
 }
 
-function retrievedCcpSection(item: LegalCitation, section: string): boolean {
-  const escaped = section.replace('.', '\\.')
-  if (new RegExp(`(?:§|section)\\s*${escaped}\\b`, 'i').test(item.citation)) return true
-  return new RegExp(`:${escaped}(?::|$)`).test(item.externalId)
-}
-
 function dedupeCitations(items: LegalCitation[], limit: number): LegalCitation[] {
   const seen = new Set<string>()
   const out: LegalCitation[] = []
@@ -189,15 +388,14 @@ function dedupeCitations(items: LegalCitation[], limit: number): LegalCitation[]
   return out
 }
 
-/** General PI grounding for analysis / coach (statutes + opinions). */
+/** General PI grounding for analysis / coach (statutes + opinions). Not for SOL citations. */
 export async function searchPiLegalContext(input: {
   query: string
   state?: string | null
   claimType?: string | null
   topK?: number
-  /** Prefer statutes over case law when both match (SOL answers). */
+  /** Prefer statutes over case law when both match. */
   preferStatutes?: boolean
-  acceptMatch?: (match: GroundedContextMatch) => boolean
 }): Promise<LegalCitation[]> {
   if (!ENV.ML_RETRIEVAL_ENABLED) return []
   const jurisdiction = normalizeJurisdictionCode(input.state)
@@ -212,7 +410,7 @@ export async function searchPiLegalContext(input: {
   })
   if (!response?.matches?.length) return []
 
-  let matches = input.acceptMatch ? response.matches.filter(input.acceptMatch) : response.matches
+  let matches = response.matches
   if (input.preferStatutes) {
     matches = [...matches].sort((a, b) => {
       const aStat = a.source.includes('leginfo') || String(a.metadata?.doc_type || '') === 'legislation' ? 1 : 0
@@ -226,90 +424,21 @@ export async function searchPiLegalContext(input: {
   return dedupeCitations(verified, input.topK || ENV.ML_RETRIEVAL_TOP_K)
 }
 
-/**
- * Targeted SOL authority for a venue/claim type.
- * Example query for CA auto: "California Code of Civil Procedure 335.1 personal injury statute of limitations"
- */
-function solSearchQuery(jurisdiction: string, claimType?: string | null): string {
-  const claim = formatClaimType(claimType)
-  const key = String(claimType || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, '_')
-  const medmal = isMedicalMalpracticeClaim(key)
-  const government = /gov|public|entity|911/.test(key)
-  if (jurisdiction === 'CA') {
-    if (medmal) return `California CCP 340.5 medical malpractice statute of limitations ${claim} filing deadline`
-    if (government) {
-      return `California Government Code 911.2 claim presentation deadline personal injury ${claim}`
-    }
-    return `California Code of Civil Procedure statute of limitations ${claim} CCP 335.1 filing deadline`
+/** Append SOL authority (or its absence) to coach "why" copy. Deterministic; no invented law. */
+export function appendSolAuthorityToWhy(why: string, result: SolAuthorityResult): string {
+  const parts = [why]
+  if (result.citations.length) {
+    const lines = result.citations
+      .slice(0, 3)
+      .map((c) => (c.url ? `${c.citation} — ${c.url}` : c.citation))
+    const review = result.attorneyReviewStatus === 'approved' ? '' : ' (attorney review pending)'
+    parts.push(`Authority${review}: ${lines.join('; ')}.`)
   }
-  if (jurisdiction === 'NY') {
-    if (medmal) return `New York CPLR 214-a medical malpractice statute of limitations ${claim} filing deadline`
-    return `New York CPLR 214(5) CVP Law § 214 personal injury statute of limitations ${claim} filing deadline`
+  if (result.requiresAttorneyDeadlineVerification) {
+    if (result.message) parts.push(result.message)
+    parts.push(result.deadlineNotice)
   }
-  if (jurisdiction === 'TX') {
-    if (medmal) {
-      return `Texas Civil Practice and Remedies Code 74.251 health care liability statute of limitations ${claim}`
-    }
-    return `Texas Civil Practice and Remedies Code 16.003 personal injury statute of limitations ${claim} filing deadline`
-  }
-  if (jurisdiction === 'FL') {
-    return `Florida Statutes 95.11 negligence personal injury statute of limitations ${claim} filing deadline`
-  }
-  return `${jurisdiction} statute of limitations ${claim} personal injury filing deadline`
-}
-
-export async function searchSolCitations(input: {
-  state?: string | null
-  claimType?: string | null
-  topK?: number
-}): Promise<LegalCitation[]> {
-  const jurisdiction = normalizeJurisdictionCode(input.state) || 'CA'
-  const query = solSearchQuery(jurisdiction, input.claimType)
-  const topK = input.topK || 4
-  const curated = localSolCitations(jurisdiction, input.claimType)
-  // Semantic similarity and generic PI tags do not establish applicability.
-  // Only CA has reviewed supplemental sections; other states use curated
-  // authority alone until theirs are reviewed.
-  if (jurisdiction !== 'CA') return curated.slice(0, topK)
-  // In CA, supplement only with verified CCP code/sections: malpractice notice
-  // (§ 364) for medmal, or computation of filing time (§ 12) for other claims.
-  const medmal = isMedicalMalpracticeClaim(input.claimType)
-  const approvedCaSection = medmal ? '364' : '12'
-  const search = (searchQuery: string) =>
-    searchPiLegalContext({
-      query: searchQuery,
-      state: jurisdiction,
-      claimType: input.claimType,
-      // Keep eligible lower-ranked candidates when the leading hits are rejected.
-      topK: Math.max(topK, 8),
-      preferStatutes: true,
-      acceptMatch: (match) => californiaCcpSection(match) === approvedCaSection,
-    })
-  let fromMl = await search(query)
-  // A 340.5 limitations query no longer ranks the pre-suit notice statute in the
-  // top neighbors once the corpus is large. Ask for § 364 by name.
-  if (medmal && !fromMl.some((item) => retrievedCcpSection(item, '364'))) {
-    const notice = await search(
-      'California Code of Civil Procedure 364 notice of intent to commence action against a health care provider',
-    )
-    fromMl = dedupeCitations([...fromMl, ...notice], topK)
-  }
-  // Curated SOL authority leads; ML fills supporting cites without displacing known statutes
-  // (e.g. CCP 335.1 / CPLR 214(5) over near-neighbor sections).
-  if (!fromMl.length) return curated.slice(0, topK)
-  return dedupeCitations([...curated, ...fromMl], topK)
-}
-
-/** Append citation lines to coach "why" copy (deterministic; no invented law). */
-export function appendCitationsToWhy(why: string, citations: LegalCitation[]): string {
-  if (!citations.length) return why
-  const lines = citations
-    .slice(0, 3)
-    .map((c) => (c.url ? `${c.citation} — ${c.url}` : c.citation))
-  return `${why} Authority: ${lines.join('; ')}.`
+  return parts.join(' ')
 }
 
 export function formatCitationsForPrompt(citations: LegalCitation[]): string {

@@ -13,243 +13,417 @@ vi.mock('./ml-service', () => ({
   searchGroundedLegalContext: vi.fn(),
 }))
 
-import { searchGroundedLegalContext, type GroundedContextMatch } from './ml-service'
+import { searchGroundedLegalContext } from './ml-service'
 import {
-  appendCitationsToWhy,
+  SOL_AUTHORITY_NOT_VERIFIED_MESSAGE,
+  SOL_AUTHORITY_PARTIAL_MESSAGE,
+  SOL_DEADLINE_NOTICE,
+  appendSolAuthorityToWhy,
+  getSolAuthorityRows,
   normalizeJurisdictionCode,
+  resolveSolAuthority,
   searchPiLegalContext,
-  searchSolCitations,
+  selectSolAuthority,
+  type SolAuthorityRow,
 } from './legal-grounding'
 
-function ccpMatch(section: string, extra: Partial<GroundedContextMatch> = {}): GroundedContextMatch {
-  const citation = `Cal. Code Civ. Proc. § ${section}`
+const ACCRUAL = '2025-06-01'
+
+function cites(input: Parameters<typeof resolveSolAuthority>[0]): string[] {
+  return resolveSolAuthority(input).citations.map((c) => c.citation)
+}
+
+function expectNotVerified(input: Parameters<typeof resolveSolAuthority>[0], reason: string) {
+  const result = resolveSolAuthority(input)
+  expect(result.status).toBe('not_verified')
+  expect(result.citations).toEqual([])
+  expect(result.message).toBe(SOL_AUTHORITY_NOT_VERIFIED_MESSAGE)
+  expect(result.deadlineNotice).toBe(SOL_DEADLINE_NOTICE)
+  expect(result.requiresAttorneyDeadlineVerification).toBe(true)
+  expect(result.reasons).toEqual([reason])
+  return result
+}
+
+function fixtureRow(overrides: Partial<SolAuthorityRow>): SolAuthorityRow {
   return {
-    external_id: `leginfo:CCP:${section}:0:fixture`,
+    id: 'fixture',
+    jurisdiction: 'CA',
+    role: 'limitations',
+    claimTypes: ['auto'],
+    defendantTypes: ['private'],
+    citation: 'Fixture § 1',
+    title: 'Fixture',
+    excerpt: 'Fixture excerpt',
+    officialSourceUrl: 'https://leginfo.legislature.ca.gov/fixture',
     source: 'leginfo_ca',
-    title: citation,
-    citation,
-    excerpt: citation,
-    score: 0.9,
-    metadata: { pi_relevant: true, claim_types: ['personal_injury'] },
-    ...extra,
+    effectiveFrom: null,
+    effectiveTo: null,
+    effectiveDateBasis: 'accrual',
+    effectiveDateNote: '',
+    applicabilityConditions: ['fixture'],
+    exceptions: [],
+    sourceVerification: { lastVerified: '2026-12-21', method: 'fixture' },
+    attorneyReview: { status: 'pending', reviewedBy: null, reviewedAt: null, notes: null },
+    ...overrides,
   }
 }
 
-describe('legal-grounding', () => {
-  beforeEach(() => {
-    vi.mocked(searchGroundedLegalContext).mockReset()
-  })
+beforeEach(() => {
+  vi.mocked(searchGroundedLegalContext).mockReset()
+})
 
-  it('normalizes state names to codes', () => {
+describe('normalizeJurisdictionCode', () => {
+  it('normalizes U.S. state names and codes', () => {
     expect(normalizeJurisdictionCode('California')).toBe('CA')
     expect(normalizeJurisdictionCode('ca')).toBe('CA')
-    expect(normalizeJurisdictionCode('TX')).toBe('TX')
-  })
-
-  it('targets CCP 340.5 for California medical malpractice claims', async () => {
-    vi.mocked(searchGroundedLegalContext).mockResolvedValue({ backend: 'pgvector', matches: [] })
-    await searchSolCitations({ state: 'CA', claimType: 'medical_malpractice', topK: 3 })
-    expect(searchGroundedLegalContext).toHaveBeenCalledWith(
-      expect.objectContaining({
-        query: expect.stringMatching(/340\.5/),
-      }),
-    )
-  })
-
-  it('requests PI-only SOL citations and maps matches', async () => {
-    vi.mocked(searchGroundedLegalContext).mockResolvedValue({
-      backend: 'pgvector',
-      matches: [
-        ccpMatch('12', {
-          metadata: {
-            canonical_url: 'https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CCP&sectionNum=12.',
-            doc_type: 'legislation',
-            pi_relevant: true,
-          },
-        }),
-      ],
-    })
-
-    const cites = await searchSolCitations({ state: 'California', claimType: 'auto_accident', topK: 3 })
-    expect(searchGroundedLegalContext).toHaveBeenCalledWith(
-      expect.objectContaining({
-        filters: expect.objectContaining({ jurisdiction: 'CA', pi_only: true }),
-      }),
-    )
-    expect(cites[0].citation).toContain('335.1')
-    expect(cites.find((c) => c.externalId === 'leginfo:CCP:12:0:fixture')?.url).toContain('sectionNum=12.')
-  })
-
-  it('keeps curated SOL authority and does not add near-neighbor ML hits', async () => {
-    vi.mocked(searchGroundedLegalContext).mockResolvedValue({
-      backend: 'pgvector',
-      matches: [
-        {
-          external_id: 'leginfo:CCP:337.1:0:xyz',
-          source: 'leginfo_ca',
-          title: 'Code of Civil Procedure § 337.1',
-          citation: 'Cal. Code Civ. Proc. § 337.1',
-          excerpt: 'Within four years…',
-          score: 0.95,
-          metadata: { doc_type: 'legislation', pi_relevant: true },
-        },
-      ],
-    })
-    const cites = await searchSolCitations({ state: 'CA', claimType: 'auto', topK: 3 })
-    expect(cites[0].citation).toContain('335.1')
-    expect(cites.some((c) => c.citation.includes('337.1'))).toBe(false)
-  })
-
-  it.each(['auto', 'premises', 'slip_and_fall', 'wrongful_death', 'dog_bite', 'product', 'workers_comp'])(
-    'does not supplement CA %s with medical malpractice-only statutes',
-    async (claimType) => {
-      vi.mocked(searchGroundedLegalContext).mockResolvedValue({
-        backend: 'pgvector',
-        matches: [
-          ccpMatch('340.5'),
-          ccpMatch('364'),
-          ccpMatch('340.5', { external_id: 'legacy:340.5', metadata: {} }),
-          ccpMatch('364', {
-            external_id: 'legacy:364',
-            citation: null,
-            metadata: { law_code: 'CCP', section_num: '364' },
-          }),
-          ccpMatch('12.1'),
-          ccpMatch('12', { external_id: 'leginfo:CIV:12:0:fixture' }),
-          ccpMatch('871.24'),
-          ccpMatch('12'), // Computation of time; lower-ranked, eligible support.
-        ],
-      })
-
-      const cites = await searchSolCitations({ state: 'CA', claimType, topK: 4 })
-      expect(cites[0].externalId).toBe('local:Cal. Code Civ. Proc. § 335.1')
-      expect(cites.filter((c) => !c.externalId.startsWith('local:')).map((c) => c.externalId))
-        .toEqual(['leginfo:CCP:12:0:fixture'])
-      expect(searchGroundedLegalContext).toHaveBeenCalledTimes(1)
-      expect(searchGroundedLegalContext).toHaveBeenCalledWith(
-        expect.objectContaining({ topK: 8 }),
-      )
-    },
-  )
-
-  it('asks for CCP 364 by name when malpractice neighbors omit the notice statute', async () => {
-    vi.mocked(searchGroundedLegalContext)
-      .mockResolvedValueOnce({
-        backend: 'pgvector',
-        matches: [ccpMatch('340.5'), ccpMatch('3333.2')],
-      })
-      .mockResolvedValueOnce({
-        backend: 'pgvector',
-        matches: [ccpMatch('364'), ccpMatch('340.5')],
-      })
-
-    const cites = await searchSolCitations({ state: 'CA', claimType: 'medmal' })
-    expect(cites.map((c) => c.externalId)).toContain('leginfo:CCP:364:0:fixture')
-    expect(cites.map((c) => c.externalId)).not.toContain('leginfo:CCP:340.5:0:fixture')
-    expect(searchGroundedLegalContext).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({ query: expect.stringMatching(/364/) }),
-    )
-  })
-
-  it('keeps medical malpractice support for the calculator medmal claim type', async () => {
-    vi.mocked(searchGroundedLegalContext).mockResolvedValue({
-      backend: 'pgvector',
-      matches: [ccpMatch('340.5'), ccpMatch('364'), ccpMatch('12')],
-    })
-
-    const cites = await searchSolCitations({ state: 'CA', claimType: 'medmal' })
-    expect(cites.find((c) => c.citation.endsWith('340.5'))?.externalId).toBe(
-      'local:Cal. Code Civ. Proc. § 340.5',
-    )
-    expect(cites.map((c) => c.externalId)).toContain('leginfo:CCP:364:0:fixture')
-    expect(cites.map((c) => c.externalId)).not.toContain('leginfo:CCP:12:0:fixture')
-  })
-
-  it('returns only curated auto citations when all retrieved hits are inapplicable', async () => {
-    const malpracticeSeed = ccpMatch('3333.2', {
-      external_id: 'leginfo:CIV:3333.2:0:fixture',
-      metadata: { is_pi_seed: true, claim_types: ['medical_malpractice'] },
-    })
-    vi.mocked(searchGroundedLegalContext).mockResolvedValue({
-      backend: 'pgvector',
-      matches: [ccpMatch('340.5'), ccpMatch('364'), malpracticeSeed],
-    })
-
-    const cites = await searchSolCitations({ state: 'CA', claimType: 'auto' })
-    expect(cites.map((c) => c.externalId)).toEqual([
-      'local:Cal. Code Civ. Proc. § 335.1',
-      'local:Cal. Gov. Code § 911.2',
-    ])
-    const generalSearch = await searchPiLegalContext({ state: 'CA', query: 'personal injury context' })
-    expect(generalSearch.map((c) => c.externalId)).toContain('leginfo:CCP:364:0:fixture')
-  })
-
-  it('appends authority lines without inventing law', () => {
-    const why = appendCitationsToWhy('The statute of limitations leaves 45 days.', [
-      {
-        citation: 'Cal. Code Civ. Proc. § 335.1',
-        title: 'SOL',
-        excerpt: 'Within two years…',
-        url: 'https://example.test/335.1',
-        source: 'leginfo_ca',
-        score: 0.9,
-        externalId: 'x',
-      },
-    ])
-    expect(why).toContain('Authority:')
-    expect(why).toContain('335.1')
-  })
-
-  it('falls back to curated CA SOL authority when ML returns nothing', async () => {
-    vi.mocked(searchGroundedLegalContext).mockResolvedValue({ backend: 'empty', matches: [] })
-    const cites = await searchSolCitations({ state: 'CA', claimType: 'auto_accident' })
-    expect(cites.some((c) => c.citation.includes('335.1'))).toBe(true)
-    expect(cites[0].url).toContain('leginfo.legislature.ca.gov')
-  })
-
-  it('falls back to curated NY / TX / FL SOL authority', async () => {
-    vi.mocked(searchGroundedLegalContext).mockResolvedValue({ backend: 'empty', matches: [] })
-    const ny = await searchSolCitations({ state: 'NY', claimType: 'personal_injury' })
-    expect(ny.some((c) => c.citation.includes('214'))).toBe(true)
-    const tx = await searchSolCitations({ state: 'TX', claimType: 'auto' })
-    expect(tx.some((c) => c.citation.includes('16.003'))).toBe(true)
-    const fl = await searchSolCitations({ state: 'FL', claimType: 'auto' })
-    expect(fl.some((c) => c.citation.includes('95.11'))).toBe(true)
+    expect(normalizeJurisdictionCode(' new  york ')).toBe('NY')
+    expect(normalizeJurisdictionCode('District of Columbia')).toBe('DC')
   })
 
   it.each([
-    ['NY', 'personal_injury', 'N.Y. CVP Law § 214-J'],
-    ['TX', 'auto', 'Tex. Civ. Prac. & Rem. Code § 140A.105'],
-    ['FL', 'auto', 'Fla. Stat. § 213.053'],
-  ])('returns only curated %s SOL authority without querying retrieval', async (state, claimType, unrelated) => {
+    ['Missouri', 'MO'],
+    ['Connecticut', 'CT'],
+    ['Kentucky', 'KY'],
+    ['Nebraska', 'NE'],
+  ])('maps %s to %s rather than its first two letters', (name, code) => {
+    expect(normalizeJurisdictionCode(name)).toBe(code)
+  })
+
+  it.each(['Ontario', 'ZZ', 'Cal', 'Puerto Rico', '', '   ', null, undefined])(
+    'returns null for %p instead of guessing a state',
+    (value) => {
+      expect(normalizeJurisdictionCode(value)).toBeNull()
+    },
+  )
+})
+
+describe('curated SOL authority file', () => {
+  const rows = getSolAuthorityRows()
+  const officialHosts = [
+    'leginfo.legislature.ca.gov',
+    'www.nysenate.gov',
+    'statutes.capitol.texas.gov',
+    'www.leg.state.fl.us',
+    'www.flsenate.gov',
+  ]
+
+  it('loads rows with unique ids', () => {
+    expect(rows.length).toBeGreaterThan(0)
+    expect(new Set(rows.map((r) => r.id)).size).toBe(rows.length)
+  })
+
+  it('covers only CA, NY, TX and FL', () => {
+    expect([...new Set(rows.map((r) => r.jurisdiction))].sort()).toEqual(['CA', 'FL', 'NY', 'TX'])
+  })
+
+  it.each(getSolAuthorityRows().map((r) => [r.id, r] as const))('%s carries complete metadata', (_id, row) => {
+    expect(row.claimTypes.length).toBeGreaterThan(0)
+    expect(row.claimTypes).not.toContain('*')
+    expect(row.defendantTypes.length).toBeGreaterThan(0)
+    expect(row.citation).toBeTruthy()
+    expect(row.excerpt).toBeTruthy()
+    expect(officialHosts).toContain(new URL(row.officialSourceUrl).host)
+    expect(row.effectiveDateBasis).toBe('accrual')
+    expect(row.effectiveDateNote).toBeTruthy()
+    if (row.effectiveFrom && row.effectiveTo) expect(row.effectiveFrom <= row.effectiveTo).toBe(true)
+    expect(row.sourceVerification.lastVerified).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(row.sourceVerification.method).toMatch(/not legal review/i)
+    expect(row.applicabilityConditions.length).toBeGreaterThan(0)
+    expect(Array.isArray(row.exceptions)).toBe(true)
+  })
+
+  it.each(getSolAuthorityRows().map((r) => [r.id, r] as const))(
+    '%s is not marked attorney-approved without a named reviewer and date',
+    (_id, row) => {
+      if (row.attorneyReview.status === 'approved') {
+        expect(row.attorneyReview.reviewedBy).toBeTruthy()
+        expect(row.attorneyReview.reviewedAt).toMatch(/^\d{4}-\d{2}-\d{2}/)
+      } else {
+        expect(row.attorneyReview.reviewedBy).toBeNull()
+      }
+    },
+  )
+
+  it('never cites NY CPLR 214(5) exceptions as 214-d', () => {
+    for (const row of rows.filter((r) => r.citation.includes('214(5)'))) {
+      expect(row.excerpt).not.toContain('214-d')
+    }
+  })
+})
+
+describe('ordinary negligence', () => {
+  it.each([
+    ['CA', 'Cal. Code Civ. Proc. § 335.1'],
+    ['NY', 'N.Y. C.P.L.R. § 214(5)'],
+    ['TX', 'Tex. Civ. Prac. & Rem. Code § 16.003'],
+    ['FL', 'Fla. Stat. § 95.11(5)(a)'],
+  ])('%s auto cites only %s, marked attorney review pending', (state, citation) => {
+    const result = resolveSolAuthority({ state, claimType: 'auto', accrualDate: ACCRUAL })
+    expect(result.status).toBe('source_checked')
+    expect(result.citations.map((c) => c.citation)).toEqual([citation])
+    expect(result.attorneyReviewStatus).toBe('pending')
+    expect(result.citations[0].attorneyReviewStatus).toBe('pending')
+    expect(result.requiresAttorneyDeadlineVerification).toBe(false)
+    expect(result.message).toBeNull()
+  })
+
+  it('does not attach the CA government claim statute to a private negligence claim', () => {
+    expect(cites({ state: 'CA', claimType: 'auto', accrualDate: ACCRUAL })).not.toContain('Cal. Gov. Code § 911.2')
+    expect(cites({ state: 'CA', claimType: 'slip_and_fall', accrualDate: ACCRUAL, defendantType: 'private' }))
+      .not.toContain('Cal. Gov. Code § 911.2')
+  })
+})
+
+describe('medical malpractice', () => {
+  it.each([
+    ['CA', ['Cal. Code Civ. Proc. § 340.5', 'Cal. Code Civ. Proc. § 364']],
+    ['NY', ['N.Y. C.P.L.R. § 214-a']],
+    ['TX', ['Tex. Civ. Prac. & Rem. Code § 74.251', 'Tex. Civ. Prac. & Rem. Code § 74.051']],
+    ['FL', ['Fla. Stat. § 95.11(5)(c)']],
+  ])('%s cites the malpractice provisions only', (state, expected) => {
+    for (const claimType of ['medical_malpractice', 'medmal']) {
+      expect(cites({ state, claimType, accrualDate: ACCRUAL })).toEqual(expected)
+    }
+  })
+
+  it('does not fall back to the general personal injury statute', () => {
+    for (const state of ['CA', 'NY', 'TX', 'FL']) {
+      const result = cites({ state, claimType: 'medmal', accrualDate: ACCRUAL })
+      expect(result).not.toContain('Cal. Code Civ. Proc. § 335.1')
+      expect(result).not.toContain('N.Y. C.P.L.R. § 214(5)')
+      expect(result).not.toContain('Tex. Civ. Prac. & Rem. Code § 16.003')
+      expect(result).not.toContain('Fla. Stat. § 95.11(5)(a)')
+    }
+  })
+})
+
+describe('government versus private defendants', () => {
+  it('cites only the CA claim presentation statute for a government defendant and flags the case', () => {
+    const result = resolveSolAuthority({
+      state: 'CA',
+      claimType: 'auto',
+      accrualDate: ACCRUAL,
+      defendantType: 'government',
+    })
+    expect(result.status).toBe('source_checked')
+    expect(result.citations.map((c) => c.citation)).toEqual(['Cal. Gov. Code § 911.2'])
+    expect(result.citations[0].role).toBe('claim_presentation')
+    expect(result.requiresAttorneyDeadlineVerification).toBe(true)
+    expect(result.reasons).toEqual(['government_defendant'])
+    expect(result.message).toBe(SOL_AUTHORITY_PARTIAL_MESSAGE)
+  })
+
+  it.each(['NY', 'TX', 'FL'])('%s government defendant has no verified authority', (state) => {
+    expectNotVerified({ state, claimType: 'auto', accrualDate: ACCRUAL, defendantType: 'government' }, 'government_defendant')
+  })
+
+  it('never substitutes the CA government statute in another state', () => {
+    for (const state of ['NY', 'TX', 'FL']) {
+      expect(cites({ state, claimType: 'auto', accrualDate: ACCRUAL, defendantType: 'government' })).toEqual([])
+    }
+  })
+})
+
+describe('wrongful death', () => {
+  it.each([
+    ['CA', 'Cal. Code Civ. Proc. § 335.1'],
+    ['TX', 'Tex. Civ. Prac. & Rem. Code § 16.003'],
+    ['FL', 'Fla. Stat. § 95.11(5)(e)'],
+  ])('%s cites %s with a date-of-death accrual condition', (state, citation) => {
+    const result = resolveSolAuthority({ state, claimType: 'wrongful_death', accrualDate: ACCRUAL })
+    expect(result.citations.map((c) => c.citation)).toEqual([citation])
+    expect(result.citations[0].applicabilityConditions.join(' ')).toMatch(/death/i)
+  })
+
+  it('has no verified NY wrongful death authority', () => {
+    expectNotVerified({ state: 'NY', claimType: 'wrongful_death', accrualDate: ACCRUAL }, 'unsupported_claim_type')
+  })
+})
+
+describe('unknown jurisdictions and claim types', () => {
+  it.each(['Missouri', 'MO', 'OH', 'Connecticut'])('%s has no authority and is never mapped to CA', (state) => {
+    const result = expectNotVerified({ state, claimType: 'auto', accrualDate: ACCRUAL }, 'unsupported_jurisdiction')
+    expect(result.jurisdiction).not.toBe('CA')
+  })
+
+  it.each(['Ontario', 'ZZ', '', null, undefined])('%p is unsupported rather than defaulted', (state) => {
+    const result = expectNotVerified({ state, claimType: 'auto', accrualDate: ACCRUAL }, 'unsupported_jurisdiction')
+    expect(result.jurisdiction).toBeNull()
+  })
+
+  it.each([
+    'product',
+    'workers',
+    'workers_comp',
+    'toxic_exposure',
+    'workplace_injury',
+    'nursing_home_abuse',
+    'other_pi',
+    'high_severity_surgery',
+    'defamation',
+  ])('CA %s does not inherit general personal injury authority', (claimType) => {
+    expectNotVerified({ state: 'CA', claimType, accrualDate: ACCRUAL }, 'unsupported_claim_type')
+  })
+
+  it.each(['', null, undefined])('a missing claim type (%p) is unsupported', (claimType) => {
+    expectNotVerified({ state: 'CA', claimType, accrualDate: ACCRUAL }, 'unsupported_claim_type')
+  })
+
+  it('FL dog bite and NY intentional tort are not treated as general negligence', () => {
+    expectNotVerified({ state: 'FL', claimType: 'dog_bite', accrualDate: ACCRUAL }, 'unsupported_claim_type')
+    expectNotVerified({ state: 'NY', claimType: 'intentional_tort', accrualDate: ACCRUAL }, 'unsupported_claim_type')
+  })
+})
+
+describe('historical statutory amendments', () => {
+  it('FL negligence accruing on or before 2023-03-24 cites the four-year 2022 provision', () => {
+    const result = resolveSolAuthority({ state: 'FL', claimType: 'auto', accrualDate: '2023-03-24' })
+    expect(result.citations.map((c) => c.citation)).toEqual(['Fla. Stat. § 95.11(3)(a) (2022)'])
+    expect(result.citations[0].excerpt).toContain('WITHIN FOUR YEARS')
+    expect(result.citations[0].effectiveTo).toBe('2023-03-24')
+  })
+
+  it('FL negligence accruing after 2023-03-24 cites the two-year provision', () => {
+    const result = resolveSolAuthority({ state: 'FL', claimType: 'auto', accrualDate: '2023-03-25' })
+    expect(result.citations.map((c) => c.citation)).toEqual(['Fla. Stat. § 95.11(5)(a)'])
+    expect(result.citations[0].excerpt).toContain('WITHIN TWO YEARS')
+  })
+
+  it('FL medical malpractice and wrongful death cite the designation in force at accrual', () => {
+    expect(cites({ state: 'FL', claimType: 'medmal', accrualDate: '2022-06-01' })).toEqual(['Fla. Stat. § 95.11(4)(b) (2022)'])
+    expect(cites({ state: 'FL', claimType: 'wrongful_death', accrualDate: '2022-06-01' })).toEqual([
+      'Fla. Stat. § 95.11(4)(d) (2022)',
+    ])
+  })
+
+  it('requires an accrual date when FL authority changed over time', () => {
+    for (const claimType of ['auto', 'medmal', 'wrongful_death']) {
+      expectNotVerified({ state: 'FL', claimType }, 'accrual_date_required')
+      expectNotVerified({ state: 'FL', claimType, accrualDate: 'not a date' }, 'accrual_date_required')
+    }
+  })
+
+  it('NY CPLR 214(5) excerpt follows the revision in force', () => {
+    const before = resolveSolAuthority({ state: 'NY', claimType: 'auto', accrualDate: '2020-01-01' }).citations[0]
+    const after = resolveSolAuthority({ state: 'NY', claimType: 'auto', accrualDate: '2023-01-01' }).citations[0]
+    expect(before.excerpt).toContain('214-b, 214-c and 215')
+    expect(before.excerpt).not.toContain('214-i')
+    expect(after.excerpt).toContain('214-b, 214-c, 214-i and 215')
+  })
+
+  it('returns no authority for accruals before a curated provision took effect', () => {
+    expectNotVerified({ state: 'CA', claimType: 'auto', accrualDate: '2002-06-01' }, 'no_authority_for_accrual_date')
+    expectNotVerified({ state: 'NY', claimType: 'medmal', accrualDate: '2017-06-01' }, 'no_authority_for_accrual_date')
+    expectNotVerified({ state: 'TX', claimType: 'medmal', accrualDate: '2003-08-31' }, 'no_authority_for_accrual_date')
+  })
+
+  it('accepts Date objects and ISO timestamps as accrual dates', () => {
+    expect(cites({ state: 'FL', claimType: 'auto', accrualDate: new Date('2023-03-25T12:00:00Z') })).toEqual([
+      'Fla. Stat. § 95.11(5)(a)',
+    ])
+    expect(cites({ state: 'FL', claimType: 'auto', accrualDate: '2023-03-24T23:00:00.000Z' })).toEqual([
+      'Fla. Stat. § 95.11(3)(a) (2022)',
+    ])
+  })
+})
+
+describe('irrelevant retrieval results', () => {
+  it('never consults retrieval for SOL citations', () => {
     vi.mocked(searchGroundedLegalContext).mockResolvedValue({
       backend: 'pgvector',
       matches: [
         {
-          external_id: `fixture:${unrelated}`,
-          source: 'docketx_statutes',
-          title: unrelated,
-          citation: unrelated,
-          excerpt: unrelated,
-          score: 0.85,
+          external_id: 'docketx_statutes_fl:213.053',
+          source: 'docketx_statutes_fl',
+          title: 'Fla. Stat. § 213.053',
+          citation: 'Fla. Stat. § 213.053',
+          excerpt: 'Confidentiality and information sharing (tax).',
+          score: 0.99,
           metadata: { doc_type: 'legislation', pi_relevant: true },
         },
       ],
     })
-
-    const cites = await searchSolCitations({ state, claimType, topK: 4 })
-    expect(cites.length).toBeGreaterThan(0)
-    expect(cites.every((c) => c.externalId.startsWith('local:'))).toBe(true)
+    for (const state of ['CA', 'NY', 'TX', 'FL']) {
+      const result = resolveSolAuthority({ state, claimType: 'auto', accrualDate: ACCRUAL })
+      expect(result.citations.every((c) => c.externalId.startsWith('local:'))).toBe(true)
+      expect(result.citations.map((c) => c.citation)).not.toContain('Fla. Stat. § 213.053')
+    }
     expect(searchGroundedLegalContext).not.toHaveBeenCalled()
   })
 
-  it('returns no SOL citations for a state without curated authority', async () => {
+  it('keeps general PI retrieval available for non-SOL grounding', async () => {
     vi.mocked(searchGroundedLegalContext).mockResolvedValue({
       backend: 'pgvector',
-      matches: [ccpMatch('12', { external_id: 'fixture:oh', citation: 'Ohio Rev. Code § 2305.10' })],
+      matches: [
+        {
+          external_id: 'leginfo:CCP:364:0:fixture',
+          source: 'leginfo_ca',
+          title: 'Cal. Code Civ. Proc. § 364',
+          citation: 'Cal. Code Civ. Proc. § 364',
+          excerpt: 'Cal. Code Civ. Proc. § 364',
+          score: 0.9,
+          metadata: { pi_relevant: true },
+        },
+      ],
     })
-    expect(await searchSolCitations({ state: 'OH', claimType: 'auto' })).toEqual([])
-    expect(searchGroundedLegalContext).not.toHaveBeenCalled()
+    const general = await searchPiLegalContext({ state: 'CA', query: 'personal injury context' })
+    expect(general.map((c) => c.externalId)).toContain('leginfo:CCP:364:0:fixture')
+  })
+})
+
+describe('conflicting statutory authority', () => {
+  it('returns no citations when two limitations provisions apply to the same accrual', () => {
+    const rows = [
+      fixtureRow({ id: 'a', citation: 'Fixture § 1' }),
+      fixtureRow({ id: 'b', citation: 'Fixture § 2', effectiveFrom: '2020-01-01' }),
+    ]
+    const result = selectSolAuthority(rows, { state: 'CA', claimType: 'auto', accrualDate: ACCRUAL })
+    expect(result.status).toBe('not_verified')
+    expect(result.citations).toEqual([])
+    expect(result.reasons).toEqual(['conflicting_authority'])
+    expect(result.requiresAttorneyDeadlineVerification).toBe(true)
+  })
+
+  it('ignores authority an attorney rejected', () => {
+    const rows = [
+      fixtureRow({ id: 'a', citation: 'Fixture § 1' }),
+      fixtureRow({
+        id: 'b',
+        citation: 'Fixture § 2',
+        attorneyReview: { status: 'rejected', reviewedBy: 'Reviewer', reviewedAt: '2026-12-01', notes: null },
+      }),
+    ]
+    const result = selectSolAuthority(rows, { state: 'CA', claimType: 'auto', accrualDate: ACCRUAL })
+    expect(result.citations.map((c) => c.citation)).toEqual(['Fixture § 1'])
+  })
+
+  it('reports attorney approval only when every returned citation is approved', () => {
+    const approved = { status: 'approved' as const, reviewedBy: 'Reviewer', reviewedAt: '2026-12-01', notes: null }
+    const rows = [
+      fixtureRow({ id: 'a', attorneyReview: approved }),
+      fixtureRow({ id: 'b', role: 'pre_suit_notice', citation: 'Fixture § 9' }),
+    ]
+    expect(selectSolAuthority(rows, { state: 'CA', claimType: 'auto', accrualDate: ACCRUAL }).attorneyReviewStatus)
+      .toBe('pending')
+    expect(selectSolAuthority([rows[0]], { state: 'CA', claimType: 'auto', accrualDate: ACCRUAL }).attorneyReviewStatus)
+      .toBe('approved')
+  })
+})
+
+describe('appendSolAuthorityToWhy', () => {
+  const why = 'The statute of limitations leaves 45 days.'
+
+  it('labels cited authority as pending attorney review', () => {
+    const text = appendSolAuthorityToWhy(why, resolveSolAuthority({ state: 'CA', claimType: 'auto', accrualDate: ACCRUAL }))
+    expect(text).toContain('Authority (attorney review pending): Cal. Code Civ. Proc. § 335.1')
+    expect(text).not.toContain(SOL_DEADLINE_NOTICE)
+  })
+
+  it('states that a deadline may still apply when no authority is verified', () => {
+    const text = appendSolAuthorityToWhy(why, resolveSolAuthority({ state: 'MO', claimType: 'auto', accrualDate: ACCRUAL }))
+    expect(text).toContain(why)
+    expect(text).toContain(SOL_AUTHORITY_NOT_VERIFIED_MESSAGE)
+    expect(text).toContain(SOL_DEADLINE_NOTICE)
+    expect(text).not.toContain('Authority')
   })
 })
