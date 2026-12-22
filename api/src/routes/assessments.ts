@@ -2158,7 +2158,8 @@ router.post('/:id/submit-for-review', optionalAuthMiddleware, async (req: AuthRe
 async function resolveRoutingDecider(
   assessmentId: string,
   user: { id: string } | undefined,
-  res: ExpressResponse
+  res: ExpressResponse,
+  claimToken?: string | null
 ): Promise<boolean> {
   const assessment = await prisma.assessment.findUnique({
     where: { id: assessmentId },
@@ -2172,13 +2173,20 @@ async function resolveRoutingDecider(
     res.status(user ? 403 : 401).json({ error: 'Not authorized to make routing decisions on this case' })
     return false
   }
+  // A submitted case's id has been shown to attorneys, so with no owner the
+  // decision needs the token held by the claimant's browser.
+  const token = claimToken?.trim()
+  if (!assessment.userId && (!token || verifyClaimToken(token) !== assessmentId)) {
+    res.status(401).json({ error: 'Sign in, or continue from the browser that sent this case' })
+    return false
+  }
   return true
 }
 
 // The attorneys we would contact next, held until the plaintiff approves them.
 router.get('/:id/routing/pending-batch', optionalAuthMiddleware, async (req: AuthRequest, res) => {
   try {
-    if (!(await resolveRoutingDecider(req.params.id, req.user, res))) return
+    if (!(await resolveRoutingDecider(req.params.id, req.user, res, req.get('x-case-claim')))) return
     const pending = await getPendingRankedBatch(req.params.id)
     res.json({ pending })
   } catch (error: any) {
@@ -2189,7 +2197,7 @@ router.get('/:id/routing/pending-batch', optionalAuthMiddleware, async (req: Aut
 
 router.post('/:id/routing/pending-batch/approve', optionalAuthMiddleware, async (req: AuthRequest, res) => {
   try {
-    if (!(await resolveRoutingDecider(req.params.id, req.user, res))) return
+    if (!(await resolveRoutingDecider(req.params.id, req.user, res, req.get('x-case-claim')))) return
     const approvedAttorneyIds = Array.isArray(req.body?.approvedAttorneyIds)
       ? (req.body.approvedAttorneyIds as unknown[]).filter((v): v is string => typeof v === 'string' && v.length > 0)
       : []
@@ -2210,7 +2218,7 @@ router.post('/:id/routing/pending-batch/approve', optionalAuthMiddleware, async 
 
 router.post('/:id/routing/pending-batch/decline', optionalAuthMiddleware, async (req: AuthRequest, res) => {
   try {
-    if (!(await resolveRoutingDecider(req.params.id, req.user, res))) return
+    if (!(await resolveRoutingDecider(req.params.id, req.user, res, req.get('x-case-claim')))) return
     const result = await declinePendingRankedBatch(req.params.id)
     if (!result.success) {
       return res.status(400).json({ error: result.error || 'Nothing is awaiting approval' })
@@ -2233,7 +2241,7 @@ router.post('/:id/routing/pending-batch/decline', optionalAuthMiddleware, async 
  */
 router.post('/:id/routing/authorization/withdraw', optionalAuthMiddleware, async (req: AuthRequest, res) => {
   try {
-    if (!(await resolveRoutingDecider(req.params.id, req.user, res))) return
+    if (!(await resolveRoutingDecider(req.params.id, req.user, res, req.get('x-case-claim')))) return
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 500) : null
     const result = await withdrawShareAuthorization({
       assessmentId: req.params.id,

@@ -56,6 +56,7 @@ vi.mock('./lib/prisma', () => import('./test/universalPrismaMock'))
 import { buildApp } from './build-app'
 import { prisma } from './lib/prisma'
 import { resetUniversalPrismaMock } from './test/universalPrismaMock'
+import { createClaimToken } from './lib/claim-token'
 
 function syntheticFacts() {
   return {
@@ -264,6 +265,24 @@ describe('pre-purchase claimant privacy (synthetic lead, pending offer)', () => 
     const res = await request(app).get('/v1/attorney-dashboard/leads/lead-1').set('Authorization', 'Bearer otherfirm')
     expect(res.status).toBe(403)
     expect(leaksIdentity(res.body)).toEqual([])
+  })
+
+  it('needs the claimant browser token for routing decisions on an account-less submitted case', async () => {
+    vi.mocked(prisma.assessment.findUnique).mockResolvedValue({ id: 'asm-1', userId: null } as any)
+    for (const path of ['routing/pending-batch/decline', 'routing/authorization/withdraw']) {
+      const byId = await request(app).post(`/v1/assessments/asm-1/${path}`).send({})
+      expect(byId.status).toBe(401)
+      const withToken = await request(app)
+        .post(`/v1/assessments/asm-1/${path}`)
+        .set('X-Case-Claim', createClaimToken('asm-1'))
+        .send({})
+      expect(withToken.status).not.toBe(401)
+      const otherCase = await request(app)
+        .post(`/v1/assessments/asm-1/${path}`)
+        .set('X-Case-Claim', createClaimToken('asm-2'))
+        .send({})
+      expect(otherCase.status).toBe(401)
+    }
   })
 
   it('refuses attorneys with no offer, claimants and anonymous callers', async () => {

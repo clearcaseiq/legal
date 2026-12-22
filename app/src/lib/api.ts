@@ -583,19 +583,19 @@ export interface PendingAttorneyBatch {
  * beyond the plaintiff's own picks is contacted without this step.
  */
 export async function getPendingAttorneyBatch(assessmentId: string): Promise<PendingAttorneyBatch | null> {
-  const { data } = await api.get(`/v1/assessments/${assessmentId}/routing/pending-batch`)
+  const { data } = await api.get(`/v1/assessments/${assessmentId}/routing/pending-batch`, { headers: caseClaimHeaders(assessmentId) })
   return data?.pending ?? null
 }
 
 export async function approvePendingAttorneyBatch(assessmentId: string, approvedAttorneyIds: string[]) {
   const { data } = await api.post(`/v1/assessments/${assessmentId}/routing/pending-batch/approve`, {
     approvedAttorneyIds,
-  })
+  }, { headers: caseClaimHeaders(assessmentId) })
   return data
 }
 
 export async function declinePendingAttorneyBatch(assessmentId: string) {
-  const { data } = await api.post(`/v1/assessments/${assessmentId}/routing/pending-batch/decline`, {})
+  const { data } = await api.post(`/v1/assessments/${assessmentId}/routing/pending-batch/decline`, {}, { headers: caseClaimHeaders(assessmentId) })
   return data
 }
 
