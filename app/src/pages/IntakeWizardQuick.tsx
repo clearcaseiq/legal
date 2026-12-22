@@ -1,6 +1,7 @@
 /**
  * ClearCaseIQ Universal + Branching 12-Screen Intake Flow
  */
+import LegalVerificationNotice from '../components/LegalVerificationNotice'
 import { Fragment, useCallback, useMemo, useState, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
@@ -2105,7 +2106,15 @@ export default function IntakeWizardQuick() {
     }
 
     let cancelled = false
-    calculateSOL(incidentDate, { state: formData.venue.state, county: formData.venue.county || undefined }, claimType)
+    calculateSOL(incidentDate, { state: formData.venue.state, county: formData.venue.county || undefined }, claimType, {
+      facts: {
+        intakeData: {
+          injuredParty: formData.injuredParty,
+          incidentDateApproximate: formData.incidentDatePreset === 'month_year',
+          branch: { defendantType: formData.branch.defendantType },
+        },
+      },
+    })
       .then((data) => {
         if (cancelled) return
         setSolPreview(data)
@@ -2120,7 +2129,7 @@ export default function IntakeWizardQuick() {
     return () => {
       cancelled = true
     }
-  }, [customDate, formData.claimType, formData.incidentDate, formData.incidentDatePreset, formData.injuryType, formData.venue.county, formData.venue.state])
+  }, [customDate, formData.branch.defendantType, formData.claimType, formData.incidentDate, formData.incidentDatePreset, formData.injuredParty, formData.injuryType, formData.venue.county, formData.venue.state])
 
   /** Forget the "filled in from your description" mark once the claimant edits that field. */
   const clearAutoFillMarks = (keys: string[]) => {
@@ -4731,6 +4740,13 @@ export default function IntakeWizardQuick() {
                       </p>
                     )}
                     <p className={`mt-0.5 text-[11px] leading-snug ${noteColor}`}>{tx('whenCard_estimateNote').replace('{state}', venueStateName || tx('whenCard_yourState'))}</p>
+                    <LegalVerificationNotice
+                      verification={solPreview?.authority?.verification}
+                      audience="plaintiff"
+                      message={tx('sol_legalVerification')}
+                      compact
+                      className="mt-1.5"
+                    />
                   </div>
                   )
                 })()}
@@ -7647,6 +7663,15 @@ export default function IntakeWizardQuick() {
               )}
             </p>
           </div>
+        )}
+        {hasFilingDeadline && !isFirstStep && (solPreview?.status === 'critical' || solPreview?.status === 'expired') && (
+          <LegalVerificationNotice
+            verification={solPreview?.authority?.verification}
+            audience="plaintiff"
+            message={tx('sol_legalVerification')}
+            compact
+            className="mx-auto mt-1.5 w-fit"
+          />
         )}
       </div>
 

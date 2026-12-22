@@ -507,8 +507,13 @@ export async function getWaveConfig(): Promise<{ maxAttorneysWave1: number; maxA
   }
 }
 
-export async function calculateSOL(incidentDate: string, venue: { state: string; county?: string }, claimType: string) {
-  const { data } = await api.post('/v1/sol/calculate', { incidentDate, venue, claimType })
+export async function calculateSOL(
+  incidentDate: string,
+  venue: { state: string; county?: string },
+  claimType: string,
+  known: { defendantType?: 'private' | 'government'; facts?: Record<string, unknown> } = {},
+) {
+  const { data } = await api.post('/v1/sol/calculate', { incidentDate, venue, claimType, ...known })
   return data
 }
 

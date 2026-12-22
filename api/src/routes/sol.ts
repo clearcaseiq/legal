@@ -1,6 +1,8 @@
 import { Router } from 'express'
-import { calculateSOL, getSOLStatus } from '../lib/solRules'
-import { searchSolCitations } from '../lib/legal-grounding'
+import { getSOLStatus } from '../lib/solRules'
+import { calculateSOL, deadlineInputFromFacts } from '../lib/deadline-engine'
+import { resolveSolAuthority, solAuthoritySummary } from '../lib/legal-grounding'
+import { parseLegalDate } from '../lib/legal-date'
 import { logger } from '../lib/logger'
 import { z } from 'zod'
 
@@ -12,7 +14,14 @@ const SOLRequest = z.object({
     state: z.string(),
     county: z.string().optional()
   }),
-  claimType: z.string()
+  claimType: z.string(),
+  defendantType: z.enum(['private', 'government', 'unknown']).optional(),
+  /** Legal accrual date, when known. Selects the statute cited; it does not change the calculated deadline. */
+  accrualDate: z.string().optional(),
+  discoveryDate: z.string().optional(),
+  incidentDateApproximate: z.boolean().optional(),
+  /** Case facts, so a claimant sees the same date the attorney side calculates. */
+  facts: z.record(z.unknown()).optional()
 })
 
 // Calculate statute of limitations
@@ -26,9 +35,23 @@ router.post('/calculate', async (req, res) => {
       })
     }
 
-    const { incidentDate, venue, claimType } = parsed.data
-    
-    const result = calculateSOL(incidentDate, venue, claimType)
+    const { incidentDate, venue, claimType, accrualDate, facts } = parsed.data
+    const recorded = facts ? deadlineInputFromFacts({ facts, claimType, venueState: venue.state }) : {}
+    const defendantType = parsed.data.defendantType ?? recorded.defendantType ?? undefined
+    const discoveryDate = parsed.data.discoveryDate ?? recorded.discoveryDate ?? undefined
+    const incidentDateApproximate = parsed.data.incidentDateApproximate ?? recorded.incidentDateApproximate
+
+    // Never calculate from a date that is not a real calendar day (Feb 30 would
+    // silently become March 2) or whose day and month cannot be told apart.
+    const incident = parseLegalDate(incidentDate)
+    if (incident.status !== 'valid') {
+      return res.status(400).json({
+        error: 'Enter a valid incident date.',
+        code: incident.status === 'ambiguous' ? 'AMBIGUOUS_DATE' : 'INVALID_DATE',
+      })
+    }
+
+    const result = calculateSOL(incidentDate, venue, claimType, { ...recorded, discoveryDate, incidentDateApproximate, defendantType })
     const status = getSOLStatus(result.daysRemaining)
     
     logger.info('SOL calculated', { 
@@ -37,16 +60,23 @@ router.post('/calculate', async (req, res) => {
       daysRemaining: result.daysRemaining 
     })
 
-    const citations = await searchSolCitations({
+    // Citations never change the calculated deadline above.
+    const authority = resolveSolAuthority({
       state: venue.state,
       claimType,
-      topK: 4,
-    }).catch((error) => {
-      logger.warn('SOL citation lookup failed', {
-        error: error instanceof Error ? error.message : String(error),
-      })
-      return []
+      incidentDate,
+      incidentDateApproximate,
+      accrualDate: accrualDate ?? null,
+      discoveryDate: discoveryDate ?? null,
+      defendantType: defendantType ?? 'unknown',
     })
+    if (authority.requiresAttorneyDeadlineVerification) {
+      logger.info('SOL authority requires attorney deadline verification', {
+        venue: venue.state,
+        claimType,
+        reasons: authority.reasons,
+      })
+    }
 
     res.json({
       ...result,
@@ -54,7 +84,8 @@ router.post('/calculate', async (req, res) => {
       incident_date: incidentDate,
       venue,
       claim_type: claimType,
-      citations,
+      citations: authority.citations,
+      authority: solAuthoritySummary(authority),
     })
   } catch (error) {
     // "No SOL rule found" is an expected, handled condition (a venue/claim-type combo

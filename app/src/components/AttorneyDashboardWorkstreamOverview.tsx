@@ -175,7 +175,7 @@ export default function AttorneyDashboardWorkstreamOverview({
         })()
       : null
   const medianSettlement = bands?.median ?? (valueLow && valueHigh ? (valueLow + valueHigh) / 2 : 0)
-  const venueState = selectedLead?.assessment?.venueState || 'California'
+  const venueState = selectedLead?.assessment?.venueState || 'this state'
   const timelineEstimate = serverTimeline || '—'
   const checklistItems = [
     // Plausible means the shared grader puts it above the weak tier, so this tick
@@ -185,11 +185,12 @@ export default function AttorneyDashboardWorkstreamOverview({
     { label: 'Treatment continuous', status: !hasGaps },
     { label: 'Police report', status: hasPolice },
   ]
-  const incidentDateObj = facts?.incident?.date ? new Date(facts.incident.date) : null
-  const solYears = 2
-  const solDeadlineDate = incidentDateObj ? new Date(incidentDateObj.getTime() + solYears * 365 * 24 * 60 * 60 * 1000) : null
-  const solYearsRemaining = solDeadlineDate ? Math.max(0, (solDeadlineDate.getTime() - Date.now()) / (365 * 24 * 60 * 60 * 1000)) : null
-  const solDeadlineStr = solDeadlineDate ? solDeadlineDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : null
+  // The server calculates the deadline; the browser never does.
+  const statute = (selectedLead as any)?.statuteOfLimitations
+  const solDays: number | null = statute?.daysRemaining ?? null
+  const solDeadlineStr = statute?.expiresAt
+    ? new Date(statute.expiresAt).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' })
+    : null
   const valueDrivers = [
     { label: 'Medical Records', impact: hasMedical ? 0 : 25 },
     { label: 'Police Report', impact: hasPolice ? 0 : 10 },
@@ -347,13 +348,19 @@ export default function AttorneyDashboardWorkstreamOverview({
             </div>
           </div>
 
-          {solYearsRemaining != null && solDeadlineStr ? (
-            <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-4">
-              <h4 className="text-sm font-semibold text-gray-900 mb-2">Statute of Limitations</h4>
-              <p className="text-lg font-bold text-amber-800">{solYearsRemaining >= 1 ? `${Math.floor(solYearsRemaining)} years` : `${Math.round(solYearsRemaining * 12)} months`} remaining</p>
-              <p className="text-xs text-gray-600 mt-0.5">Deadline: {solDeadlineStr}</p>
-            </div>
-          ) : null}
+          <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-4">
+            <h4 className="text-sm font-semibold text-gray-900 mb-2">Statute of Limitations</h4>
+            {solDays != null && solDeadlineStr ? (
+              <>
+                <p className="text-lg font-bold text-amber-800">
+                  {solDays < 0 ? 'Calculated date has passed' : `${solDays.toLocaleString()} ${solDays === 1 ? 'day' : 'days'} remaining`}
+                </p>
+                <p className="text-xs text-gray-600 mt-0.5">Deadline: {solDeadlineStr}. An attorney must verify this date.</p>
+              </>
+            ) : (
+              <p className="text-sm text-amber-800">No deadline could be calculated. An attorney must review this case.</p>
+            )}
+          </div>
 
           {selectedLead?.status === 'consulted' || selectedLead?.status === 'retained' ? (
             <div className="rounded-lg border border-gray-200 p-4">

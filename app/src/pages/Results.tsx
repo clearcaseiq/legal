@@ -1,3 +1,4 @@
+import LegalVerificationNotice from '../components/LegalVerificationNotice'
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useParams, Link, useSearchParams } from 'react-router-dom'
@@ -1675,7 +1676,8 @@ export default function Results() {
             const solData = await calculateSOL(
               facts.incident.date,
               facts.venue || { state: assessmentData.venue?.state, county: assessmentData.venue?.county },
-              facts.claimType || assessmentData.claimType
+              assessmentData.claimType || facts.claimType,
+              { facts },
             )
             if (!cancelled) setSol(solData)
           } catch (solErr) {
@@ -2618,7 +2620,9 @@ export default function Results() {
     : 5
   const deadlineWarningText =
     sol?.status === 'critical' || sol?.status === 'expired' || sol?.status === 'warning'
-      ? 'Your claim may be approaching a filing deadline. Consider speaking with an attorney soon.'
+      ? sol?.status === 'expired'
+        ? 'Your filing deadline may have already passed.'
+        : 'Your claim may be approaching a filing deadline.'
       : null
   const confidenceImprovesWhen = [
     { label: 'Medical records uploaded', done: hasMedicalRecords },
@@ -2875,7 +2879,13 @@ export default function Results() {
       nextSteps,
       aiSummaryBullets: aiCaseSummaryBullets,
       valueDrivers: valueDriverRows.map((r) => ({ label: r.label, level: impactWord(r.level) })),
-      deadlineWarning: deadlineWarningText || null,
+      deadlineWarning:
+        [
+          deadlineWarningText,
+          sol && (sol.authority?.verification?.required ?? true) ? t('intake.sol_legalVerification') : null,
+        ]
+          .filter(Boolean)
+          .join(' ') || null,
       assessmentId: assessment?.id,
     })
    } catch (err) {
@@ -4403,6 +4413,12 @@ Checklist:
               </span>
             </div>
           </div>
+          {/* Shown once for the whole page; the deadline repeats in the tabs and report below. */}
+          <LegalVerificationNotice
+            verification={sol?.authority?.verification}
+            audience="plaintiff"
+            message={t('intake.sol_legalVerification')}
+          />
 
           {/* Three core cards */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">

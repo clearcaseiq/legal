@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Temporary tunnel to the production database only, for the P0 deadline impact assessment.",
+  "sessionType": "Port",
+  "parameters": {
+    "localPortNumber": {
+      "type": "String",
+      "description": "Port on the operator's computer",
+      "default": "15432",
+      "allowedPattern": "^[0-9]{4,5}$"
+    }
+  },
+  "properties": {
+    "type": "LocalPortForwarding",
+    "host": "REPLACE_WITH_RDS_ENDPOINT",
+    "portNumber": "5432",
+    "localPortNumber": "{{ localPortNumber }}"
+  }
+}

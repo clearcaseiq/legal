@@ -249,7 +249,7 @@ function specificTaskHelp(task: TaskLike, title: string): string | null {
   }
 
   if (/^statute of limitations/i.test(title) || task.taskType === 'statute' || task.deadlineType === 'sol') {
-    return 'Filing deadline calendared from the incident date, venue, and claim type. Review it on the case Overview and keep monitoring until the case is filed or closed.'
+    return 'Filing deadline calendared from the incident date, venue, and claim type. An attorney must verify it; the reasons are on the case Overview. Keep monitoring until the case is filed or closed.'
   }
 
   if (/send letter of representation \(lor\)/i.test(title) || /^send letter of representation/i.test(title)) {

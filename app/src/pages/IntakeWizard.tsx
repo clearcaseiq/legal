@@ -383,7 +383,7 @@ export default function IntakeWizard() {
         setFormData({
           claimType: existingAssessment.claimType || 'auto',
           venue: {
-            state: existingAssessment.venueState || 'CA',
+            state: existingAssessment.venueState || '',
             county: existingAssessment.venueCounty || undefined
           },
           incident: facts.incident || {},

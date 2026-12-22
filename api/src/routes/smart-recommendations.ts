@@ -526,9 +526,9 @@ async function generateCaseInsights(facts: any, assessment: any) {
     insights.push({
       type: 'jurisdiction',
       title: 'California Personal Injury Law',
-      description: 'California has a 2-year statute of limitations for personal injury cases. The state follows comparative negligence rules.',
+      description: 'California follows comparative negligence rules. The filing deadline depends on the type of claim and who is at fault, and a claim against a public entity can be due within six months.',
       importance: 'high',
-      action: 'File your case within 2 years of the incident date'
+      action: 'Ask an attorney to confirm your filing deadline'
     })
   }
 

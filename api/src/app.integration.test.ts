@@ -385,6 +385,78 @@ describe('HTTP API (integration)', () => {
     expect(res.body.claim_type).toBe('auto')
     expect(res.body.daysRemaining).toBeDefined()
     expect(res.body.status).toMatch(/safe|warning|critical/)
+    expect(res.body.citations.map((c: { citation: string }) => c.citation)).toEqual(['Cal. Code Civ. Proc. § 335.1'])
+    expect(res.body.authority).toMatchObject({
+      status: 'source_checked',
+      attorneyReviewStatus: 'pending',
+      defendantType: 'unknown',
+      accrualDateBasis: 'incident_provisional',
+      requiresAttorneyDeadlineVerification: true,
+      reasons: ['attorney_review_pending', 'defendant_type_unknown', 'accrual_date_provisional'],
+    })
+    expect(res.body.authority.verification).toMatchObject({
+      required: true,
+      plaintiffNotice: 'Your filing deadline requires legal verification. Please speak with an attorney promptly.',
+    })
+  })
+
+  it.each([
+    ['2023-02-30', 'INVALID_DATE'],
+    ['not a date', 'INVALID_DATE'],
+    ['03/04/2023', 'AMBIGUOUS_DATE'],
+  ])('POST /v1/sol/calculate rejects %s instead of guessing a date', async (incidentDate, code) => {
+    const res = await request(app)
+      .post('/v1/sol/calculate')
+      .send({ incidentDate, venue: { state: 'FL' }, claimType: 'auto' })
+      .expect(400)
+    expect(res.body.code).toBe(code)
+    expect(res.body.expiresAt).toBeUndefined()
+  })
+
+  it('POST /v1/sol/calculate keeps the deadline and flags attorney verification when authority is unverified', async () => {
+    const res = await request(app)
+      .post('/v1/sol/calculate')
+      .send({
+        incidentDate: '2025-06-01',
+        venue: { state: 'MO' },
+        claimType: 'auto',
+      })
+      .expect(200)
+    expect(res.body.expiresAt).toBeDefined()
+    expect(res.body.daysRemaining).toEqual(expect.any(Number))
+    expect(res.body.citations).toEqual([])
+    expect(res.body.authority).toMatchObject({
+      status: 'not_verified',
+      requiresAttorneyDeadlineVerification: true,
+      reasons: ['unsupported_jurisdiction', 'defendant_type_unknown', 'accrual_date_provisional'],
+      message: 'Legal authority not yet verified for this jurisdiction and claim type.',
+    })
+    expect(res.body.authority.deadlineNotice).toMatch(/deadline may still apply/)
+  })
+
+  it('POST /v1/sol/calculate uses recorded case facts, so claimants see the attorney-side date', async () => {
+    const body = { incidentDate: '2025-06-15', venue: { state: 'CA' }, claimType: 'auto' }
+    const facts = { intakeData: { incidentDateApproximate: true, branch: { defendantType: 'government' } } }
+    const plain = await request(app).post('/v1/sol/calculate').send(body)
+    const withFacts = await request(app).post('/v1/sol/calculate').send({ ...body, facts })
+    expect(plain.body.expiresAt).toContain('2027-06-15')
+    expect(plain.body.governmentClaim).toBeNull()
+    expect(withFacts.body.expiresAt).toContain('2027-06-01')
+    expect(withFacts.body.governmentClaim.dueAt).toContain('2025-12-01')
+  })
+
+  it('POST /v1/sol/calculate cites the CA government claim statute only for a government defendant', async () => {
+    const res = await request(app)
+      .post('/v1/sol/calculate')
+      .send({
+        incidentDate: '2025-06-01',
+        venue: { state: 'CA' },
+        claimType: 'auto',
+        defendantType: 'government',
+      })
+      .expect(200)
+    expect(res.body.citations.map((c: { citation: string }) => c.citation)).toEqual(['Cal. Gov. Code § 911.2'])
+    expect(res.body.authority.requiresAttorneyDeadlineVerification).toBe(true)
   })
 
   it('GET /v1/sol/rules/CA returns rules object', async () => {

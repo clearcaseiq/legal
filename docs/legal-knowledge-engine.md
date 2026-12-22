@@ -341,9 +341,14 @@ python pipelines/embed_corpus_jsonl.py --pi-only --sources courtlistener_ca --li
 
 `ON CONFLICT (external_id)` makes re-runs safe.
 
-Until pgvector is warm, CA SOL/coach still return citations from
-`api/data/ca-sol-authority.json` / `api/data/sol-authority.json`
-(public-domain excerpts).
+SOL citations (SOL calculator and case coach) do not use pgvector. They come
+only from the curated, source-checked rows in `api/data/sol-authority.json`.
+Each row records its jurisdiction, claim types, defendant types, official
+source URL, accrual-date window, last verification date, applicability
+conditions, exceptions and attorney-review status. When no row applies, the
+API returns no citations, the message "Legal authority not yet verified for
+this jurisdiction and claim type." and `requiresAttorneyDeadlineVerification:
+true`. The calculated deadline is unaffected.
 
 ## Eval — SOL gold precision@k
 

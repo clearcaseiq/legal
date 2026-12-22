@@ -1,3 +1,4 @@
+import type { LegalVerification } from './legalVerification'
 import api from './http'
 import { trackFeature } from './attorneyActivity'
 import { clearStoredAuth } from './auth'
@@ -642,8 +643,13 @@ export async function listFiles(assessmentId: string) {
 }
 
 // SOL API
-export async function calculateSOL(incidentDate: string, venue: { state: string; county?: string }, claimType: string) {
-  const { data } = await api.post('/v1/sol/calculate', { incidentDate, venue, claimType })
+export async function calculateSOL(
+  incidentDate: string,
+  venue: { state: string; county?: string },
+  claimType: string,
+  known: { defendantType?: 'private' | 'government'; facts?: Record<string, unknown> } = {},
+) {
+  const { data } = await api.post('/v1/sol/calculate', { incidentDate, venue, claimType, ...known })
   return data
 }
 
@@ -2341,6 +2347,8 @@ export interface AttorneyDeadlineItem {
   daysRemaining: number
   severity: 'expired' | 'critical' | 'warning' | 'safe'
   note?: string | null
+  /** SOL rows only. */
+  verification?: LegalVerification
 }
 
 // Cross-case deadlines radar: live statute-of-limitations per case + dated
@@ -3431,7 +3439,7 @@ export interface CaseIntelligence {
     attorneyInterest: number
     liability: { grade: string; score: number }
     caseStrength: number
-    sol: { daysRemaining: number | null; expiresAt: string | null; status: string }
+    sol: { daysRemaining: number | null; expiresAt: string | null; status: string; verification?: LegalVerification }
     medical: string
     evidence: string
     documentation?: { score: number; grade: string }
@@ -3451,6 +3459,8 @@ export interface CoachCitation {
   url?: string | null
   excerpt?: string | null
   source?: string | null
+  lastVerified?: string | null
+  attorneyReviewStatus?: 'pending' | 'approved' | 'rejected' | null
 }
 
 export interface CoachInsight {
@@ -3465,6 +3475,17 @@ export interface CoachInsight {
   actions: CaseIntelligenceGapAction[]
   /** Primary-authority cites from the Legal Knowledge Engine (SOL insights). */
   citations?: CoachCitation[]
+  /** SOL authority verification status, present even when nothing could be cited. */
+  authority?: {
+    status: 'attorney_approved' | 'source_checked' | 'not_verified'
+    attorneyReviewStatus: 'pending' | 'approved' | 'rejected' | null
+    requiresAttorneyDeadlineVerification: boolean
+    reasons: string[]
+    message: string | null
+    deadlineNotice: string
+    governmentClaimNotice?: string | null
+    verification?: LegalVerification
+  }
   autoTaskId?: string
   autoTaskCreated?: boolean
 }

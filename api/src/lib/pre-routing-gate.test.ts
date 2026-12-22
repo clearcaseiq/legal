@@ -107,10 +107,13 @@ describe('runPreRoutingGate', () => {
     expect(r.pass).toBe(true)
   })
 
-  it('fails when SOL expired', async () => {
-    const r = await runPreRoutingGate(baseCase({ statute_of_limitations_status: 'expired' }))
+  it.each(['expired', 'unknown'] as const)('sends a case with an %s deadline to a reviewer', async (status) => {
+    const r = await runPreRoutingGate(baseCase({ statute_of_limitations_status: status }))
     expect(r.pass).toBe(false)
-    if (!r.pass) expect(r.reason).toMatch(/Statute/)
+    if (!r.pass) {
+      expect(r.reason).toMatch(/Statute/)
+      expect(r.status).toBe('manual_review')
+    }
   })
 
   it('fails when the case carries no authorization to be shared with a firm', async () => {

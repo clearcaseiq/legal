@@ -1,83 +1,425 @@
 [
   {
-    "states": ["CA"],
-    "claimTypes": ["auto", "auto_accident", "personal_injury", "slip_and_fall", "premises", "premises_liability", "dog_bite", "pi", "other_pi", "workplace_injury", "intentional_tort", "toxic_exposure"],
+    "id": "ca-ccp-335.1",
+    "jurisdiction": "CA",
+    "role": "limitations",
+    "claimTypes": ["auto", "auto_accident", "personal_injury", "pi", "premises", "premises_liability", "slip_and_fall", "dog_bite", "intentional_tort", "wrongful_death"],
+    "defendantTypes": ["private"],
     "citation": "Cal. Code Civ. Proc. § 335.1",
-    "title": "Two-year personal injury / wrongful death limitations period",
+    "title": "Two-year limitations period for assault, battery, personal injury and wrongful death",
     "excerpt": "Within two years: An action for assault, battery, or injury to, or for the death of, an individual caused by the wrongful act or neglect of another.",
-    "url": "https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CCP&sectionNum=335.1",
-    "source": "leginfo_ca"
+    "officialSourceUrl": "https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CCP&sectionNum=335.1",
+    "source": "leginfo_ca",
+    "effectiveFrom": "2003-01-01",
+    "effectiveTo": null,
+    "effectiveDateBasis": "accrual",
+    "effectiveDateNote": "Added by Stats. 2002, Ch. 448, Sec. 2, effective January 1, 2003. Earlier accruals are outside this entry.",
+    "applicabilityConditions": [
+      "Injury to, or death of, an individual caused by the wrongful act or neglect of a private defendant.",
+      "Wrongful death: the period generally runs from the date of death, not the incident date; an attorney must confirm accrual."
+    ],
+    "exceptions": [
+      "Claims against a public entity require a claim under Gov. Code § 911.2 and are governed by the Government Claims Act deadlines.",
+      "Professional negligence against a health care provider is governed by Code Civ. Proc. § 340.5.",
+      "Tolling (for example minority, Code Civ. Proc. § 352) and delayed discovery may change the deadline.",
+      "Toxic exposure claims may be governed by Code Civ. Proc. § 340.8."
+    ],
+    "sourceVerification": { "lastVerified": "2026-12-21", "method": "Excerpt compared with the official text by an automated agent. Exceptions that cite other sections were not checked against those sections. This is not legal review." },
+    "attorneyReview": { "status": "pending", "reviewedBy": null, "reviewedAt": null, "notes": null }
   },
   {
-    "states": ["CA"],
+    "id": "ca-ccp-340.5",
+    "jurisdiction": "CA",
+    "role": "limitations",
     "claimTypes": ["medical_malpractice", "medmal"],
+    "defendantTypes": ["private"],
     "citation": "Cal. Code Civ. Proc. § 340.5",
-    "title": "Medical malpractice limitations / repose",
-    "excerpt": "In an action for injury or death against a health care provider based upon alleged professional negligence, the time for commencement is three years after the date of injury or one year after the plaintiff discovers, or through reasonable diligence should have discovered, the injury, whichever occurs first.",
-    "url": "https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CCP&sectionNum=340.5",
-    "source": "leginfo_ca"
+    "title": "Professional negligence against a health care provider",
+    "excerpt": "In an action for injury or death against a health care provider based upon such person's alleged professional negligence, the time for the commencement of action shall be three years after the date of injury or one year after the plaintiff discovers, or through the use of reasonable diligence should have discovered, the injury, whichever occurs first.",
+    "officialSourceUrl": "https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CCP&sectionNum=340.5",
+    "source": "leginfo_ca",
+    "effectiveFrom": null,
+    "effectiveTo": null,
+    "effectiveDateBasis": "accrual",
+    "effectiveDateNote": "Current text amended by Stats. 1975, 2nd Ex. Sess., Ch. 2.",
+    "applicabilityConditions": [
+      "Defendant is a health care provider as defined in § 340.5(1).",
+      "Claim is based on professional negligence within the scope of the provider's license."
+    ],
+    "exceptions": [
+      "The three-year outer limit is tolled only for fraud, intentional concealment, or a non-therapeutic foreign body.",
+      "Minors: three years from the wrongful act; a minor under six has until the later of three years or the eighth birthday.",
+      "Serving notice under Code Civ. Proc. § 364 within 90 days of expiry extends the time 90 days from service.",
+      "Claims against a public entity also require a Government Claims Act claim."
+    ],
+    "sourceVerification": { "lastVerified": "2026-12-21", "method": "Excerpt compared with the official text by an automated agent. Exceptions that cite other sections were not checked against those sections. This is not legal review." },
+    "attorneyReview": { "status": "pending", "reviewedBy": null, "reviewedAt": null, "notes": null }
   },
   {
-    "states": ["CA"],
-    "claimTypes": ["*"],
+    "id": "ca-ccp-364",
+    "jurisdiction": "CA",
+    "role": "pre_suit_notice",
+    "claimTypes": ["medical_malpractice", "medmal"],
+    "defendantTypes": ["private"],
+    "citation": "Cal. Code Civ. Proc. § 364",
+    "title": "90-day notice of intent before suing a health care provider",
+    "excerpt": "No action based upon the health care provider's professional negligence may be commenced unless the defendant has been given at least 90 days' prior notice of the intention to commence the action. … If the notice is served within 90 days of the expiration of the applicable statute of limitations, the time for the commencement of the action shall be extended 90 days from the service of the notice.",
+    "officialSourceUrl": "https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CCP&sectionNum=364",
+    "source": "leginfo_ca",
+    "effectiveFrom": null,
+    "effectiveTo": null,
+    "effectiveDateBasis": "accrual",
+    "effectiveDateNote": "Current text amended by Stats. 1975, 2nd Ex. Sess., Ch. 2.",
+    "applicabilityConditions": [
+      "Action based on a health care provider's professional negligence."
+    ],
+    "exceptions": [
+      "Does not apply to a defendant sued by fictitious name under Code Civ. Proc. § 474 (§ 364(e))."
+    ],
+    "sourceVerification": { "lastVerified": "2026-12-21", "method": "Excerpt compared with the official text by an automated agent. Exceptions that cite other sections were not checked against those sections. This is not legal review." },
+    "attorneyReview": { "status": "pending", "reviewedBy": null, "reviewedAt": null, "notes": null }
+  },
+  {
+    "id": "ca-gov-911.2",
+    "jurisdiction": "CA",
+    "role": "claim_presentation",
+    "claimTypes": ["auto", "auto_accident", "personal_injury", "pi", "premises", "premises_liability", "slip_and_fall", "dog_bite", "intentional_tort", "wrongful_death", "medical_malpractice", "medmal"],
+    "defendantTypes": ["government"],
     "citation": "Cal. Gov. Code § 911.2",
-    "title": "Government claim presentation deadline",
-    "excerpt": "A claim relating to a cause of action for death or for injury to person or to personal property shall be presented not later than six months after the accrual of the cause of action.",
-    "url": "https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=GOV&sectionNum=911.2",
-    "source": "leginfo_ca"
+    "title": "Six-month claim presentation deadline against a public entity",
+    "excerpt": "A claim relating to a cause of action for death or for injury to person or to personal property or growing crops shall be presented as provided in Article 2 (commencing with Section 915) not later than six months after the accrual of the cause of action.",
+    "officialSourceUrl": "https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=GOV&sectionNum=911.2",
+    "source": "leginfo_ca",
+    "effectiveFrom": null,
+    "effectiveTo": null,
+    "effectiveDateBasis": "accrual",
+    "effectiveDateNote": "Last amended by Stats. 2016, Ch. 31, Sec. 38 (SB 836), effective June 27, 2016; that amendment concerns filing with the Department of General Services.",
+    "applicabilityConditions": [
+      "Applies only when a defendant is a California public entity or public employee.",
+      "This is a claim presentation deadline, not the deadline to file suit."
+    ],
+    "exceptions": [
+      "The deadline to file suit after the claim is acted on is governed by Gov. Code § 945.6 and is not covered by this entry.",
+      "Late-claim relief is available only by application under Gov. Code § 911.4."
+    ],
+    "sourceVerification": { "lastVerified": "2026-12-21", "method": "Excerpt compared with the official text by an automated agent. Exceptions that cite other sections were not checked against those sections. This is not legal review." },
+    "attorneyReview": { "status": "pending", "reviewedBy": null, "reviewedAt": null, "notes": null }
   },
   {
-    "states": ["NY"],
-    "claimTypes": ["auto", "auto_accident", "personal_injury", "slip_and_fall", "premises", "premises_liability", "dog_bite", "pi", "other_pi", "workplace_injury"],
+    "id": "ny-cplr-214-5-pre-2022",
+    "jurisdiction": "NY",
+    "role": "limitations",
+    "claimTypes": ["auto", "auto_accident", "personal_injury", "pi", "premises", "premises_liability", "slip_and_fall", "dog_bite"],
+    "defendantTypes": ["private"],
     "citation": "N.Y. C.P.L.R. § 214(5)",
     "title": "Three-year personal injury limitations period",
-    "excerpt": "The following actions must be commenced within three years: an action to recover damages for a personal injury except as provided in sections 214-b, 214-c and 214-d.",
-    "url": "https://www.nysenate.gov/legislation/laws/CVP/214",
-    "source": "nysenate"
+    "excerpt": "The following actions must be commenced within three years: … 5. an action to recover damages for a personal injury except as provided in sections 214-b, 214-c and 215.",
+    "officialSourceUrl": "https://www.nysenate.gov/legislation/laws/CVP/214",
+    "source": "nysenate",
+    "effectiveFrom": null,
+    "effectiveTo": "2022-02-24",
+    "effectiveDateBasis": "accrual",
+    "effectiveDateNote": "Text of the NYS Open Legislation revision dated 2014-09-22, in force until the revision dated 2022-02-25. The three-year period is unchanged across revisions.",
+    "applicabilityConditions": [
+      "Personal injury caused by a private defendant."
+    ],
+    "exceptions": [
+      "§ 214-b (phenoxy herbicide exposure) and § 214-c (latent exposure to substances) set different accrual rules.",
+      "§ 215 sets a one-year period for intentional torts such as assault and battery.",
+      "Medical, dental and podiatric malpractice is governed by § 214-a.",
+      "Claims against a municipality or public authority require a notice of claim (Gen. Mun. Law § 50-e) and have shorter deadlines.",
+      "Infancy and other tolling under CPLR § 208 may change the deadline."
+    ],
+    "sourceVerification": { "lastVerified": "2026-12-21", "method": "Excerpt compared with the official text by an automated agent. Exceptions that cite other sections were not checked against those sections. This is not legal review." },
+    "attorneyReview": { "status": "pending", "reviewedBy": null, "reviewedAt": null, "notes": null }
   },
   {
-    "states": ["NY"],
+    "id": "ny-cplr-214-5",
+    "jurisdiction": "NY",
+    "role": "limitations",
+    "claimTypes": ["auto", "auto_accident", "personal_injury", "pi", "premises", "premises_liability", "slip_and_fall", "dog_bite"],
+    "defendantTypes": ["private"],
+    "citation": "N.Y. C.P.L.R. § 214(5)",
+    "title": "Three-year personal injury limitations period",
+    "excerpt": "The following actions must be commenced within three years: … 5. an action to recover damages for a personal injury except as provided in sections 214-b, 214-c, 214-i and 215.",
+    "officialSourceUrl": "https://www.nysenate.gov/legislation/laws/CVP/214",
+    "source": "nysenate",
+    "effectiveFrom": "2022-02-25",
+    "effectiveTo": null,
+    "effectiveDateBasis": "accrual",
+    "effectiveDateNote": "Text of the NYS Open Legislation revision dated 2022-02-25. The enacting chapter's effective date was not independently confirmed.",
+    "applicabilityConditions": [
+      "Personal injury caused by a private defendant."
+    ],
+    "exceptions": [
+      "§ 214-b (phenoxy herbicide exposure), § 214-c (latent exposure to substances) and § 214-i (toxic burn pit exposure) set different accrual rules.",
+      "§ 215 sets a one-year period for intentional torts such as assault and battery.",
+      "Medical, dental and podiatric malpractice is governed by § 214-a.",
+      "Claims against a municipality or public authority require a notice of claim (Gen. Mun. Law § 50-e) and have shorter deadlines.",
+      "Infancy and other tolling under CPLR § 208 may change the deadline."
+    ],
+    "sourceVerification": { "lastVerified": "2026-12-21", "method": "Excerpt compared with the official text by an automated agent. Exceptions that cite other sections were not checked against those sections. This is not legal review." },
+    "attorneyReview": { "status": "pending", "reviewedBy": null, "reviewedAt": null, "notes": null }
+  },
+  {
+    "id": "ny-cplr-214-a",
+    "jurisdiction": "NY",
+    "role": "limitations",
     "claimTypes": ["medical_malpractice", "medmal"],
+    "defendantTypes": ["private"],
     "citation": "N.Y. C.P.L.R. § 214-a",
-    "title": "Medical malpractice limitations",
-    "excerpt": "An action for medical, dental or podiatric malpractice must be commenced within two years and six months of the act, omission or failure complained of…",
-    "url": "https://www.nysenate.gov/legislation/laws/CVP/214-A",
-    "source": "nysenate"
+    "title": "Medical, dental or podiatric malpractice: two years and six months",
+    "excerpt": "An action for medical, dental or podiatric malpractice must be commenced within two years and six months of the act, omission or failure complained of or last treatment where there is continuous treatment for the same illness, injury or condition which gave rise to the said act, omission or failure …",
+    "officialSourceUrl": "https://www.nysenate.gov/legislation/laws/CVP/214-A",
+    "source": "nysenate",
+    "effectiveFrom": "2018-02-02",
+    "effectiveTo": null,
+    "effectiveDateBasis": "accrual",
+    "effectiveDateNote": "Text of the NYS Open Legislation revision dated 2018-02-02, which added the failure-to-diagnose-cancer discovery rule. Earlier accruals are outside this entry.",
+    "applicabilityConditions": [
+      "Medical, dental or podiatric malpractice by a private defendant."
+    ],
+    "exceptions": [
+      "Foreign object: one year from discovery (§ 214-a(a)); fixation and prosthetic devices are not foreign objects.",
+      "Negligent failure to diagnose cancer or a malignant tumor: discovery rule with a seven-year outer limit (§ 214-a(b)).",
+      "Continuous treatment for the same condition delays the start of the period.",
+      "Claims against a public hospital or municipality require a notice of claim and have shorter deadlines."
+    ],
+    "sourceVerification": { "lastVerified": "2026-12-21", "method": "Excerpt compared with the official text by an automated agent. Exceptions that cite other sections were not checked against those sections. This is not legal review." },
+    "attorneyReview": { "status": "pending", "reviewedBy": null, "reviewedAt": null, "notes": null }
   },
   {
-    "states": ["TX"],
-    "claimTypes": ["auto", "auto_accident", "personal_injury", "slip_and_fall", "premises", "premises_liability", "dog_bite", "pi", "other_pi", "workplace_injury"],
+    "id": "tx-cprc-16.003",
+    "jurisdiction": "TX",
+    "role": "limitations",
+    "claimTypes": ["auto", "auto_accident", "personal_injury", "pi", "premises", "premises_liability", "slip_and_fall", "dog_bite", "wrongful_death"],
+    "defendantTypes": ["private"],
     "citation": "Tex. Civ. Prac. & Rem. Code § 16.003",
-    "title": "Two-year personal injury limitations period",
-    "excerpt": "A person must bring suit for … personal injury … not later than two years after the day the cause of action accrues.",
-    "url": "https://statutes.capitol.texas.gov/Docs/CP/htm/CP.16.htm",
-    "source": "tx_statutes"
+    "title": "Two-year limitations period for personal injury and death",
+    "excerpt": "(a) Except as provided by Sections 16.010, 16.0031, and 16.0045, a person must bring suit for … personal injury … not later than two years after the day the cause of action accrues. (b) A person must bring suit not later than two years after the day the cause of action accrues in an action for injury resulting in death. The cause of action accrues on the death of the injured person.",
+    "officialSourceUrl": "https://statutes.capitol.texas.gov/Docs/CP/htm/CP.16.htm#16.003",
+    "source": "tx_statutes",
+    "effectiveFrom": "2005-09-01",
+    "effectiveTo": null,
+    "effectiveDateBasis": "accrual",
+    "effectiveDateNote": "Last amended by Acts 2005, 79th Leg., Ch. 97 (S.B. 15), Sec. 3, effective September 1, 2005. Earlier accruals are outside this entry.",
+    "applicabilityConditions": [
+      "Personal injury, or injury resulting in death, caused by a private defendant.",
+      "Death claims accrue on the date of death (§ 16.003(b))."
+    ],
+    "exceptions": [
+      "Sections 16.010, 16.0031 (asbestos and silica) and 16.0045 set different rules.",
+      "Legal disability, including minority, suspends the period (§ 16.001).",
+      "Health care liability claims are governed by § 74.251.",
+      "Claims against a governmental unit require notice under the Texas Tort Claims Act (§ 101.101)."
+    ],
+    "sourceVerification": { "lastVerified": "2026-12-21", "method": "Excerpt compared with the official text by an automated agent. Exceptions that cite other sections were not checked against those sections. This is not legal review." },
+    "attorneyReview": { "status": "pending", "reviewedBy": null, "reviewedAt": null, "notes": null }
   },
   {
-    "states": ["TX"],
+    "id": "tx-cprc-74.251",
+    "jurisdiction": "TX",
+    "role": "limitations",
     "claimTypes": ["medical_malpractice", "medmal"],
+    "defendantTypes": ["private"],
     "citation": "Tex. Civ. Prac. & Rem. Code § 74.251",
-    "title": "Health care liability claim limitations",
-    "excerpt": "A claimant must bring a health care liability claim not later than two years from the occurrence of the breach or from the date the medical or health care treatment that is the subject of the claim is completed…",
-    "url": "https://statutes.capitol.texas.gov/Docs/CP/htm/CP.74.htm",
-    "source": "tx_statutes"
+    "title": "Health care liability claims: two years, ten-year repose",
+    "excerpt": "(a) … no health care liability claim may be commenced unless the action is filed within two years from the occurrence of the breach or tort or from the date the medical or health care treatment that is the subject of the claim or the hospitalization for which the claim is made is completed … (b) A claimant must bring a health care liability claim not later than 10 years after the date of the act or omission that gives rise to the claim.",
+    "officialSourceUrl": "https://statutes.capitol.texas.gov/Docs/CP/htm/CP.74.htm#74.251",
+    "source": "tx_statutes",
+    "effectiveFrom": "2003-09-01",
+    "effectiveTo": null,
+    "effectiveDateBasis": "accrual",
+    "effectiveDateNote": "Chapter 74 added by Acts 2003, 78th Leg., Ch. 204, Sec. 10.01, effective September 1, 2003. The history line for § 74.251 itself was not shown on the official page fetched.",
+    "applicabilityConditions": [
+      "Health care liability claim against a physician or health care provider."
+    ],
+    "exceptions": [
+      "Minors under 12 have until their 14th birthday to file.",
+      "Ten-year statute of repose applies regardless of discovery (§ 74.251(b)).",
+      "Pre-suit notice under § 74.051 tolls limitations for 75 days."
+    ],
+    "sourceVerification": { "lastVerified": "2026-12-21", "method": "Excerpt compared with the official text by an automated agent. Exceptions that cite other sections were not checked against those sections. This is not legal review." },
+    "attorneyReview": { "status": "pending", "reviewedBy": null, "reviewedAt": null, "notes": null }
   },
   {
-    "states": ["FL"],
-    "claimTypes": ["auto", "auto_accident", "personal_injury", "slip_and_fall", "premises", "premises_liability", "dog_bite", "pi", "other_pi", "workplace_injury"],
-    "citation": "Fla. Stat. § 95.11(3)(a)",
-    "title": "Two-year negligence / personal injury limitations (post-2023)",
-    "excerpt": "Actions other than for recovery of real property shall be commenced as follows: … Within two years: An action founded on negligence.",
-    "url": "http://www.leg.state.fl.us/statutes/index.cfm?App_mode=Display_Statute&URL=0000-0099/0095/Sections/0095.11.html",
-    "source": "fl_statutes"
-  },
-  {
-    "states": ["FL"],
+    "id": "tx-cprc-74.051",
+    "jurisdiction": "TX",
+    "role": "pre_suit_notice",
     "claimTypes": ["medical_malpractice", "medmal"],
-    "citation": "Fla. Stat. § 95.11(4)(b)",
-    "title": "Medical malpractice limitations",
-    "excerpt": "An action for medical malpractice shall be commenced within 2 years from the time the incident giving rise to the action occurred or within 2 years from the time the injury is discovered or should have been discovered with the exercise of due diligence…",
-    "url": "http://www.leg.state.fl.us/statutes/index.cfm?App_mode=Display_Statute&URL=0000-0099/0095/Sections/0095.11.html",
-    "source": "fl_statutes"
+    "defendantTypes": ["private"],
+    "citation": "Tex. Civ. Prac. & Rem. Code § 74.051",
+    "title": "60-day pre-suit notice for health care liability claims",
+    "excerpt": "(a) Any person or his authorized agent asserting a health care liability claim shall give written notice of such claim by certified mail, return receipt requested, to each physician or health care provider against whom such claim is being made at least 60 days before the filing of a suit … (c) Notice given as provided in this chapter shall toll the applicable statute of limitations to and including a period of 75 days following the giving of the notice …",
+    "officialSourceUrl": "https://statutes.capitol.texas.gov/Docs/CP/htm/CP.74.htm#74.051",
+    "source": "tx_statutes",
+    "effectiveFrom": "2003-09-01",
+    "effectiveTo": null,
+    "effectiveDateBasis": "accrual",
+    "effectiveDateNote": "Added by Acts 2003, 78th Leg., Ch. 204, Sec. 10.01, effective September 1, 2003.",
+    "applicabilityConditions": [
+      "Health care liability claim against a physician or health care provider."
+    ],
+    "exceptions": [
+      "Notice must include the medical authorization required by § 74.052."
+    ],
+    "sourceVerification": { "lastVerified": "2026-12-21", "method": "Excerpt compared with the official text by an automated agent. Exceptions that cite other sections were not checked against those sections. This is not legal review." },
+    "attorneyReview": { "status": "pending", "reviewedBy": null, "reviewedAt": null, "notes": null }
+  },
+  {
+    "id": "fl-95.11-3a-2022",
+    "jurisdiction": "FL",
+    "role": "limitations",
+    "claimTypes": ["auto", "auto_accident", "personal_injury", "pi", "premises", "premises_liability", "slip_and_fall"],
+    "defendantTypes": ["private"],
+    "citation": "Fla. Stat. § 95.11(3)(a) (2022)",
+    "title": "Four-year negligence limitations period (causes of action accruing on or before March 24, 2023)",
+    "excerpt": "Actions other than for recovery of real property shall be commenced as follows: … (3) WITHIN FOUR YEARS.— (a) An action founded on negligence.",
+    "officialSourceUrl": "https://www.flsenate.gov/Laws/Statutes/2022/95.11",
+    "source": "fl_statutes",
+    "effectiveFrom": null,
+    "effectiveTo": "2023-03-24",
+    "effectiveDateBasis": "accrual",
+    "effectiveDateNote": "Section 28, ch. 2023-15, Laws of Fla., applies the amendments to s. 95.11 to causes of action accruing after March 24, 2023. Causes of action accruing on or before that date keep the four-year period.",
+    "applicabilityConditions": [
+      "Negligence claim against a private defendant whose cause of action accrued on or before March 24, 2023."
+    ],
+    "exceptions": [
+      "Claims against the state or its agencies and subdivisions are governed by s. 768.28 (notice and suit requirements).",
+      "Products liability for personal property is governed by a separate four-year provision.",
+      "Medical malpractice and wrongful death have two-year periods."
+    ],
+    "sourceVerification": { "lastVerified": "2026-12-21", "method": "Excerpt compared with the official 2022 Florida Statutes text by an automated agent. Exceptions that cite other sections were not checked against those sections. This is not legal review." },
+    "attorneyReview": { "status": "pending", "reviewedBy": null, "reviewedAt": null, "notes": null }
+  },
+  {
+    "id": "fl-95.11-5a",
+    "jurisdiction": "FL",
+    "role": "limitations",
+    "claimTypes": ["auto", "auto_accident", "personal_injury", "pi", "premises", "premises_liability", "slip_and_fall"],
+    "defendantTypes": ["private"],
+    "citation": "Fla. Stat. § 95.11(5)(a)",
+    "title": "Two-year negligence limitations period (causes of action accruing after March 24, 2023)",
+    "excerpt": "Actions other than for recovery of real property shall be commenced as follows: … (5) WITHIN TWO YEARS.— (a) An action founded on negligence.",
+    "officialSourceUrl": "http://www.leg.state.fl.us/statutes/index.cfm?App_mode=Display_Statute&URL=0000-0099/0095/Sections/0095.11.html",
+    "source": "fl_statutes",
+    "effectiveFrom": "2023-03-25",
+    "effectiveTo": null,
+    "effectiveDateBasis": "accrual",
+    "effectiveDateNote": "Enacted as s. 95.11(4)(a) by ch. 2023-15 (HB 837) for causes of action accruing after March 24, 2023; redesignated (5)(a) by ch. 2024-183, effective July 1, 2024.",
+    "applicabilityConditions": [
+      "Negligence claim against a private defendant whose cause of action accrued after March 24, 2023."
+    ],
+    "exceptions": [
+      "Claims against the state or its agencies and subdivisions are governed by s. 768.28 (notice and suit requirements).",
+      "Products liability for personal property is governed by s. 95.11(3)(d).",
+      "Intentional torts are governed by s. 95.11(3)(n)."
+    ],
+    "sourceVerification": { "lastVerified": "2026-12-21", "method": "Excerpt compared with the official 2026 Florida Statutes text by an automated agent. Exceptions that cite other sections were not checked against those sections. This is not legal review." },
+    "attorneyReview": { "status": "pending", "reviewedBy": null, "reviewedAt": null, "notes": null }
+  },
+  {
+    "id": "fl-95.11-4b-2022",
+    "jurisdiction": "FL",
+    "role": "limitations",
+    "claimTypes": ["medical_malpractice", "medmal"],
+    "defendantTypes": ["private"],
+    "citation": "Fla. Stat. § 95.11(4)(b) (2022)",
+    "title": "Medical malpractice (causes of action accruing on or before March 24, 2023)",
+    "excerpt": "An action for medical malpractice shall be commenced within 2 years from the time the incident giving rise to the action occurred or within 2 years from the time the incident is discovered, or should have been discovered with the exercise of due diligence; however, in no event shall the action be commenced later than 4 years from the date of the incident or occurrence out of which the cause of action accrued …",
+    "officialSourceUrl": "https://www.flsenate.gov/Laws/Statutes/2022/95.11",
+    "source": "fl_statutes",
+    "effectiveFrom": null,
+    "effectiveTo": "2023-03-24",
+    "effectiveDateBasis": "accrual",
+    "effectiveDateNote": "Pre-2023 designation. Redesignated (4)(c) by ch. 2023-15 and (5)(c) by ch. 2024-183; the period itself was not changed.",
+    "applicabilityConditions": [
+      "Medical malpractice claim against a health care provider or person in privity with the provider."
+    ],
+    "exceptions": [
+      "Four-year outer limit does not bar an action for a minor brought on or before the child's eighth birthday.",
+      "Fraud, concealment or intentional misrepresentation extends the period, capped at seven years.",
+      "Does not apply where ss. 766.301-766.316 (birth-related neurological injury) are the exclusive remedy.",
+      "Pre-suit investigation and notice under ch. 766 are required."
+    ],
+    "sourceVerification": { "lastVerified": "2026-12-21", "method": "Excerpt compared with the official 2022 Florida Statutes text by an automated agent. Exceptions that cite other sections were not checked against those sections. This is not legal review." },
+    "attorneyReview": { "status": "pending", "reviewedBy": null, "reviewedAt": null, "notes": null }
+  },
+  {
+    "id": "fl-95.11-5c",
+    "jurisdiction": "FL",
+    "role": "limitations",
+    "claimTypes": ["medical_malpractice", "medmal"],
+    "defendantTypes": ["private"],
+    "citation": "Fla. Stat. § 95.11(5)(c)",
+    "title": "Medical malpractice (causes of action accruing after March 24, 2023)",
+    "excerpt": "An action for medical malpractice shall be commenced within 2 years from the time the incident giving rise to the action occurred or within 2 years from the time the incident is discovered, or should have been discovered with the exercise of due diligence; however, in no event shall the action be commenced later than 4 years from the date of the incident or occurrence out of which the cause of action accrued …",
+    "officialSourceUrl": "http://www.leg.state.fl.us/statutes/index.cfm?App_mode=Display_Statute&URL=0000-0099/0095/Sections/0095.11.html",
+    "source": "fl_statutes",
+    "effectiveFrom": "2023-03-25",
+    "effectiveTo": null,
+    "effectiveDateBasis": "accrual",
+    "effectiveDateNote": "Designated (4)(c) by ch. 2023-15 and (5)(c) by ch. 2024-183, effective July 1, 2024. Same period as former (4)(b).",
+    "applicabilityConditions": [
+      "Medical malpractice claim against a health care provider or person in privity with the provider."
+    ],
+    "exceptions": [
+      "Four-year outer limit does not bar an action for a minor brought on or before the child's eighth birthday.",
+      "Fraud, concealment or intentional misrepresentation extends the period, capped at seven years.",
+      "Does not apply where ss. 766.301-766.316 (birth-related neurological injury) are the exclusive remedy.",
+      "Pre-suit investigation and notice under ch. 766 are required."
+    ],
+    "sourceVerification": { "lastVerified": "2026-12-21", "method": "Excerpt compared with the official 2026 Florida Statutes text by an automated agent. Exceptions that cite other sections were not checked against those sections. This is not legal review." },
+    "attorneyReview": { "status": "pending", "reviewedBy": null, "reviewedAt": null, "notes": null }
+  },
+  {
+    "id": "fl-95.11-4d-2022",
+    "jurisdiction": "FL",
+    "role": "limitations",
+    "claimTypes": ["wrongful_death"],
+    "defendantTypes": ["private"],
+    "citation": "Fla. Stat. § 95.11(4)(d) (2022)",
+    "title": "Wrongful death (causes of action accruing on or before March 24, 2023)",
+    "excerpt": "(4) WITHIN TWO YEARS.— … (d) An action for wrongful death.",
+    "officialSourceUrl": "https://www.flsenate.gov/Laws/Statutes/2022/95.11",
+    "source": "fl_statutes",
+    "effectiveFrom": null,
+    "effectiveTo": "2023-03-24",
+    "effectiveDateBasis": "accrual",
+    "effectiveDateNote": "Pre-2023 designation. Redesignated (4)(e) by ch. 2023-15 and (5)(e) by ch. 2024-183; the period itself was not changed.",
+    "applicabilityConditions": [
+      "Wrongful death claim against a private defendant; an attorney must confirm the accrual date."
+    ],
+    "exceptions": [
+      "No limitation for wrongful death against a natural person for an intentional tort described in s. 782.04 or s. 782.07.",
+      "Wrongful death arising from medical malpractice may be governed by the medical malpractice provision."
+    ],
+    "sourceVerification": { "lastVerified": "2026-12-21", "method": "Excerpt compared with the official 2022 Florida Statutes text by an automated agent. Exceptions that cite other sections were not checked against those sections. This is not legal review." },
+    "attorneyReview": { "status": "pending", "reviewedBy": null, "reviewedAt": null, "notes": null }
+  },
+  {
+    "id": "fl-95.11-5e",
+    "jurisdiction": "FL",
+    "role": "limitations",
+    "claimTypes": ["wrongful_death"],
+    "defendantTypes": ["private"],
+    "citation": "Fla. Stat. § 95.11(5)(e)",
+    "title": "Wrongful death (causes of action accruing after March 24, 2023)",
+    "excerpt": "(5) WITHIN TWO YEARS.— … (e) An action for wrongful death.",
+    "officialSourceUrl": "http://www.leg.state.fl.us/statutes/index.cfm?App_mode=Display_Statute&URL=0000-0099/0095/Sections/0095.11.html",
+    "source": "fl_statutes",
+    "effectiveFrom": "2023-03-25",
+    "effectiveTo": null,
+    "effectiveDateBasis": "accrual",
+    "effectiveDateNote": "Designated (4)(e) by ch. 2023-15 and (5)(e) by ch. 2024-183, effective July 1, 2024. Same period as former (4)(d).",
+    "applicabilityConditions": [
+      "Wrongful death claim against a private defendant; an attorney must confirm the accrual date."
+    ],
+    "exceptions": [
+      "No limitation for wrongful death against a natural person for an intentional tort described in s. 782.04 or s. 782.07 (s. 95.11(11)).",
+      "Wrongful death arising from medical malpractice may be governed by the medical malpractice provision."
+    ],
+    "sourceVerification": { "lastVerified": "2026-12-21", "method": "Excerpt compared with the official 2026 Florida Statutes text by an automated agent. Exceptions that cite other sections were not checked against those sections. This is not legal review." },
+    "attorneyReview": { "status": "pending", "reviewedBy": null, "reviewedAt": null, "notes": null }
   }
 ]

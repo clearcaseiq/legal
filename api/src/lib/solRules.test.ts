@@ -67,7 +67,7 @@ describe('deriveSOLStatus', () => {
     vi.useRealTimers()
   })
 
-  it('extends expiry for minors when tolling applies', () => {
+  it('gives a 13-year-old three years from the act, not from age 18 (CCP § 340.5)', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2025-01-01T00:00:00.000Z'))
 
@@ -80,7 +80,7 @@ describe('deriveSOLStatus', () => {
 
     expect(result.status).toBe('ok')
     expect(result.appliedDateType).toBe('minor_tolling')
-    expect(result.expiresAt?.getUTCFullYear()).toBeGreaterThanOrEqual(2029)
+    expect(result.expiresAt?.toISOString().slice(0, 10)).toBe('2027-01-01')
 
     vi.useRealTimers()
   })
