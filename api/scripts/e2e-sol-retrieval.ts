@@ -7,6 +7,7 @@ import { searchSolCitations } from '../src/lib/legal-grounding'
 async function main() {
   for (const [state, claimType] of [
     ['CA', 'auto'],
+    ['CA', 'medical_malpractice'],
     ['NY', 'personal_injury'],
     ['TX', 'auto'],
     ['FL', 'auto'],
