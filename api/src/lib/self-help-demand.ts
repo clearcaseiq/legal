@@ -4,8 +4,8 @@
  * The self-help letter is built from intake answers, and intake answers are
  * the claimant's account: a severity tile, a care-setting tile and a bill
  * range. None of them is a diagnosis, a dated visit or an incurred amount, and
- * the letter must not turn them into one. Attorney letters have their own
- * record-backed sources and do not use this module.
+ * the letter must not turn them into one. Attorney letters argue from the
+ * record, and fall back to these readings only where the record is silent.
  */
 
 const SEVERITY_WORDS = new Set(['minor', 'moderate', 'serious', 'severe', 'surgery', 'unsure', 'not_sure', 'unknown', 'catastrophic'])
@@ -70,6 +70,42 @@ export function selfHelpNarrative(facts: any): string | null {
   return kept.length ? `${kept.join('. ')}.` : null
 }
 
+/** A severity answer ("moderate", "not_sure"), which says how bad, not what. */
+export function isSeverityAnswer(value: unknown): boolean {
+  return typeof value === 'string' && SEVERITY_WORDS.has(value.trim().toLowerCase())
+}
+
+/**
+ * The injuries an intake entry names: reported diagnoses, the body parts
+ * ("injuries to my neck" / "injuries to the neck") and the claimant's own
+ * description. A severity answer is never one of them.
+ */
+export function intakeInjuryPhrases(item: any, owner: 'my' | 'the'): string[] {
+  const out: string[] = []
+  const add = (value: unknown) => {
+    const text = typeof value === 'string' ? value.trim() : ''
+    if (!text || isSeverityAnswer(text)) return
+    if (!out.some((existing) => existing.toLowerCase() === text.toLowerCase())) out.push(text)
+  }
+  if (typeof item === 'string') {
+    add(MACHINE_TOKEN.test(item) ? humanize(item) : item)
+    return out
+  }
+  if (!item || typeof item !== 'object') return out
+  for (const dx of Array.isArray(item.diagnoses) ? item.diagnoses : []) {
+    if (typeof dx === 'string' && dx !== 'other_diagnosis') add(DIAGNOSIS_LABELS[dx] ?? humanize(dx))
+  }
+  if (item.name) add(String(item.name))
+  else if (item.type) add(String(item.type))
+  const parts = (Array.isArray(item.bodyParts) ? item.bodyParts : [])
+    .map((p: any) => (typeof p === 'string' ? p : p?.part))
+    .filter((p: unknown): p is string => typeof p === 'string' && p !== 'other' && p.length > 0)
+    .map((p: string) => BODY_PART_LABELS[p] ?? humanize(p))
+  if (parts.length) add(`injuries to ${owner} ${[...new Set(parts)].join(', ')}`)
+  if (typeof item.otherDescription === 'string') add(item.otherDescription)
+  return out
+}
+
 /**
  * Injuries the claimant named: diagnoses they reported, body parts and their
  * own description. A severity answer ("moderate") is not an injury.
@@ -78,28 +114,8 @@ export function selfHelpInjuries(facts: any): string[] {
   const raw = facts?.injuries ?? facts?.injury ?? []
   const list = Array.isArray(raw) ? raw : raw ? [raw] : []
   const out: string[] = []
-  const add = (value: unknown) => {
-    const text = typeof value === 'string' ? value.trim() : ''
-    if (!text || SEVERITY_WORDS.has(text.toLowerCase())) return
-    if (!out.some((existing) => existing.toLowerCase() === text.toLowerCase())) out.push(text)
-  }
-  for (const item of list) {
-    if (typeof item === 'string') {
-      add(MACHINE_TOKEN.test(item) ? humanize(item) : item)
-      continue
-    }
-    if (!item || typeof item !== 'object') continue
-    for (const dx of Array.isArray(item.diagnoses) ? item.diagnoses : []) {
-      if (typeof dx === 'string' && dx !== 'other_diagnosis') add(DIAGNOSIS_LABELS[dx] ?? humanize(dx))
-    }
-    if (item.name) add(String(item.name))
-    else if (item.type) add(String(item.type))
-    const parts = (Array.isArray(item.bodyParts) ? item.bodyParts : [])
-      .map((p: any) => (typeof p === 'string' ? p : p?.part))
-      .filter((p: unknown): p is string => typeof p === 'string' && p !== 'other' && p.length > 0)
-      .map((p: string) => BODY_PART_LABELS[p] ?? humanize(p))
-    if (parts.length) add(`injuries to my ${[...new Set(parts)].join(', ')}`)
-    if (typeof item.otherDescription === 'string') add(item.otherDescription)
+  for (const phrase of list.flatMap((item: any) => intakeInjuryPhrases(item, 'my'))) {
+    if (!out.some((existing) => existing.toLowerCase() === phrase.toLowerCase())) out.push(phrase)
   }
   return out
 }

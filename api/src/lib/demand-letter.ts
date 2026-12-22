@@ -27,7 +27,7 @@ import { estimateCostUsd } from './llm-pricing'
 import { withLlmSubject } from './llm-deidentify'
 import { loadLlmSubject } from './llm-subject'
 import { caseAttribution, withoutExcludedConditions } from './clinical-attribution'
-import { selfHelpInjuries, selfHelpNarrative, selfReportedCare, selfReportedMedicalEstimate } from './self-help-demand'
+import { intakeInjuryPhrases, isSeverityAnswer, selfHelpInjuries, selfHelpNarrative, selfReportedCare, selfReportedMedicalEstimate } from './self-help-demand'
 
 export type DemandMode = 'represented' | 'pro_se'
 
@@ -295,21 +295,38 @@ export function speaksInFirstPerson(text: string): boolean {
 export function describeInjuries(facts: any): string[] {
   const raw = facts?.injuries ?? facts?.injury ?? []
   const list = Array.isArray(raw) ? raw : raw ? [raw] : []
-  return list
-    .map((item: any) => {
-      if (!item) return null
-      if (typeof item === 'string') return item
-      if (item.name) return item.name
-      // A recorded injury type ("Right tibial plateau fracture") says far more
-      // than the body part ("right knee") it happened to.
-      if (item.type) {
-        const part = typeof item.bodyPart === 'string' ? item.bodyPart.trim() : ''
-        return part && !String(item.type).toLowerCase().includes(part.toLowerCase()) ? `${item.type} (${part})` : item.type
-      }
-      return item.bodyPart || item.description || null
-    })
-    .filter(Boolean)
-    .map((s: string) => String(s).trim())
+  const out: string[] = []
+  const add = (value: unknown) => {
+    const text = typeof value === 'string' ? value.trim() : ''
+    if (!text || isSeverityAnswer(text)) return
+    if (!out.some((existing) => existing.toLowerCase() === text.toLowerCase())) out.push(text)
+  }
+  for (const item of list) {
+    if (!item) continue
+    if (typeof item !== 'object') {
+      intakeInjuryPhrases(String(item), 'the').forEach(add)
+      continue
+    }
+    if (item.name) {
+      add(item.name)
+      continue
+    }
+    // A recorded injury type ("Right tibial plateau fracture") says far more
+    // than the body part ("right knee") it happened to.
+    if (item.type) {
+      const part = typeof item.bodyPart === 'string' ? item.bodyPart.trim() : ''
+      add(part && !String(item.type).toLowerCase().includes(part.toLowerCase()) ? `${item.type} (${part})` : item.type)
+      continue
+    }
+    const fromIntake = intakeInjuryPhrases(item, 'the')
+    if (fromIntake.length) {
+      fromIntake.forEach(add)
+      continue
+    }
+    add(item.bodyPart)
+    add(item.description)
+  }
+  return out
 }
 
 /**
@@ -348,11 +365,14 @@ function buildTimelineFromFacts(facts: any): string | null {
 
 /**
  * Treatment timeline. Prefers the logged referral ledger, then the structured
- * Phase-B medical timeline (facts.treatment[]), then the LLM medical chronology.
- * Empty when there is none: the missing chronology is a readiness gap, not a
- * sentence for the adjuster.
+ * Phase-B medical timeline (facts.treatment[]). Empty when there is none: the
+ * missing chronology is a readiness gap, not a sentence for the adjuster.
+ *
+ * The intake model's `medicalChronology` is not a source. It is written before
+ * any record is read, and it dates visits nobody reported (QA case
+ * cmxyz7ilp001hqup1lj1pzf7h gained a "2026-11-03 urgent care" visit).
  */
-export function buildTreatmentTimelineSection(ledger: TreatmentLedger, analysis: any, facts?: any): string {
+export function buildTreatmentTimelineSection(ledger: TreatmentLedger, facts?: any): string {
   if (ledger.entries.length > 0) {
     const span =
       ledger.firstVisit && ledger.lastVisit
@@ -371,16 +391,7 @@ export function buildTreatmentTimelineSection(ledger: TreatmentLedger, analysis:
     return ['MEDICAL TREATMENT TIMELINE AND RECORDS', span, '', ...lines].filter((l) => l !== undefined).join('\n')
   }
 
-  const fromFacts = buildTimelineFromFacts(facts)
-  if (fromFacts) return fromFacts
-
-  const chronology = analysis?.medicalChronology
-  if (chronology?.timeline?.length) {
-    const lines = chronology.timeline.map((t: string) => `- ${t}`)
-    return ['MEDICAL TREATMENT TIMELINE AND RECORDS', chronology.summary || '', '', ...lines].filter(Boolean).join('\n')
-  }
-
-  return ''
+  return buildTimelineFromFacts(facts) ?? ''
 }
 
 /** "1–3, 5" for a sorted list of exhibit numbers. */
@@ -651,7 +662,6 @@ export function buildDemandLetterSections({
   message,
   mode = 'represented',
   treatmentLedger,
-  analysis,
   caseRecord,
 }: BuildDemandLetterInput): DemandLetterSections {
   const ledger: TreatmentLedger = treatmentLedger ?? EMPTY_TREATMENT_LEDGER
@@ -690,10 +700,13 @@ export function buildDemandLetterSections({
   // itemized lines and the totals can never disagree.
   const hasItems = items.length > 0
   const ledgerMedical = Number(d.medical ?? d.med_charges ?? 0)
-  // A self-help letter built only from an intake bill range states the range as
-  // the claimant's estimate, never as an amount incurred.
-  const medicalEstimate = isPro && !hasItems && ledger.totalBilled <= 0 ? selfReportedMedicalEstimate(facts) : null
-  const medicalTotal = medicalEstimate
+  // An intake bill range is the claimant's estimate, never an amount incurred
+  // (`med_charges` holds the bracket midpoint). A self-help letter states the
+  // range as an estimate; an attorney's letter states no medical figure until
+  // the bills are on file.
+  const clientEstimate = !hasItems && ledger.totalBilled <= 0 ? selfReportedMedicalEstimate(facts) : null
+  const medicalEstimate = isPro ? clientEstimate : null
+  const medicalTotal = clientEstimate
     ? 0
     : hasItems
       ? sumItems(medicalItems)
@@ -854,6 +867,13 @@ export function buildDemandLetterSections({
       title: 'Medical expenses are the claimant\u2019s own estimate',
       detail: `Intake gave a range (${medicalEstimate.text}), not itemized bills. The letter states it as an estimate.`,
     })
+  } else if (clientEstimate) {
+    gaps.push({
+      key: 'medical_specials_estimated',
+      tier: 'critical',
+      title: 'Medical expenses are only the client\u2019s intake estimate',
+      detail: `The client estimated ${clientEstimate.text} at intake; no bill is on the Damages tab or the treatment ledger. The letter states no medical expenses until the bills are added.`,
+    })
   } else if (medicalTotal <= 0) {
     gaps.push({
       key: 'medical_specials_missing',
@@ -995,13 +1015,11 @@ export function buildDemandLetterSections({
       .join('\n')
   })()
 
-  // A model's chronology is analysis, not a record: it has dated visits the
-  // claimant never reported. The self-help letter states only the care the
-  // claimant named, undated.
+  // The self-help letter states only the care the claimant named, undated.
   const selfReported = isPro ? selfReportedCare(facts) : []
   const treatmentTimeline =
     medicalTabTimeline ??
-    (buildTreatmentTimelineSection(ledger, isPro ? null : analysis, facts) ||
+    (buildTreatmentTimelineSection(ledger, facts) ||
       (selfReported.length
         ? ['MEDICAL TREATMENT', `After the collision I received care at ${joinList(selfReported)}. I can provide my medical records on request.`].join('\n')
         : ''))
