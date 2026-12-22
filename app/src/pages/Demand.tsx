@@ -3,6 +3,7 @@ import { useParams, Link } from 'react-router-dom'
 import { downloadDemandLetterDocx, generateDemandLetter, getAssessment } from '../lib/api'
 import { formatCurrency } from '../lib/formatters'
 import { formatClaimType } from '../lib/claimTypes'
+import { resolveClaimantContact } from '../lib/claimantContact'
 import { AlertCircle, CheckCircle, Download, FileText, ShieldCheck } from 'lucide-react'
 import { BackButton } from '../features/shared/ui'
 import { formatCalendarDate } from '../lib/calendarDate'
@@ -35,6 +36,10 @@ export default function Demand() {
       address: '',
       email: ''
     },
+    sender: {
+      name: '',
+      contact: ''
+    },
     message: ''
   })
 
@@ -45,7 +50,17 @@ export default function Demand() {
       try {
         const data = await getAssessment(assessmentId)
         setAssessment(data)
-        
+
+        // The letter is signed by the claimant; start from what intake already collected.
+        const contact = resolveClaimantContact({ facts: data.facts })
+        setFormData(prev => ({
+          ...prev,
+          sender: {
+            name: prev.sender.name || contact.fullName || '',
+            contact: prev.sender.contact || contact.phone || contact.email || '',
+          },
+        }))
+
         // Set default target amount based on damages
         const damages = data.facts?.damages
         // An estimate's midpoint is not an amount to anchor a demand on.
@@ -76,7 +91,8 @@ export default function Demand() {
         formData.targetAmount,
         formData.recipient,
         formData.message,
-        'pro_se'
+        'pro_se',
+        formData.sender
       )
       setDemandLetter(result)
     } catch (err) {
@@ -284,6 +300,37 @@ export default function Demand() {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div>
+                <label htmlFor="demand-sender-name" className="block text-sm font-medium text-gray-700 mb-2">
+                  Your Full Name *
+                </label>
+                <input
+                  id="demand-sender-name"
+                  type="text"
+                  autoComplete="name"
+                  value={formData.sender.name}
+                  onChange={(e) => setFormData(prev => ({ ...prev, sender: { ...prev.sender, name: e.target.value } }))}
+                  className="input"
+                  placeholder="As it should appear on the letter"
+                />
+                <p className="mt-1 text-sm text-gray-600">You sign this letter, and the insurer uses your name to find the claim.</p>
+              </div>
+              <div>
+                <label htmlFor="demand-sender-contact" className="block text-sm font-medium text-gray-700 mb-2">
+                  Phone or Email for Replies (optional)
+                </label>
+                <input
+                  id="demand-sender-contact"
+                  type="text"
+                  value={formData.sender.contact}
+                  onChange={(e) => setFormData(prev => ({ ...prev, sender: { ...prev.sender, contact: e.target.value } }))}
+                  className="input"
+                  placeholder="How the adjuster can reach you"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div>
                 <label className="block text-sm font-medium text-gray-700 mb-2">
                   Recipient Name *
                 </label>
@@ -347,7 +394,7 @@ export default function Demand() {
             <div className="flex justify-end">
               <button
                 onClick={handleGenerate}
-                disabled={generating || !formData.targetAmount || !formData.recipient.name || !formData.recipient.address}
+                disabled={generating || !formData.targetAmount || !formData.sender.name.trim() || !formData.recipient.name || !formData.recipient.address}
                 className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {generating ? (

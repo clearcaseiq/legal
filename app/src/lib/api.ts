@@ -691,9 +691,10 @@ export async function generateDemandLetter(
   targetAmount: number,
   recipient: any,
   message?: string,
-  mode?: 'represented' | 'pro_se'
+  mode?: 'represented' | 'pro_se',
+  sender?: { name?: string; contact?: string }
 ) {
-  const { data } = await api.post('/v1/demands/generate', { assessmentId, targetAmount, recipient, message, mode })
+  const { data } = await api.post('/v1/demands/generate', { assessmentId, targetAmount, recipient, message, mode, sender })
   return data
 }
 

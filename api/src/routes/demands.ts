@@ -239,7 +239,12 @@ const DemandRequest = z.object({
     )
   }),
   message: z.string().optional(),
-  mode: z.enum(['represented', 'pro_se']).optional()
+  mode: z.enum(['represented', 'pro_se']).optional(),
+  /** Who signs a self-help letter. Ignored for an attorney's letter. */
+  sender: z.object({
+    name: z.string().trim().max(120).optional(),
+    contact: z.string().trim().max(300).optional(),
+  }).optional(),
 })
 
 // Generate demand letter.
@@ -265,7 +270,7 @@ router.post('/generate', optionalAuthMiddleware, async (req: AuthRequest, res) =
       })
     }
 
-    const { assessmentId, targetAmount, recipient, message, mode } = parsed.data
+    const { assessmentId, targetAmount, recipient, message, mode, sender } = parsed.data
 
     const permitted = await enforceAssessmentReadAccess({
       assessmentId,
@@ -299,6 +304,7 @@ router.post('/generate', optionalAuthMiddleware, async (req: AuthRequest, res) =
       mode,
       treatmentLedger,
       analysis,
+      sender: mode === 'pro_se' ? sender : undefined,
     })
 
     // Store demand letter. A pro-se letter is tagged as such so the read routes

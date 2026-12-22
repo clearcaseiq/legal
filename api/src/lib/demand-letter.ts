@@ -641,6 +641,8 @@ export interface BuildDemandLetterInput {
   analysis?: any
   /** Everything entered on the case tabs, plus the files cited as exhibits. */
   caseRecord?: DemandCaseRecord
+  /** The claimant signing a self-help letter, as typed on the demand page. */
+  sender?: { name?: string; contact?: string }
 }
 
 export function buildDemandLetterSections({
@@ -653,9 +655,12 @@ export function buildDemandLetterSections({
   treatmentLedger,
   analysis,
   caseRecord,
+  sender,
 }: BuildDemandLetterInput): DemandLetterSections {
   const ledger: TreatmentLedger = treatmentLedger ?? EMPTY_TREATMENT_LEDGER
-  const record: DemandCaseRecord = caseRecord ?? {}
+  const senderName = mode === 'pro_se' ? sender?.name?.trim() : ''
+  const record: DemandCaseRecord = senderName && !caseRecord?.clientName ? { ...(caseRecord ?? {}), clientName: senderName } : (caseRecord ?? {})
+  const senderContact = mode === 'pro_se' ? sender?.contact?.trim() : ''
   const exhibits = record.exhibits ?? []
   const cite = sourceCiter(exhibits)
   const medicalEntries = record.medical?.entries ?? []
@@ -1016,7 +1021,7 @@ export function buildDemandLetterSections({
 
   const attorney = record.attorney
   const closing = isPro
-    ? `Sincerely,\n\n${record.clientName || '[Your Name]'}\n[Your Contact Information]`
+    ? `Sincerely,\n\n${record.clientName || '[Your Name]'}\n${senderContact || '[Your Contact Information]'}`
     : attorney?.name
       ? [
           'Very truly yours,',
