@@ -14,9 +14,10 @@
  *
  *  - Owned by a user: the caller must be that user, an attorney the case was
  *    routed to, a member of the firm holding it, or an admin.
- *  - Not yet owned: the id alone allows a read. That is a capability URL and is
- *    treated as one — see `noIndexAssessmentResponse`. Writes also need the
- *    claim token minted for the browser that created the case.
+ *  - Not yet owned: the id alone allows a read until the case is sent for
+ *    review. That is a capability URL and is treated as one — see
+ *    `noIndexAssessmentResponse`. After submission, and for every write, the
+ *    claim token minted for the browser that created the case is required.
  *  - Just submitted by a guest: submit moves the case onto a passwordless
  *    intake account and returns a claim token. That token keeps read access
  *    for the browser that sent the case, so "view the full report" does not
@@ -68,19 +69,25 @@ export async function canAccessAssessment(
   if (!assessment) return { allowed: false, status: 404, message: 'Assessment not found' }
 
   // Pre-account intake. The id is the credential; nothing more can be checked.
-  if (!assessment.userId) return { allowed: true, anonymous: true }
-
   // Uploading evidence during anonymous intake attaches the assessment to a
   // synthetic guest-case user (`guest+<id>@caseiq.local`) so the file has an
   // owner row. That is not a real account, so the case is still reachable by id
   // alone — treat it as anonymous rather than locking the guest out with a 401
   // the moment they add a document (the pre-account funnel must keep working).
-  if (assessment.user?.email && isGuestCaseUserEmail(assessment.user.email)) {
-    return { allowed: true, anonymous: true }
-  }
+  const ownerless = !assessment.userId || (!!assessment.user?.email && isGuestCaseUserEmail(assessment.user.email))
+
+  // Once the case is sent for review its id is shown to attorneys with an offer,
+  // so it no longer stands in for the claimant. Reads then take the claim token
+  // (accepted by `enforceAssessmentAccess`) or a caller the checks below admit.
+  // Writes already require the claim token for every ownerless case.
+  if (ownerless && !(mode === 'read' && assessment.leadSubmission)) return { allowed: true, anonymous: true }
 
   if (!user) {
-    return { allowed: false, status: 401, message: 'Authentication required' }
+    return {
+      allowed: false,
+      status: 401,
+      message: ownerless ? 'Sign in, or continue from the browser that started this case' : 'Authentication required',
+    }
   }
   if (user.role === 'admin') return { allowed: true }
   if (assessment.userId === user.id) return { allowed: true }

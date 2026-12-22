@@ -54,7 +54,7 @@ describe('deidentifyAssessmentForOffer', () => {
         treatment: [{ type: 'er', name: 'County General', provider: 'County General' }],
       },
     })
-    expect(out.facts.incident.parties).toEqual([{ role: 'other_driver' }])
+    expect(out.facts.incident).toEqual({})
     expect(out.facts.insurance).toEqual({ name: 'Acme Mutual', policy_limit: 30000 })
     expect(out.facts.treatment).toEqual([{ type: 'er', name: 'County General', provider: 'County General' }])
   })
@@ -92,6 +92,39 @@ describe('deidentifyAssessmentForOffer', () => {
     const out = deidentifyAssessmentForOffer({ facts: { plaintiffContext: { email: 'a@b.co' } }, user: null })
     expect(out.facts).toEqual({ plaintiffContext: {} })
     expect(out.user).toBeNull()
+  })
+
+  it('drops party names given as plain strings, the shape intake stores', () => {
+    const out = deidentifyAssessmentForOffer({ facts: { incident: { date: '2026-08-01', parties: ['Pat Driver', 'Wit Ness'] } } })
+    expect(out.facts.incident).toEqual({ date: '2026-08-01' })
+  })
+
+  it('keeps only metadata of evidence and files: no text, summaries, locations or download paths', () => {
+    const out: any = deidentifyAssessmentForOffer({
+      ...assessment(),
+      evidenceFiles: [{
+        id: 'e1', category: 'police_report', mimetype: 'application/pdf', size: 10, processingStatus: 'completed',
+        originalName: 'Canseco police report.pdf', filename: 'x.pdf', filePath: '/srv/uploads/x.pdf', fileUrl: '/uploads/evidence/x.pdf',
+        ocrText: 'Driver Jose Canseco 555-201-3344', aiSummary: 'Canseco hit', aiHighlights: '["Canseco"]', exifData: '{"gps":1}',
+        location: '34.1,-118.1', description: 'from Jose', extractedData: [{ patientName: 'Jose Canseco' }],
+      }],
+      files: [{ id: 'f1', originalName: 'Jose intake.pdf', path: '/srv/f1', extractedText: 'Jose', summary: 'Jose', status: 'UPLOADED' }],
+    })
+    expect(out.evidenceFiles).toEqual([{ id: 'e1', category: 'police_report', mimetype: 'application/pdf', size: 10, processingStatus: 'completed', originalName: '[Client] police report.pdf' }])
+    expect(out.files).toEqual([{ id: 'f1', status: 'UPLOADED', originalName: '[Client] intake.pdf' }])
+  })
+
+  it('keeps the valuation but not the input snapshot, which copies the full facts', () => {
+    const out: any = deidentifyAssessmentForOffer({
+      ...assessment(),
+      predictions: [{ id: 'p1', modelVersion: 'v3', viability: '{"overall":0.7}', bands: '{"median":40000}', inputHash: 'h', inputSnapshot: '{"facts":{"name":"Jose Canseco"}}', explain: 'Jose Canseco had surgery' }],
+    })
+    expect(out.predictions).toEqual([{ id: 'p1', modelVersion: 'v3', viability: '{"overall":0.7}', bands: '{"median":40000}', explain: '[Client] [Client] had surgery' }])
+  })
+
+  it('scrubs the claimant from the stored case analysis', () => {
+    const out: any = deidentifyAssessmentForOffer({ ...assessment(), chatgptAnalysis: '{"summary":"Jose Canseco, jose@example.com, was rear-ended"}' })
+    expect(out.chatgptAnalysis).toBe('{"summary":"[Client] [Client], [email], was rear-ended"}')
   })
 
   it('reveals identity only once the case is accepted', () => {

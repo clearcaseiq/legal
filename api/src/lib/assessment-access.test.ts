@@ -108,6 +108,51 @@ describe('canReadAssessment', () => {
     expect(result).toMatchObject({ allowed: false, status: 401 })
   })
 
+  describe('a guest case sent for review', () => {
+    const routedGuest = (userId: string | null, email?: string) =>
+      assessment({
+        userId,
+        user: email ? { email } : null,
+        leadSubmission: { assignedAttorneyId: null, assignmentType: 'exclusive', status: 'submitted' },
+      })
+
+    it('is no longer readable by id alone, with or without a guest-case owner row', async () => {
+      for (const row of [routedGuest(null), routedGuest('guest-u', 'guest+assess-1@caseiq.local')]) {
+        vi.mocked(prisma.assessment.findUnique).mockResolvedValue(row as any)
+        expect(await canReadAssessment('assess-1', null)).toMatchObject({ allowed: false, status: 401 })
+      }
+    })
+
+    it('stays readable for the browser holding its claim token', async () => {
+      vi.mocked(prisma.assessment.findUnique).mockResolvedValue(routedGuest(null) as any)
+      const res = mockResponse()
+      const access = await enforceAssessmentAccess({ assessmentId: 'assess-1', user: null, res: res as any, route: 'GET', claimToken: 'good-token' })
+      expect(access).toEqual({ allowed: true, idOnly: false })
+      expect(res.status).not.toHaveBeenCalled()
+    })
+
+    it('refuses an attorney whose offer on it is only pending', async () => {
+      vi.mocked(prisma.assessment.findUnique).mockResolvedValue(routedGuest(null) as any)
+      vi.mocked(prisma.attorney.findFirst).mockResolvedValue({ id: 'att-2', lawFirmId: null } as any)
+      expect(await canReadAssessment('assess-1', { id: 'att-user', email: 'a@example.test' })).toMatchObject({ allowed: false, status: 403 })
+    })
+
+    it('still opens for the attorney who accepted it', async () => {
+      vi.mocked(prisma.assessment.findUnique).mockResolvedValue(routedGuest(null) as any)
+      vi.mocked(prisma.attorney.findFirst).mockResolvedValue({ id: 'att-1', lawFirmId: null } as any)
+      vi.mocked(prisma.introduction.findFirst).mockResolvedValue({ id: 'i1', status: 'ACCEPTED' } as any)
+      expect(await canReadAssessment('assess-1', { id: 'att-user', email: 'a@example.test' })).toMatchObject({ allowed: true })
+    })
+
+    it('keeps the claim-token rule for writes, so the claimant can still add documents', async () => {
+      vi.mocked(prisma.assessment.findUnique).mockResolvedValue(routedGuest(null) as any)
+      expect(await canAccessAssessment('assess-1', null, 'write')).toMatchObject({ allowed: true, anonymous: true })
+      const noToken = mockResponse()
+      expect(await enforceAssessmentReadAccess({ assessmentId: 'assess-1', user: null, res: noToken as any, route: 'POST', access: 'write' })).toBe(false)
+      expect(noToken.status).toHaveBeenCalledWith(401)
+    })
+  })
+
   it('allows the owning plaintiff', async () => {
     vi.mocked(prisma.assessment.findUnique).mockResolvedValue(assessment() as any)
 

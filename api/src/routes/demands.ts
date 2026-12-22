@@ -59,15 +59,20 @@ async function canAccessAssessment(
     select: { userId: true }
   })
   if (!assessment) return false
-  if (includeOwner && (!assessment.userId || assessment.userId === userId)) return true
+  // A case with no owner has no signed-in claimant to match; being signed in is
+  // not a claim on it.
+  if (includeOwner && assessment.userId && assessment.userId === userId) return true
 
   const attorney = userEmail ? await prisma.attorney.findFirst({ where: { email: userEmail } }) : null
   if (!attorney) return isFirmMemberOnAssessment(assessmentId, userId)
 
+  // Demand letters name the claimant. A pending, declined or expired offer is
+  // reviewed through the de-identified preview and reaches none of this.
   const intro = await prisma.introduction.findFirst({
     where: {
       assessmentId,
-      attorneyId: attorney.id
+      attorneyId: attorney.id,
+      status: 'ACCEPTED',
     }
   })
   if (intro) return true

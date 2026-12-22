@@ -1,5 +1,26 @@
-import { describe, expect, it } from 'vitest'
-import { guestContinuePath } from './pendingRegistration'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { caseClaimTokenForRequest, guestContinuePath, saveCaseClaimToken } from './pendingRegistration'
+
+describe('caseClaimTokenForRequest', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    saveCaseClaimToken('asm-1', 'tok-1')
+    saveCaseClaimToken('asm-2', 'tok-2')
+  })
+  afterEach(() => localStorage.clear())
+
+  it('finds the token for the case named in the path, query or params', () => {
+    expect(caseClaimTokenForRequest('/v1/assessments/asm-1')).toBe('tok-1')
+    expect(caseClaimTokenForRequest('/v1/evidence?assessmentId=asm-2')).toBe('tok-2')
+    expect(caseClaimTokenForRequest('/v1/evidence', { assessmentId: 'asm-1' })).toBe('tok-1')
+  })
+
+  it('sends nothing for a case this browser did not create, or a partial match', () => {
+    expect(caseClaimTokenForRequest('/v1/assessments/asm-3')).toBeNull()
+    expect(caseClaimTokenForRequest('/v1/assessments/asm-10')).toBeNull()
+    expect(caseClaimTokenForRequest('/v1/attorney-dashboard/dashboard')).toBeNull()
+  })
+})
 
 describe('guestContinuePath', () => {
   it('opens the case report when a case already exists', () => {

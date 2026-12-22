@@ -57,9 +57,26 @@ const IDENTITY_KEYS = new Set(
     'address', 'street', 'streetAddress', 'addressLine1', 'addressLine2', 'zip', 'zipCode', 'postalCode',
     'dob', 'dateOfBirth', 'birthDate', 'ssn', 'driverLicense', 'licensePlate', 'vin',
     'claimNumber', 'claim_number', 'policyNumber', 'policy_number', 'memberId', 'member_id',
-    'insuredParty', 'insured_party', 'policyHolder', 'policyholder', 'witnesses',
+    'insuredParty', 'insured_party', 'policyHolder', 'policyholder', 'witnesses', 'parties',
   ].map((key) => key.toLowerCase())
 )
+
+/**
+ * What an unaccepted offer may show of each related row. Everything else on the
+ * row is withheld: OCR text, summaries, storage paths and download URLs, EXIF
+ * and location data, and the prediction's input snapshot, which is a copy of
+ * the full facts.
+ */
+const OFFER_EVIDENCE_KEYS = [
+  'id', 'assessmentId', 'category', 'subcategory', 'mimetype', 'size', 'dataType', 'processingStatus',
+  'aiClassification', 'relevanceScore', 'isHIPAA', 'isVerified', 'uploadMethod', 'captureDate', 'createdAt', 'updatedAt',
+] as const
+const OFFER_FILE_KEYS = ['id', 'assessmentId', 'mimetype', 'size', 'status', 'createdAt', 'updatedAt'] as const
+const OFFER_PREDICTION_KEYS = ['id', 'assessmentId', 'modelVersion', 'viability', 'bands', 'assessmentRevision', 'createdAt'] as const
+
+function pick(row: Record<string, any>, keys: readonly string[]): Record<string, any> {
+  return Object.fromEntries(keys.filter((key) => key in row).map((key) => [key, row[key]]))
+}
 
 /** Any other key naming a person or a way to reach one (`adjusterName`, `witnessPhone`, ...). */
 const IDENTITY_SUFFIX_RE = /(name|email|phone|address)$/i
@@ -149,10 +166,31 @@ export function deidentifyAssessmentForOffer<T extends Record<string, any>>(asse
     )
   }
 
+  const rows = (value: unknown, keys: readonly string[], named: boolean) =>
+    Array.isArray(value)
+      ? value.map((row) => {
+          if (!row || typeof row !== 'object') return row
+          const kept = pick(row, keys)
+          return named && typeof row.originalName === 'string' ? { ...kept, originalName: scrub(row.originalName) } : kept
+        })
+      : value
+
   return {
     ...assessment,
     ...(assessment.caseName !== undefined ? { caseName: scrub(assessment.caseName) } : {}),
     ...(assessment.user !== undefined ? { user: assessment.user ? { id: assessment.user.id } : assessment.user } : {}),
     ...(assessment.facts !== undefined ? { facts: factsIsString ? JSON.stringify(facts) : facts } : {}),
+    ...(assessment.evidenceFiles !== undefined ? { evidenceFiles: rows(assessment.evidenceFiles, OFFER_EVIDENCE_KEYS, true) } : {}),
+    ...(assessment.files !== undefined ? { files: rows(assessment.files, OFFER_FILE_KEYS, true) } : {}),
+    ...(assessment.predictions !== undefined
+      ? {
+          predictions: Array.isArray(assessment.predictions)
+            ? assessment.predictions.map((p: any) =>
+                p && typeof p === 'object' ? { ...pick(p, OFFER_PREDICTION_KEYS), ...('explain' in p ? { explain: scrub(p.explain) } : {}) } : p,
+              )
+            : assessment.predictions,
+        }
+      : {}),
+    ...(typeof assessment.chatgptAnalysis === 'string' ? { chatgptAnalysis: scrub(assessment.chatgptAnalysis) } : {}),
   }
 }
