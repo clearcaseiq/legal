@@ -42,6 +42,7 @@ import { trackAssessmentSubmitted } from '../lib/assessmentTracking'
 import { createConsent, fetchPublicConsentTemplate } from '../lib/api-consent'
 import { hasValidAuthToken } from '../lib/auth'
 import { recordIntakeVisit } from '../lib/intakeVisit'
+import { formatCalendarDate } from '../lib/calendarDate'
 import {
   clearEvidenceReturnTo,
   plaintiffDashboardReturnTo,
@@ -7355,7 +7356,7 @@ export default function IntakeWizardQuick() {
         ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
         : 'bg-slate-50 border-slate-200 text-slate-700'
   const solPreviewMessage = solPreview?.expiresAt
-    ? `${incidentDateIsApproximate ? tx('sol_approxDeadline') : tx('sol_estimatedDeadline')}: ${new Date(solPreview.expiresAt).toLocaleDateString()}`
+    ? `${incidentDateIsApproximate ? tx('sol_approxDeadline') : tx('sol_estimatedDeadline')}: ${formatCalendarDate(solPreview.expiresAt, { year: 'numeric', month: 'numeric', day: 'numeric' })}`
     : formData.venue.state
       ? solPreviewError || tx('sol_noDeadline')
       : tx('sol_selectState')
@@ -7364,7 +7365,7 @@ export default function IntakeWizardQuick() {
   const filingDeadlineDate = solPreview?.expiresAt ? new Date(solPreview.expiresAt) : null
   const hasFilingDeadline = !!filingDeadlineDate && !isNaN(filingDeadlineDate.getTime())
   const filingDeadlineLong = hasFilingDeadline
-    ? filingDeadlineDate!.toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' })
+    ? formatCalendarDate(solPreview.expiresAt) ?? ''
     : ''
   const filingDaysRemaining = solPreview?.daysRemaining != null ? Math.max(0, solPreview.daysRemaining) : null
   const filingDeadlineDotTone =

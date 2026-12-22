@@ -64,6 +64,7 @@ import { getCaseClaimToken, savePendingRegistration } from '../lib/pendingRegist
 import type { CaseCommandCenter } from '../lib/api'
 import { loadPlaintiffSessionSummary } from '../hooks/usePlaintiffSessionSummary'
 import { getStoredRole, hasValidAuthToken, getLoginRedirect } from '../lib/auth'
+import { formatCalendarDate } from '../lib/calendarDate'
 import {
   AlertTriangle,
   CheckCircle,
@@ -2745,7 +2746,7 @@ export default function Results() {
     return parts.join(' ') || t('results.calc.solFallback')
   }
   const solRemaining = formatSolRemaining()
-  const solDeadline = sol?.expiresAt ? new Date(sol.expiresAt).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) : null
+  const solDeadline = formatCalendarDate(sol?.expiresAt, undefined, 'en-US')
   const solStatusTone = sol?.status === 'critical' || sol?.status === 'expired'
     ? 'bg-red-50 border-red-200 text-red-800'
     : sol?.status === 'warning'
@@ -3227,13 +3228,7 @@ Checklist:
   const contactComplete = Boolean(contactForm.firstName.trim() && contactForm.email.trim() && contactForm.phone.trim())
 
   // ---- Case Snapshot (redesigned) derived values ----
-  const snapshotIncidentDate = (() => {
-    const raw = parsedFacts?.incident?.date
-    if (!raw) return null
-    const d = new Date(raw)
-    if (isNaN(d.getTime())) return null
-    return d.toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' })
-  })()
+  const snapshotIncidentDate = formatCalendarDate(parsedFacts?.incident?.date)
   const attorneyInterestWord =
     attorneyInterestLevel === 'High' ? t('results.snapshotGrades.strong') : attorneyInterestLevel === 'Medium' ? t('results.snapshotGrades.building') : t('results.snapshotGrades.early')
   const attorneyInterestPct =
@@ -3400,7 +3395,7 @@ Checklist:
     ? Math.max(0, Math.round((new Date(sol.expiresAt).getTime() - Date.now()) / 86_400_000))
     : null
   const solDeadlineShort = sol?.expiresAt
-    ? new Date(sol.expiresAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+    ? formatCalendarDate(sol.expiresAt, { month: 'short', day: 'numeric', year: 'numeric' })
     : null
   const overviewLiabilityChecks = [
     { label: isRearEndCase ? 'Rear-end collision' : 'Reported incident', value: isRearEndCase ? 'Supports fault' : 'Noted', ok: true },
