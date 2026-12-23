@@ -10,6 +10,7 @@ import { logger } from './logger'
 import { liabilityGrade } from './liability-grade'
 import { normalizeCaseForRouting, type NormalizedCase } from './case-normalization'
 import { runPreRoutingGate, type RoutingGateResult } from './pre-routing-gate'
+import { runQualificationShadow } from './qualification-shadow'
 import {
   filterEligibleAttorneys,
   filterQualifiedAttorneys,
@@ -411,7 +412,9 @@ export async function runRoutingEngine(
     // 3. Pre-routing gate
     let gateResult: RoutingGateResult = { pass: true }
     if (!skipGate) {
-      gateResult = await runPreRoutingGate(normalizedCase, getPreRoutingGateOptions(matchingRules))
+      const gateOptions = getPreRoutingGateOptions(matchingRules)
+      gateResult = await runPreRoutingGate(normalizedCase, gateOptions)
+      void runQualificationShadow({ normalizedCase, gateResult, options: gateOptions })
       if (!gateResult.pass) {
         if (!dryRun) {
           if (gateResult.status === 'manual_review') {
