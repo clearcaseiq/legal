@@ -10,7 +10,7 @@ _Last updated: 2026-12-08 · About 6 min read_
 
 - [Where new cases appear](#where-new-cases-appear)
 - [The review screen](#the-review-screen)
-- [Understanding the scores](#understanding-the-scores)
+- [Understanding the case facts](#understanding-the-case-facts)
 - [The response window](#the-response-window)
 - [The automatic conflict check](#the-automatic-conflict-check)
 - [Accepting a case](#accepting-a-case)
@@ -32,17 +32,19 @@ Opening a match shows a review screen designed to be read in under a minute. It 
 3. Look at "Why This Case Matched Your Profile" to see which of your case types, jurisdictions and value preferences it fits.
 4. Review the risks the system flags, such as no police report yet, gaps in treatment or limited documentation.
 
-## Understanding the scores
+## Understanding the case facts
 
-The Viability Breakdown splits the case into three sub-scores, each from 0 to 100%. The estimated value range is shown with a confidence percentage when one is available.
+Liability is shown as a model estimate from 0 to 100%. Causation, damages and injury are shown as facts rather than percentages, each with its source: Verified (a document was read), Uploaded, not yet reviewed, Self-reported (only the claimant's answer supports it) or Missing.
 
-1. Liability: how clearly the other party is at fault, based on the reported fault, incident facts and supporting evidence such as police reports or witness statements.
-2. Causation: how strongly the incident, rather than a pre-existing condition, caused the injuries. Long gaps in treatment or prior conditions lower it.
-3. Damages: the severity and value of the harm, based on injury severity, documented medical bills and treatment intensity.
+1. Timing: time from the incident to first care, the span of dated treatment and any gaps longer than 45 days.
+2. Injury: the injury classification and whether a diagnosis comes from records or from the claimant. An imaging-dependent diagnosis with nothing to corroborate it is valued as soft tissue.
+3. Prior conditions: prior injuries the claimant reported, and conditions the records mark as unrelated to this incident.
+4. Records, imaging, expenses and wages: what is on file, with reported and documented amounts shown separately.
+5. Surgery and recovery: whether surgery was performed, scheduled or only recommended, and the recovery status.
 
-> **Tip:** If a sub-score has not been computed yet, the overall viability score is shown in its place rather than a misleading 0%.
+> **Tip:** Until the claimant signs HIPAA authorization, anything read from medical records shows as "Available after HIPAA authorization".
 
-> **Tip:** Scores are a starting point for your judgment, not a substitute for it.
+> **Tip:** Nothing here is an attorney's or physician's assessment. It is a starting point for your judgment, not a substitute for it.
 
 ## The response window
 
