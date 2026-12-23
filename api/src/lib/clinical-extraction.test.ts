@@ -114,7 +114,7 @@ describe('calculateInjurySeverity with documented codes', () => {
     expect(r.level).toBeGreaterThan(0)
   })
 
-  it('does not count a negated injury keyword', () => {
+  it('does not score injury words in the narrative, negated or not', () => {
     const withNeg = calculateInjurySeverity({
       injuries: [{ description: 'eval' }],
       damages: { med_charges: 100 },
@@ -125,6 +125,6 @@ describe('calculateInjurySeverity with documented codes', () => {
       damages: { med_charges: 100 },
       incident: { narrative: 'Surgery was required for the fracture.' },
     })
-    expect(withPos.score).toBeGreaterThan(withNeg.score)
+    expect(withPos.score).toBe(withNeg.score)
   })
 })

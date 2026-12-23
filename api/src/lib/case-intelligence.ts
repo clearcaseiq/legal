@@ -24,6 +24,7 @@ import { summarizeDamages, type DamagesSummary } from './damages-ledger'
 import { getLiabilityRecord, type LiabilityView } from './liability-record'
 import { syncAllQuestionAnswersToCaseFacts } from './question-facts-sync'
 import { formatCaseTypeWithSubtype } from './claim-types'
+import { unconfirmedNarrativeInjuries } from './injury-classification'
 
 export type GapCategory = 'liability' | 'medical' | 'damages' | 'insurance' | 'evidence' | 'case_strategy'
 export type ValueImpact = 'high' | 'medium' | 'low'
@@ -514,6 +515,20 @@ export function buildGaps(params: {
       valueImpact: 'high',
       rationale: 'Reported symptoms suggest a disc/nerve injury; objective imaging can materially raise case value.',
       actions: ['schedule_followup', 'assign_paralegal'],
+    })
+  }
+
+  const mentioned = unconfirmedNarrativeInjuries(facts)
+  if (mentioned.length > 0) {
+    const names = mentioned.map((m) => (m.injury === 'DEATH' ? 'a death' : m.injury.replace(/_/g, ' ').toLowerCase()))
+    pushChecklist(true, {
+      key: 'narrative_injury_unconfirmed',
+      label: 'Confirm injuries mentioned in the description',
+      category: 'medical',
+      severity: 3,
+      valueImpact: 'medium',
+      rationale: `The description mentions ${names.join(', ')}, which the injury answers do not include. It is not used in the case value until the claimant confirms it and records support it.`,
+      actions: ['schedule_followup', 'request_from_client'],
     })
   }
 

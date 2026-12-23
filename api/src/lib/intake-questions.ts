@@ -56,6 +56,7 @@ const COMMON: BankQuestion[] = [
   { id: 'strat_social_media', section: 'Case Strategy', text: 'Have you posted anything about the incident or your injuries on social media?', whyAsked: 'Defense routinely mines social media to contradict damages.', valueImpact: 'medium' },
   { id: 'strat_prior_accidents', section: 'Case Strategy', text: 'Have you been in any prior accidents or made prior injury claims?', whyAsked: 'Prior claims are a common causation defense.', valueImpact: 'medium', gate: onlyIfGap('prior_injuries'), gapKeys: ['prior_injuries'] },
   { id: 'strat_bankruptcy', section: 'Case Strategy', text: 'Have you filed for bankruptcy, or are you considering it?', whyAsked: 'A pending bankruptcy can make the claim an asset of the estate.', valueImpact: 'low' },
+  { id: 'med_confirm_mentioned_injury', section: 'Medical', text: 'Your description mentions an injury that is not in your injury answers. Has a doctor diagnosed it, and if so, what was the diagnosis?', whyAsked: 'A diagnosis described only in the incident story is not counted until the claimant confirms it and records support it.', valueImpact: 'medium', gate: onlyIfGap('narrative_injury_unconfirmed'), gapKeys: ['narrative_injury_unconfirmed'] },
   { id: 'strat_prior_injury', section: 'Case Strategy', text: 'Any prior injuries or treatment to the same body part(s)?', whyAsked: 'Pre-existing conditions are the leading damages defense. Get ahead of it.', valueImpact: 'medium', gate: onlyIfGap('prior_injuries'), gapKeys: ['prior_injuries'] },
 ]
 
