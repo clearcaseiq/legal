@@ -2028,7 +2028,7 @@ export type CaseIndicator = {
   key: string
   label: string
   value: string
-  source: 'verified' | 'uploaded_unverified' | 'self_reported' | 'missing' | 'not_applicable'
+  source: 'verified' | 'uploaded_unverified' | 'self_reported' | 'missing' | 'withheld'
   sourceLabel: string
   attention?: boolean
 }

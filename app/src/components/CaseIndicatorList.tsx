@@ -5,7 +5,7 @@ const SOURCE_STYLES: Record<CaseIndicator['source'], string> = {
   uploaded_unverified: 'bg-sky-50 text-sky-700 ring-sky-200',
   self_reported: 'bg-amber-50 text-amber-800 ring-amber-200',
   missing: 'bg-slate-100 text-slate-600 ring-slate-200',
-  not_applicable: 'hidden',
+  withheld: 'bg-slate-50 text-slate-500 ring-slate-200',
 }
 
 /** Case facts with their source, in place of model percentages. */
