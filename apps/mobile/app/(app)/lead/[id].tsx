@@ -337,28 +337,13 @@ export default function LeadDetailScreen() {
   const viabilityBreakdown = leadQuality?.viabilityBreakdown || {}
   const viabilityPercent = normalizePercent(lead?.viabilityScore ?? viabilityBreakdown.overall ?? prediction.viability?.overall)
   const liabilityPercent = normalizePercent(lead?.liabilityScore ?? viabilityBreakdown.liability ?? prediction.viability?.liability)
-  const severityPercent = normalizePercent(
-    prediction.severity?.score ??
-      (typeof prediction.severity?.level === 'number' ? prediction.severity.level / 4 : undefined) ??
-      lead?.damagesScore ??
-      viabilityBreakdown.damages
-  )
   const caseCompletenessPercent = checklistItems.length
     ? Math.round((checklistUploaded / checklistItems.length) * 100)
     : Math.max(0, Math.min(100, Math.round(Number(leadQuality?.readinessScore || viabilityPercent || 0))))
-  const attorneyAcceptancePercent = buildAcceptanceProbability({
-    settlementLow,
-    settlementHigh,
-    liabilityPercent,
-    severityPercent,
-    completenessPercent: caseCompletenessPercent,
-    evidenceCount: evidenceFiles.length || assessment.evidenceCount || 0,
-  })
   const caseStrengthLabel = scoreLabel(viabilityPercent, 'Strong', 'Moderate', 'Needs work')
   const liabilityLabel = scoreLabel(liabilityPercent, 'Moderate-Strong', 'Mixed', 'Needs proof')
   const caseIndicators = leadQuality?.indicators || []
   const injuryIndicator = caseIndicators.find((item) => item.key === 'injury_classification')
-  const acceptanceLabel = scoreLabel(attorneyAcceptancePercent, 'Very Likely', 'Possible', 'Uncertain')
 
   const status = (lead?.status || '').toLowerCase()
   const lifecycleState = (lead?.lifecycleState || '').toLowerCase()
@@ -1198,7 +1183,6 @@ export default function LeadDetailScreen() {
         <View style={styles.card}>
           <View style={styles.sectionHeader}>
             <Text style={styles.cardTitle}>Case Snapshot</Text>
-            <Text style={styles.sectionCount}>{acceptanceLabel}</Text>
           </View>
           <Text style={styles.qualitySummary}>
             Mobile attorney review now weighs case strength, liability, severity, economics, likely case cost, documents, and insurance recovery.
@@ -1213,7 +1197,6 @@ export default function LeadDetailScreen() {
             />
             <SnapshotMetric label="Settlement Value" value={formatRange(settlementLow, settlementHigh)} helper="Modeled range" />
             <SnapshotMetric label="Trial Value" value={formatRange(trialLow, trialHigh)} helper="Litigation exposure" />
-            <SnapshotMetric label="Attorney Acceptance" value={`${attorneyAcceptancePercent}%`} helper={acceptanceLabel} accent />
           </View>
           <View style={styles.completenessCard}>
             <View style={styles.sectionHeader}>
@@ -1936,25 +1919,6 @@ function scoreLabel(score: number, high: string, medium: string, low: string) {
   return low
 }
 
-function buildAcceptanceProbability(params: {
-  settlementLow: number
-  settlementHigh: number
-  liabilityPercent: number
-  severityPercent: number
-  completenessPercent: number
-  evidenceCount: number
-}) {
-  const expectedSettlement = Math.max(params.settlementLow, params.settlementHigh * 0.55)
-  const expectedFee = expectedSettlement * 0.33
-  const estimatedCost = params.severityPercent >= 80 ? 15000 : params.severityPercent >= 60 ? 10000 : 6500
-  const feeSpread = expectedFee - estimatedCost
-  const economics = feeSpread >= 25000 ? 30 : feeSpread >= 12000 ? 23 : feeSpread >= 4000 ? 15 : 6
-  const liability = params.liabilityPercent >= 75 ? 24 : params.liabilityPercent >= 55 ? 16 : 7
-  const severity = params.severityPercent >= 75 ? 18 : params.severityPercent >= 55 ? 12 : 6
-  const completeness = Math.min(14, Math.round(params.completenessPercent * 0.14))
-  const evidence = Math.min(8, params.evidenceCount * 2)
-  return Math.max(5, Math.min(98, Math.round(8 + economics + liability + severity + completeness + evidence)))
-}
 
 function formatNegotiationType(value?: string | null) {
   if (!value) return 'Activity'
