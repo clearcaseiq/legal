@@ -1,0 +1,32 @@
+## Core scenarios (auto rear-end, Los Angeles CA, other party at fault, urgent care, $2.5k-$10k bills unless stated)
+
+| # | Scenario | Regions | Tx entries | Months assumed | Heuristic severity | UW severity | Priced as | Tx score | Doc score | Medical $ | Future (UW adj / heuristic) | Injury-supported (UW general dmg / heuristic) | Liability mod | Tx mod | Settlement low / exp / high | Trial | Tier | Case strength | Atty accept % | Lead causation / damages | Severity level returned |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 1 region, PT on it | 1 | 2 | 2 | moderate (2.00) | Soft Tissue 20 | SOFT_TISSUE | 30 | 45 | 8000 | $0k / $0k | $12k / $45k | 0.85 | 0.9 | $10k / $18k / $23k | $22k-$75k | 1 | 47 | 45 | 0.69 / 0.83 | 2 |
+| 2 | 2 regions, PT on each | 2 | 3 | 3 | moderate (2.60) | Soft Tissue 20 | SOFT_TISSUE | 50 | 45 | 8000 | $0k / $0k | $12k / $45k | 0.85 | 1 | $11k / $20k / $25k | $24k-$81k | 1 | 50 | 45 | 0.69 / 0.83 | 2 |
+| 3 | 3 regions, PT on each | 3 | 4 | 4 | moderate (2.85) | Soft Tissue 20 | SOFT_TISSUE | 50 | 45 | 8000 | $0k / $0k | $12k / $45k | 0.85 | 1 | $11k / $20k / $25k | $24k-$81k | 1 | 50 | 45 | 0.69 / 0.83 | 2 |
+| 4 | 4 regions, PT on each | 4 | 5 | 5 | severe (3.10) | Soft Tissue 20 | SOFT_TISSUE | 50 | 45 | 8000 | $0k / $0k | $12k / $125k | 0.85 | 1 | $11k / $20k / $25k | $24k-$81k | 1 | 50 | 45 | 0.76 / 0.9 | 3 |
+| 5 | 5 regions, PT on each | 5 | 6 | 6 | severe (3.80) | Soft Tissue 20 | SOFT_TISSUE | 70 | 45 | 8000 | $0k / $0k | $12k / $125k | 0.85 | 1.1 | $12k / $22k / $28k | $27k-$91k | 1 | 53 | 45 | 0.76 / 0.9 | 3 |
+| 6 | 6 regions, PT on each | 6 | 7 | 7 | severe (3.80) | Soft Tissue 20 | SOFT_TISSUE | 70 | 45 | 8000 | $0k / $0k | $12k / $125k | 0.85 | 1.1 | $12k / $22k / $28k | $27k-$91k | 1 | 53 | 45 | 0.76 / 0.9 | 3 |
+| 6c | Control: 6 regions, no region treatment | 6 | 1 | 1 | severe (3.00) | Soft Tissue 20 | SOFT_TISSUE | 30 | 45 | 8000 | $0k / $0k | $12k / $125k | 0.85 | 0.9 | $10k / $18k / $23k | $22k-$75k | 1 | 47 | 45 | 0.76 / 0.9 | 3 |
+| 7 | Multiple minor injuries (5 regions, PT + chiro each, minor, <$2.5k, nothing documented) | 5 | 11 | 11 | severe (3.80) | Soft Tissue 20 | SOFT_TISSUE | 70 | 45 | 3000 | $0k / $0k | $7k / $125k | 0.85 | 1.1 | $6k / $11k / $15k | $15k-$49k | 1 | 47 | 15 | 0.76 / 0.9 | 3 |
+| 8 | Single document-supported serious injury (lower back, coded herniation + MRI, $30k documented bills) | 1 | 4 | 4 | catastrophic (4.00) | Moderate 57 | DISC_HERNIATION | 60 | 45 | 30000 | $0k / $0k | $75k / $350k | 0.85 | 1.05 | $61k / $108k / $140k | $137k-$455k | 3 | 69 | 90 | 0.81 / 0.95 | 4 |
+| 9 | Duplicate entries: one PT course + one MRI entered on 4 regions | 4 | 10 | 10 | catastrophic (4.00) | Soft Tissue 20 | SOFT_TISSUE | 80 | 45 | 8000 | $0k / $0k | $12k / $350k | 0.85 | 1.15 | $13k / $22k / $29k | $28k-$94k | 1 | 54 | 45 | 0.81 / 0.95 | 4 |
+| 10 | Unknown treatment (no first-care or treatment answers) | 4 | 0 | 0 | moderate (2.60) | Soft Tissue 20 | SOFT_TISSUE | 10 | 45 | 8000 | $0k / $0k | $12k / $45k | 0.85 | 0.8 | $9k / $16k / $20k | $20k-$65k | 1 | 44 | 45 | 0.58 / 0.72 | 2 |
+| 11 | Future medical $5k-$25k as sent today | 2 | 3 | 3 | moderate (2.60) | Soft Tissue 20 | SOFT_TISSUE | 50 | 45 | 8000 | $6k / $0k | $21k / $45k | 0.85 | 1 | $19k / $34k / $44k | $43k-$143k | 2 | 54 | 65 | 0.69 / 0.83 | 2 |
+| 11c | Same, heuristic reading the corrected future-medical key | 2 | 3 | 3 | moderate (2.60) | Soft Tissue 20 | SOFT_TISSUE | 50 | 45 | 8000 | $6k / $15k | $21k / $45k | 0.85 | 1 | $19k / $34k / $44k | $43k-$143k | 2 | 54 | 65 | 0.69 / 0.83 | 2 |
+| 12 | Future medical $5k-$25k with surgery recommended | 2 | 6 | 6 | catastrophic (4.00) | Developing 35 | SOFT_TISSUE | 70 | 45 | 8000 | $12k / $0k | $30k / $350k | 0.85 | 1.1 | $30k / $54k / $70k | $68k-$228k | 2 | 50 | 15 | 0.81 / 0.95 | 4 |
+
+## Treatment duplication scenarios (same 4 regions selected in every row; only treatments differ)
+
+| # | Scenario | Regions | Tx entries | Months assumed | Heuristic severity | UW severity | Priced as | Tx score | Doc score | Medical $ | Future (UW adj / heuristic) | Injury-supported (UW general dmg / heuristic) | Liability mod | Tx mod | Settlement low / exp / high | Trial | Tier | Case strength | Atty accept % | Lead causation / damages | Severity level returned |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A | PT for one region | 4 | 2 | 2 | moderate (2.80) | Soft Tissue 20 | SOFT_TISSUE | 30 | 45 | 8000 | $0k / $0k | $12k / $45k | 0.85 | 0.9 | $10k / $18k / $23k | $22k-$75k | 1 | 47 | 45 | 0.69 / 0.83 | 2 |
+| B | Same PT course entered on 4 regions | 4 | 5 | 5 | severe (3.10) | Soft Tissue 20 | SOFT_TISSUE | 50 | 45 | 8000 | $0k / $0k | $12k / $125k | 0.85 | 1 | $11k / $20k / $25k | $24k-$81k | 1 | 50 | 45 | 0.76 / 0.9 | 3 |
+| C | Genuinely distinct episodes (PT, chiro, specialist, injection) | 4 | 5 | 5 | severe (3.10) | Developing 25 | SOFT_TISSUE | 50 | 45 | 8000 | $0k / $0k | $16k / $125k | 0.85 | 1 | $13k / $23k / $30k | $29k-$98k | 1 | 45 | 15 | 0.76 / 0.9 | 3 |
+| D | MRI only, no treatment duration | 4 | 1 | 1 | moderate (2.80) | Soft Tissue 20 | SOFT_TISSUE | 40 | 45 | 8000 | $0k / $0k | $12k / $45k | 0.85 | 0.95 | $10k / $19k / $24k | $23k-$78k | 1 | 48 | 45 | 0.69 / 0.83 | 2 |
+| E | Surgery recommended, not performed | 4 | 4 | 4 | catastrophic (4.00) | Developing 35 | SOFT_TISSUE | 50 | 45 | 8000 | $0k / $0k | $12k / $350k | 0.85 | 1 | $11k / $20k / $25k | $24k-$81k | 1 | 47 | 15 | 0.81 / 0.95 | 4 |
+| E2 | Surgery tile selected, status question unanswered | 4 | 3 | 3 | severe (3.10) | Soft Tissue 20 | SOFT_TISSUE | 50 | 45 | 8000 | $0k / $0k | $12k / $125k | 0.85 | 1 | $11k / $20k / $25k | $24k-$81k | 1 | 50 | 45 | 0.76 / 0.9 | 3 |
+| F | Surgery performed | 4 | 4 | 4 | catastrophic (4.00) | Moderate 50 | SOFT_TISSUE | 60 | 45 | 8000 | $0k / $0k | $20k / $350k | 0.85 | 1.05 | $16k / $29k / $37k | $36k-$120k | 2 | 53 | 15 | 0.81 / 0.95 | 4 |
+| G | No treatment yet | 4 | 0 | 0 | moderate (2.60) | Soft Tissue 20 | SOFT_TISSUE | 10 | 45 | 8000 | $0k / $0k | $12k / $45k | 0.85 | 0.8 | $9k / $16k / $20k | $20k-$65k | 1 | 44 | 45 | 0.58 / 0.72 | 2 |
+| H | Treatment status unknown | 4 | 0 | 0 | moderate (2.60) | Soft Tissue 20 | SOFT_TISSUE | 10 | 45 | 8000 | $0k / $0k | $12k / $45k | 0.85 | 0.8 | $9k / $16k / $20k | $20k-$65k | 1 | 44 | 45 | 0.58 / 0.72 | 2 |
