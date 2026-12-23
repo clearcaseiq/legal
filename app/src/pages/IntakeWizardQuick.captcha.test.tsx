@@ -28,7 +28,7 @@ vi.mock('../components/TurnstileWidget', async (importOriginal) => {
 })
 
 vi.mock('../lib/api-plaintiff', () => ({
-  getSubmitIdempotencyKey: vi.fn(() => 'test-submit-key-0001'),
+  submitIntakeAssessment: vi.fn(async () => ({ assessmentId: 'a1', referenceCode: null, replayed: false, answersChangedSinceCreated: false })),
   clearSubmitIdempotencyKey: vi.fn(),
   createAssessment: vi.fn(async () => ({ id: 'a1' })),
   previewAssessmentValuation: vi.fn(async () => {

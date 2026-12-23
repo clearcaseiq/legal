@@ -197,12 +197,26 @@ export async function previewAssessmentValuation(payload: any): Promise<Assessme
 }
 
 const SUBMIT_KEY_STORAGE = 'intake_submit_idempotency_key_v1'
+const SUBMIT_FINGERPRINT_STORAGE = 'intake_submit_fingerprint_v1'
 
 function randomSubmitKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
   const bytes = new Uint8Array(16)
   crypto.getRandomValues(bytes)
   return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** Detects edits between submit attempts; not a security control. */
+export function payloadFingerprint(payload: unknown): string {
+  const text = JSON.stringify(payload) ?? ''
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 0x01000193)
+    h2 = Math.imul(h2 ^ c, 0x5bd1e995)
+  }
+  return `${(h1 >>> 0).toString(16)}${(h2 >>> 0).toString(16)}:${text.length}`
 }
 
 /**
@@ -224,19 +238,55 @@ export function getSubmitIdempotencyKey(): string {
 export function clearSubmitIdempotencyKey(): void {
   try {
     localStorage.removeItem(SUBMIT_KEY_STORAGE)
+    localStorage.removeItem(SUBMIT_FINGERPRINT_STORAGE)
   } catch {
     /* ignore quota / private mode */
   }
 }
 
-export async function createAssessment(payload: any, options: { idempotencyKey?: string } = {}) {
+/** The fingerprint of the first attempt made with the current key. */
+function firstAttemptFingerprint(current: string): string {
+  try {
+    const recorded = localStorage.getItem(SUBMIT_FINGERPRINT_STORAGE)
+    if (recorded) return recorded
+    localStorage.setItem(SUBMIT_FINGERPRINT_STORAGE, current)
+  } catch {
+    /* ignore quota / private mode */
+  }
+  return current
+}
+
+export type AssessmentSubmitResult = {
+  assessmentId: string
+  referenceCode: string | null
+  /** The server returned a case an earlier attempt with this draft's key had already created. */
+  replayed: boolean
+  /** Replayed, and the answers differ from the attempt that created the case. */
+  answersChangedSinceCreated: boolean
+}
+
+export async function submitIntakeAssessment(payload: any): Promise<AssessmentSubmitResult> {
+  const key = getSubmitIdempotencyKey()
+  const fingerprint = payloadFingerprint(payload)
+  const firstFingerprint = firstAttemptFingerprint(fingerprint)
+  const { assessmentId, referenceCode, replayed } = await postAssessment(payload, key)
+  return {
+    assessmentId,
+    referenceCode,
+    replayed,
+    answersChangedSinceCreated: replayed && firstFingerprint !== fingerprint,
+  }
+}
+
+async function postAssessment(payload: any, idempotencyKey?: string) {
   apiDebug.log('createAssessment called with payload:', payload)
   try {
-    const { data } = await api.post(
+    const response = await api.post(
       '/v1/assessments',
       payload,
-      options.idempotencyKey ? { headers: { 'Idempotency-Key': options.idempotencyKey } } : undefined,
+      idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : undefined,
     )
+    const data = response.data
     apiDebug.log('createAssessment success:', data)
     const assessmentId = extractAssessmentId(data)
     if (!assessmentId) {
@@ -244,12 +294,20 @@ export async function createAssessment(payload: any, options: { idempotencyKey?:
       throw new Error('Assessment was created but the API response did not include a valid ID.')
     }
     if (typeof data?.claim_token === 'string') saveCaseClaimToken(assessmentId, data.claim_token)
-    return assessmentId
+    return {
+      assessmentId,
+      referenceCode: typeof data?.reference_code === 'string' ? data.reference_code : null,
+      replayed: data?.replayed === true,
+    }
   } catch (error: any) {
-    apiDebug.error('createAssessment failed:', error)
+    apiDebug.error('createAssessment failed:', error?.message)
     apiDebug.error('Error details:', error.response?.data)
     throw error
   }
+}
+
+export async function createAssessment(payload: any, options: { idempotencyKey?: string } = {}) {
+  return (await postAssessment(payload, options.idempotencyKey)).assessmentId
 }
 
 export async function updateAssessment(id: string, patch: any) {

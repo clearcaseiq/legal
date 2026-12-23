@@ -252,6 +252,7 @@ router.post('/', optionalAuthMiddleware, async (req: AuthRequest, res) => {
         reference_code: existing.referenceCode ?? (await assignReferenceCode(existing.id)),
         status: existing.status,
         created_at: existing.createdAt,
+        replayed: true,
         ...(claimToken ? { claim_token: claimToken } : {}),
       })
     }
@@ -284,7 +285,9 @@ router.post('/', optionalAuthMiddleware, async (req: AuthRequest, res) => {
       throw createError
     }
 
-    logger.info('Assessment created', { assessmentId: assessment.id, claimType: assessment.claimType })
+    // `keyed` measures how much traffic still comes from clients without an
+    // Idempotency-Key (older bundles), which retries cannot deduplicate.
+    logger.info('Assessment created', { assessmentId: assessment.id, claimType: assessment.claimType, keyed: Boolean(creationKey) })
 
     // Mint the human-friendly reference code up front so it is available the
     // moment the case exists (support lookups, the report header, etc.).

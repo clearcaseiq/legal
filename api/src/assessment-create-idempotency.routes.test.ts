@@ -123,6 +123,8 @@ describe('POST /v1/assessments idempotency', () => {
     expect(retry.body.assessment_id).toBe(first.body.assessment_id)
     expect(retry.body.reference_code).toBe(first.body.reference_code)
     expect(retry.headers['idempotent-replayed']).toBe('true')
+    expect(retry.body.replayed).toBe(true)
+    expect(first.body.replayed).toBeUndefined()
     expect(retry.body.claim_token).toEqual(expect.any(String))
     expect(rows.size).toBe(1)
     await vi.waitFor(() => expect(analyzeMock).toHaveBeenCalledTimes(1))
@@ -194,12 +196,34 @@ describe('POST /v1/assessments idempotency', () => {
     expect(data.creationKey).toBeUndefined()
   })
 
-  it('stores only a hash of the key', async () => {
+  it('stores only a hash of the key and never echoes or logs the key', async () => {
+    const { logger } = await import('./lib/logger')
+    const spies = (['info', 'warn', 'error', 'debug'] as const).map(level => vi.spyOn(logger, level))
+
+    const res = await request(app).post('/v1/assessments').set('Idempotency-Key', KEY).send(intake).expect(200)
     await request(app).post('/v1/assessments').set('Idempotency-Key', KEY).send(intake).expect(200)
 
     const { data } = vi.mocked(prisma.assessment.create).mock.calls[0][0] as any
     expect(data.creationKey).toMatch(/^[0-9a-f]{64}$/)
     expect(data.creationKey).not.toContain(KEY)
+    expect(JSON.stringify(res.body)).not.toContain(KEY)
+    expect(JSON.stringify(res.headers)).not.toContain(KEY)
+    const logged = JSON.stringify(spies.flatMap(spy => spy.mock.calls))
+    expect(logged).not.toContain(KEY)
+    expect(logged).not.toContain(data.creationKey)
+    spies.forEach(spy => spy.mockRestore())
+  })
+
+  it('records whether a create carried a key, so keyless legacy traffic can be measured', async () => {
+    const { logger } = await import('./lib/logger')
+    const info = vi.spyOn(logger, 'info')
+
+    await request(app).post('/v1/assessments').set('Idempotency-Key', KEY).send(intake).expect(200)
+    await request(app).post('/v1/assessments').send(intake).expect(200)
+
+    const created = info.mock.calls.filter(([msg]) => msg === 'Assessment created').map(([, meta]) => (meta as any).keyed)
+    expect(created).toEqual([true, false])
+    info.mockRestore()
   })
 })
 
