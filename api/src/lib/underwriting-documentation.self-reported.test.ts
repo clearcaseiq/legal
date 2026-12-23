@@ -105,9 +105,9 @@ describe('wage proof', () => {
 
 describe('documentation credit for self-reported answers (band)', () => {
 
-  it('moves only the low end of the QA case 4 band ($8,000 to $7,000; the $19,000 top holds)', () => {
+  it('values the QA case 4 band at $6,000-$18,000 (one urgent-care visit adds no treatment duration)', () => {
     const settlement = underwriteCase(input(QA_CASE_4_FACTS)).settlement
-    expect([settlement.low, settlement.high]).toEqual([7000, 19000])
+    expect([settlement.low, settlement.high]).toEqual([6000, 18000])
   })
 })
 
