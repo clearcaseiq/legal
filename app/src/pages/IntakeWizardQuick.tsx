@@ -7,7 +7,7 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { nameTokens, storedPlaintiffName } from '../lib/documentNameCheck'
 import { SMS_CONSENT_VERSION } from '../lib/smsConsent'
-import { createAssessment, predict, uploadEvidenceFile, processEvidenceFile, extractEvidenceData, analyzeCaseWithChatGPT, calculateSOL, createIntakeLead, updateIntakeLead, getIntakeLead, getEvidenceFiles, lookupZipCounties, checkContactDuplicates, type ContactDuplicateCheck, type IntakeLeadPayload } from '../lib/api-plaintiff'
+import { submitIntakeAssessment, clearSubmitIdempotencyKey, predict, uploadEvidenceFile, processEvidenceFile, extractEvidenceData, calculateSOL, createIntakeLead, updateIntakeLead, getIntakeLead, getEvidenceFiles, lookupZipCounties, checkContactDuplicates, type ContactDuplicateCheck, type IntakeLeadPayload } from '../lib/api-plaintiff'
 import {
   deleteEvidenceFile,
   updateEvidenceFile,
@@ -1127,6 +1127,7 @@ export default function IntakeWizardQuick() {
   const [assessmentId, setAssessmentId] = useState<string | null>(documentsModeRef.current.assessmentId)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [uploadFailures, setUploadFailures] = useState<string[]>([])
+  const [existingCase, setExistingCase] = useState<{ id: string; referenceCode: string | null } | null>(null)
   const [draftRestored, setDraftRestored] = useState(false)
   const [showResetConfirm, setShowResetConfirm] = useState(false)
   const [emailDeliverable, setEmailDeliverable] = useState<'unknown' | 'checking' | 'ok' | 'bad'>('unknown')
@@ -1759,6 +1760,7 @@ export default function IntakeWizardQuick() {
     } catch {
       /* ignore */
     }
+    clearSubmitIdempotencyKey()
   }
 
   const discardDraftAndRestart = () => {
@@ -3122,11 +3124,19 @@ export default function IntakeWizardQuick() {
     try {
       const payload = buildAssessmentPayload(consents)
 
-      const id = await createAssessment(payload)
+      const submitted = await submitIntakeAssessment(payload)
+      const id = submitted.assessmentId
       if (!id || id === 'undefined' || id === 'null') {
         throw new Error('Assessment was created without a valid ID.')
       }
       setAssessmentId(id)
+      if (submitted.answersChangedSinceCreated) {
+        // An earlier attempt created the case and these edits are not in it. Say so
+        // rather than open results that silently ignore them; the draft is kept.
+        setExistingCase({ id, referenceCode: submitted.referenceCode })
+        await holdOverlay()
+        return
+      }
       trackAssessmentSubmitted({ caseType: formData.claimType || formData.injuryType || undefined })
       try {
         localStorage.setItem('pending_assessment_id', id)
@@ -3142,11 +3152,11 @@ export default function IntakeWizardQuick() {
       })
       clearDraft()
       void syncLead({ assessmentId: id, status: 'completed' })
-      // Prediction and analysis are best-effort background work; the results page
-      // recomputes them. Swallow failures so they never surface as console errors
-      // during submission (guests can legitimately 401 on these endpoints).
+      // Prediction is best-effort background work; the results page recomputes it.
+      // Swallow failures so they never surface as console errors during submission
+      // (guests can legitimately 401 on this endpoint). The server starts the case
+      // analysis itself when the assessment is created.
       predict(id).catch(() => {})
-      analyzeCaseWithChatGPT(id).catch(() => {})
       const failedUploads = await uploadPendingEvidence(id)
       if (failedUploads.length > 0) {
         // Stay on this step so the user can retry or knowingly continue without the documents.
@@ -7203,6 +7213,27 @@ export default function IntakeWizardQuick() {
                   printed the same sentence twice on one screen. */}
               <p className="mt-2 flex items-center gap-1.5 text-xs text-gray-400"><Lock className="h-3 w-3" aria-hidden />{tx('consent_privacySecure')}</p>
             </div>
+
+            {existingCase && (
+              <div role="alert" className="rounded-xl border border-sky-300 bg-sky-50 p-4 text-sky-950">
+                <p className="text-sm font-semibold">{tx('existingCase_title')}</p>
+                <p className="mt-1 text-sm leading-6">{tx('existingCase_body')}</p>
+                {existingCase.referenceCode && (
+                  <p className="mt-1 text-sm font-medium">{tx('existingCase_reference').replace('{ref}', existingCase.referenceCode)}</p>
+                )}
+                <p className="mt-1 text-xs leading-5">{tx('existingCase_correct')}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearDraft()
+                    goToResults(existingCase.id)
+                  }}
+                  className="mt-3 rounded-lg bg-sky-700 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-800"
+                >
+                  {tx('existingCase_open')}
+                </button>
+              </div>
+            )}
 
             {uploadFailures.length > 0 && assessmentId && (
               <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-900">

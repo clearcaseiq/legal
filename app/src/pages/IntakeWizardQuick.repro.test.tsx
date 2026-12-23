@@ -19,6 +19,8 @@ import IntakeWizardQuick from './IntakeWizardQuick'
 const TREATMENT_ANSWER = en.intake.treatment_er
 
 vi.mock('../lib/api-plaintiff', () => ({
+  submitIntakeAssessment: vi.fn(async () => ({ assessmentId: 'a1', referenceCode: null, replayed: false, answersChangedSinceCreated: false })),
+  clearSubmitIdempotencyKey: vi.fn(),
   createAssessment: vi.fn(async () => ({ id: 'a1' })),
   // Requested when the claimant reaches the consent step. Rejecting is the
   // realistic offline case, and the wizard must show no figure rather than
@@ -51,6 +53,7 @@ vi.mock('../lib/api-plaintiff', () => ({
 vi.mock('../lib/api', () => ({
   deleteEvidenceFile: vi.fn(async () => ({})),
   extractIncidentDetails: vi.fn(async () => ({})),
+  getEvidenceNotes: vi.fn(async () => ({})),
 }))
 vi.mock('../lib/api-consent', () => ({
   createConsent: vi.fn(async () => ({})),
@@ -278,6 +281,57 @@ it('three screens: what happened -> injuries & costs -> review', async () => {
   expect(document.body.textContent).toContain(en.intake.cta_generateReport)
   expect(document.body.textContent).toContain(en.intake.step + ' 3 ' + en.intake.of + ' 3')
 }, 20000)
+
+/** The shortest valid path to the review screen, without the flow assertions above. */
+async function walkToReview() {
+  await mount()
+  await flush(100)
+  await click(buttonWithText('Animal bite / attack'))
+  await flush(50)
+  await click(buttonWithText('Dog bite'))
+  await flush(700)
+  await change(document.getElementById('incident-exact-date') as HTMLInputElement, localIsoToday())
+  await change(document.getElementById('intake-zip') as HTMLInputElement, '94520')
+  await flush(50)
+  await click(buttonWithText('Next'))
+  await flush(500)
+  await click(within('intake-severity').querySelector('button')!)
+  await click(buttonIn('intake-treatment', TREATMENT_ANSWER))
+  await click(buttonIn('intake-medical-bills', en.intake.optionNotSure))
+  await click(buttonIn('intake-fault', en.intake.optionNotSure))
+  await click(buttonIn('intake-attorney-status', en.intake.optionNo))
+  await click(buttonWithText(en.intake.cta_continueReview))
+  await flush(500)
+  expect(document.body.textContent).toContain(en.intake.stepHeading_review)
+}
+
+it('explains an already-created case instead of silently dropping answers changed after a timed-out submit', async () => {
+  const { submitIntakeAssessment, clearSubmitIdempotencyKey } = await import('../lib/api-plaintiff')
+  vi.mocked(submitIntakeAssessment).mockResolvedValueOnce({
+    assessmentId: 'a1',
+    referenceCode: 'CCIQ-AB12CD',
+    replayed: true,
+    answersChangedSinceCreated: true,
+  })
+  vi.mocked(clearSubmitIdempotencyKey).mockClear()
+
+  await walkToReview()
+  for (const box of Array.from(document.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[]) {
+    if (!box.checked) await click(box)
+  }
+  await click(buttonWithText(en.intake.cta_generateReport))
+  await flush(1700)
+  expectNoCrash()
+
+  expect(submitIntakeAssessment).toHaveBeenCalledTimes(1)
+  const notice = document.querySelector('[role="alert"]')
+  expect(notice?.textContent).toContain(en.intake.existingCase_title)
+  expect(notice?.textContent).toContain('CCIQ-AB12CD')
+  // Still on the review, with the draft and its submit key kept.
+  expect(document.body.textContent).toContain(en.intake.stepHeading_review)
+  expect(localStorage.getItem('intake_quick_draft_v2')).toBeTruthy()
+  expect(clearSubmitIdempotencyKey).not.toHaveBeenCalled()
+}, 30000)
 
 it('resumes an old draft saved on a retired step onto the screen that now asks it', async () => {
   localStorage.setItem('intake_quick_draft_v2', JSON.stringify({
