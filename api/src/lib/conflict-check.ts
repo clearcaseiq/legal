@@ -68,8 +68,10 @@ export async function screenAttorneyConflicts(
   const incoming = extractParties(facts)
   const heuristics = await getHeuristics()
   const otherLeads = await prisma.leadSubmission.findMany({
+    // Cases the attorney holds; routing also assigns the ones merely offered.
     where: {
       assignedAttorneyId: attorneyId,
+      routingLocked: true,
       id: { not: leadId },
     },
     include: { assessment: true },

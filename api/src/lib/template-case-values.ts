@@ -60,10 +60,12 @@ export async function previewCasesForFirm(params: {
   allCases: boolean
   query?: string | null
 }): Promise<Array<{ leadId: string; name: string; claimType: string | null }>> {
+  // Locked only: routing assigns the lead when it offers the case, and these
+  // results name the claimant.
   const scope = params.allCases
-    ? { assignedAttorney: { lawFirmId: params.lawFirmId } }
+    ? { assignedAttorney: { lawFirmId: params.lawFirmId }, routingLocked: true }
     : params.attorneyId
-      ? { assignedAttorneyId: params.attorneyId }
+      ? { assignedAttorneyId: params.attorneyId, routingLocked: true }
       : null
   if (!scope) return []
   const words = String(params.query || '')
