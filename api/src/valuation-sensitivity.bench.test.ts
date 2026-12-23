@@ -30,6 +30,9 @@ import { underwriteCase, reconcileValueBandsWithUnderwriting, reconcileViability
 import { IDENTITY_CALIBRATION } from './lib/valuation-config'
 import { classifyCase } from './lib/case-tier-classifier'
 
+/** Absent on the pre-deduplication baseline, where this column reads "n/a". */
+const episodes: Record<string, any> | null = await import('./lib/treatment-episodes').catch(() => null)
+
 const BILL_RANGE: Record<string, number> = { under_2500: 2500, '2500_10000': 7500, '10000_50000': 30000, over_50000: 50000, not_sure: 0 }
 const FUTURE_RANGE: Record<string, number> = { none: 0, under_5000: 2500, '5000_25000': 15000, over_25000: 25000, not_sure: 0 }
 
@@ -124,10 +127,15 @@ async function run(i: Intake) {
   const s = uw.settlement
   const generalDamages = Math.round(s.uncappedExpected / (s.venueModifier * s.liabilityModifier * s.treatmentModifier) / 1000) * 1000 - s.economicDamages.total
 
+  const monthsUsed = Number(/^(\d+) month treatment profile$/.exec(uw.treatment.positives.find((p) => / month treatment profile$/.test(p)) ?? '')?.[1] ?? 0)
+
   return {
     regions: Object.keys(i.regions).length,
     entries: facts.treatment.length,
-    durationMonths: Math.min(12, facts.treatment.length),
+    courses: episodes ? episodes.treatmentCourses(facts).length : 'n/a',
+    durationMonths: episodes
+      ? (({ months, basis }) => (months === null ? `unknown (${basis})` : `${months} (${basis})`))(episodes.treatmentDuration(facts))
+      : `${monthsUsed} (entry count)`,
     heuristicSeverity: `${features.severityScore.label} (${features.severityScore.score.toFixed(2)})`,
     uwSeverity: `${uw.severity.tier} ${uw.severity.score}`,
     valuationInjury: uw.severity.valuationInjury,
@@ -194,10 +202,10 @@ const TREATMENT: [string, string, Intake][] = [
 const usd = (n: number) => `$${Math.round(n / 1000)}k`
 
 function table(rows: [string, string, Awaited<ReturnType<typeof run>>][]) {
-  const head = '| # | Scenario | Regions | Tx entries | Months assumed | Heuristic severity | UW severity | Priced as | Tx score | Doc score | Medical $ | Future (UW adj / heuristic) | Injury-supported (UW general dmg / heuristic) | Liability mod | Tx mod | Settlement low / exp / high | Trial | Tier | Case strength | Atty accept % | Lead causation / damages | Severity level returned |'
-  const sep = '|' + '---|'.repeat(22)
+  const head = '| # | Scenario | Regions | Tx entries | Care courses | Duration used (months) | Heuristic severity | UW severity | Priced as | Tx score | Doc score | Medical $ | Future (UW adj / heuristic) | Injury-supported (UW general dmg / heuristic) | Liability mod | Tx mod | Settlement low / exp / high | Trial | Tier | Case strength | Atty accept % | Lead causation / damages | Severity level returned |'
+  const sep = '|' + '---|'.repeat(23)
   const body = rows.map(([id, label, r]) =>
-    `| ${id} | ${label} | ${r.regions} | ${r.entries} | ${r.durationMonths} | ${r.heuristicSeverity} | ${r.uwSeverity} | ${r.valuationInjury} | ${r.treatmentScore} | ${r.documentationScore} | ${r.medInputs} | ${usd(r.futureAdj)} / ${usd(r.heuristicFuture)} | ${usd(r.generalDamages)} / ${usd(r.heuristicInjurySupported)} | ${r.liabilityModifier} | ${r.treatmentModifier} | ${usd(r.settlement[0])} / ${usd(r.settlement[1])} / ${usd(r.settlement[2])} | ${usd(r.trial[0])}-${usd(r.trial[1])} | ${r.tier} | ${r.caseStrength} | ${r.attorneyAcceptance} | ${r.viabilityCausation} / ${r.viabilityDamages} | ${r.heuristicLevel} |`)
+    `| ${id} | ${label} | ${r.regions} | ${r.entries} | ${r.courses} | ${r.durationMonths} | ${r.heuristicSeverity} | ${r.uwSeverity} | ${r.valuationInjury} | ${r.treatmentScore} | ${r.documentationScore} | ${r.medInputs} | ${usd(r.futureAdj)} / ${usd(r.heuristicFuture)} | ${usd(r.generalDamages)} / ${usd(r.heuristicInjurySupported)} | ${r.liabilityModifier} | ${r.treatmentModifier} | ${usd(r.settlement[0])} / ${usd(r.settlement[1])} / ${usd(r.settlement[2])} | ${usd(r.trial[0])}-${usd(r.trial[1])} | ${r.tier} | ${r.caseStrength} | ${r.attorneyAcceptance} | ${r.viabilityCausation} / ${r.viabilityDamages} | ${r.heuristicLevel} |`)
   return [head, sep, ...body].join('\n')
 }
 
@@ -208,6 +216,9 @@ describe('valuation sensitivity benchmark', () => {
 
     const again = await Promise.all(CORE.map(([, , i]) => run(i)))
     expect(again).toEqual(core.map(([, , r]) => r))
+
+    const json = process.env.VALUATION_BENCH_JSON
+    if (json) writeFileSync(json, JSON.stringify({ core, treatment }, null, 2))
 
     const out = process.env.VALUATION_BENCH_OUT
     if (out) {
