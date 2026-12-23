@@ -796,11 +796,15 @@ async function firmHoldsLead(
   lawFirmId: string,
   options: { caseInHand?: boolean } = {},
 ): Promise<boolean> {
-  // A colleague's pending, declined or expired offer lets the firm act on the
-  // offer, not read or advance the identified case.
+  // A colleague's open offer lets the firm act on the offer, not read or advance
+  // the identified case. A declined, expired or transferred offer grants nothing:
+  // a solo attorney is their own firm, so counting it would keep the case open
+  // to the attorney who turned it down.
   // The assessment's firm stamp is written by routing at offer time and outlives
   // a rival firm's acceptance, so it says nothing about who holds the case.
-  const introduction = options.caseInHand ? { attorney: { lawFirmId }, status: 'ACCEPTED' } : { attorney: { lawFirmId } }
+  const introduction = options.caseInHand
+    ? { attorney: { lawFirmId }, status: 'ACCEPTED' }
+    : { attorney: { lawFirmId }, status: { notIn: [...TERMINAL_INTRO_STATUSES] } }
   const match = await prisma.leadSubmission.findFirst({
     where: {
       id: lead.id,

@@ -371,8 +371,10 @@ describe('pre-purchase claimant privacy (synthetic lead, pending offer)', () => 
           // routing engine does; the row matches unless the query also demands the lock.
           if (routed && introStatus !== 'ACCEPTED') return where.includes('"routingLocked":true') ? null : ({ id: 'lead-1' } as any)
           if (!where.includes('"introductions"')) return introStatus === 'ACCEPTED' ? ({ id: 'lead-1' } as any) : null
-          const acceptedOnly = where.includes('"status":"ACCEPTED"')
-          return !acceptedOnly || introStatus === 'ACCEPTED' ? ({ id: 'lead-1' } as any) : null
+          if (where.includes('"status":"ACCEPTED"')) return introStatus === 'ACCEPTED' ? ({ id: 'lead-1' } as any) : null
+          const excluded: string[] = args?.where?.OR?.find((t: any) => t?.assessment?.introductions)?.assessment
+            .introductions.some.status?.notIn ?? []
+          return excluded.includes(introStatus) ? null : ({ id: 'lead-1' } as any)
         }
         return leadLookup(args)
       })
@@ -393,6 +395,23 @@ describe('pre-purchase claimant privacy (synthetic lead, pending offer)', () => 
       introStatus = status
       const res = await request(app).get('/v1/attorney-dashboard/leads/lead-1/evidence').set('Authorization', 'Bearer firmadmin')
       expect(res.status).toBe(403)
+    })
+
+    // A solo attorney is their own firm admin, so this is also the attorney who
+    // turned the offer down reaching it again through their firm.
+    it.each(['DECLINED', 'EXPIRED'] as const)('a colleague’s %s offer does not keep the preview open to the firm', async (status) => {
+      introStatus = status
+      for (const path of ['', '/quality']) {
+        const res = await request(app).get(`/v1/attorney-dashboard/leads/lead-1${path}`).set('Authorization', 'Bearer firmadmin')
+        expect([403, 404], `firmadmin GET lead${path} answered ${res.status}`).toContain(res.status)
+        expect(leaksIdentity(res.body)).toEqual([])
+      }
+    })
+
+    it('a colleague’s open offer still shows the firm admin the de-identified preview', async () => {
+      const res = await request(app).get('/v1/attorney-dashboard/leads/lead-1').set('Authorization', 'Bearer firmadmin')
+      expect(res.status).toBe(200)
+      expect(leaksIdentity(res.body)).toEqual([])
     })
 
     it('a firm admin cannot mark a pending offer retained, bypassing acceptance and its fee', async () => {
