@@ -29,10 +29,7 @@ export function assessmentCreationKey(key: string, userId: string | null | undef
   return createHash('sha256').update(`assessment-create\u0000${scope}\u0000${key}`).digest('hex')
 }
 
-export function isCreationKeyConflict(error: unknown): boolean {
-  const e = error as { code?: string; meta?: { target?: unknown } } | null
-  if (e?.code !== 'P2002') return false
-  const target = e.meta?.target
-  if (Array.isArray(target)) return target.includes('creationKey')
-  return typeof target === 'string' && target.includes('creationKey')
+/** Callers confirm a key conflict by looking the key up, not by parsing the error target. */
+export function isUniqueViolation(error: unknown): boolean {
+  return (error as { code?: string } | null)?.code === 'P2002'
 }

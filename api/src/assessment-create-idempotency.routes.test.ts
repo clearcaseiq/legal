@@ -64,35 +64,35 @@ const intake = {
 
 const KEY = '0f6c2a4e-8d1b-4c3a-9e57-2b8d4f1a6c90'
 
-type Row = { id: string; userId: string | null; status: string; createdAt: Date; referenceCode: string | null; creationKey?: string }
+type Row = { id: string; userId: string | null; status: string; createdAt: Date; referenceCode: string | null }
 
-/** In-memory assessments table that enforces the creationKey unique index like Postgres. */
+/**
+ * In-memory assessments and assessment_creation_keys tables. The case and its
+ * key row commit together, and a duplicate key rolls back the whole create, as
+ * the nested write does in Postgres.
+ */
 function installStore() {
   const rows = new Map<string, Row>()
+  const keys = new Map<string, string>()
   let seq = 0
   const tick = () => new Promise(resolve => setTimeout(resolve, 5))
 
-  vi.mocked(prisma.assessment.findUnique).mockImplementation((async ({ where }: any) => {
-    if (where.id) return rows.get(where.id) ?? null
-    if (where.creationKey) return [...rows.values()].find(r => r.creationKey === where.creationKey) ?? null
-    return null
+  vi.mocked(prisma.assessment.findUnique).mockImplementation((async ({ where }: any) => rows.get(where.id) ?? null) as any)
+  vi.mocked(prisma.assessmentCreationKey.findUnique).mockImplementation((async ({ where }: any) => {
+    const assessmentId = keys.get(where.key)
+    return assessmentId ? { assessmentId } : null
   }) as any)
 
   vi.mocked(prisma.assessment.create).mockImplementation((async ({ data }: any) => {
     // Let concurrent requests pass their pre-check before either insert lands.
     await tick()
-    if (data.creationKey && [...rows.values()].some(r => r.creationKey === data.creationKey)) {
-      throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002', meta: { target: ['creationKey'] } })
+    const key: string | undefined = data.creationKey?.create?.key
+    if (key && keys.has(key)) {
+      throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002', meta: { target: ['key'] } })
     }
-    const row: Row = {
-      id: `asm-${++seq}`,
-      userId: data.userId ?? null,
-      status: data.status,
-      createdAt: new Date(),
-      referenceCode: null,
-      ...(data.creationKey ? { creationKey: data.creationKey } : {}),
-    }
+    const row: Row = { id: `asm-${++seq}`, userId: data.userId ?? null, status: data.status, createdAt: new Date(), referenceCode: null }
     rows.set(row.id, row)
+    if (key) keys.set(key, row.id)
     return row
   }) as any)
 
@@ -102,18 +102,21 @@ function installStore() {
     return row ?? {}
   }) as any)
 
-  return rows
+  return { rows, keys }
 }
 
 describe('POST /v1/assessments idempotency', () => {
   const app = buildApp()
   let rows: Map<string, Row>
+  let keys: Map<string, string>
 
   beforeEach(() => {
     resetUniversalPrismaMock()
     analyzeMock.mockReset()
     analyzeMock.mockResolvedValue({ summary: 'ok' })
-    rows = installStore()
+    const store = installStore()
+    rows = store.rows
+    keys = store.keys
   })
 
   it('resolves a retried guest submit to the first case and analyses it once', async () => {
@@ -140,14 +143,16 @@ describe('POST /v1/assessments idempotency', () => {
     expect(results.map(r => r.status)).toEqual([200, 200, 200, 200, 200])
     expect(new Set(results.map(r => r.body.assessment_id)).size).toBe(1)
     expect(rows.size).toBe(1)
+    expect(keys.size).toBe(1)
     await vi.waitFor(() => expect(analyzeMock).toHaveBeenCalledTimes(1))
   })
 
   it('survives a restart: the key is resolved from the database, not process memory', async () => {
     const creationKey = assessmentCreationKey(KEY, 'user-1')
     rows.set('asm-before-restart', {
-      id: 'asm-before-restart', userId: 'user-1', status: 'DRAFT', createdAt: new Date(), referenceCode: 'CCIQ-AAAAAA', creationKey,
+      id: 'asm-before-restart', userId: 'user-1', status: 'DRAFT', createdAt: new Date(), referenceCode: 'CCIQ-AAAAAA',
     })
+    keys.set(creationKey, 'asm-before-restart')
 
     const res = await request(app)
       .post('/v1/assessments')
@@ -204,13 +209,14 @@ describe('POST /v1/assessments idempotency', () => {
     await request(app).post('/v1/assessments').set('Idempotency-Key', KEY).send(intake).expect(200)
 
     const { data } = vi.mocked(prisma.assessment.create).mock.calls[0][0] as any
-    expect(data.creationKey).toMatch(/^[0-9a-f]{64}$/)
-    expect(data.creationKey).not.toContain(KEY)
+    const stored = data.creationKey.create.key
+    expect(stored).toMatch(/^[0-9a-f]{64}$/)
+    expect(stored).not.toContain(KEY)
     expect(JSON.stringify(res.body)).not.toContain(KEY)
     expect(JSON.stringify(res.headers)).not.toContain(KEY)
     const logged = JSON.stringify(spies.flatMap(spy => spy.mock.calls))
     expect(logged).not.toContain(KEY)
-    expect(logged).not.toContain(data.creationKey)
+    expect(logged).not.toContain(stored)
     spies.forEach(spy => spy.mockRestore())
   })
 

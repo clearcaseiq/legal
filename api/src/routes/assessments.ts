@@ -44,7 +44,7 @@ import { analyzeCaseWithChatGPT, CaseAnalysisRequest } from '../services/chatgpt
 import {
   IDEMPOTENCY_HEADER,
   assessmentCreationKey,
-  isCreationKeyConflict,
+  isUniqueViolation,
   parseIdempotencyKey,
 } from '../lib/assessment-idempotency'
 import { startAssessmentRouting } from '../lib/assessment-routing'
@@ -257,13 +257,18 @@ router.post('/', optionalAuthMiddleware, async (req: AuthRequest, res) => {
       })
     }
 
-    if (creationKey) {
-      const prior = await prisma.assessment.findUnique({ where: { creationKey }, select: { id: true } })
-      if (prior) return replay(prior.id)
-    }
+    const keyedCase = async () =>
+      creationKey
+        ? prisma.assessmentCreationKey.findUnique({ where: { key: creationKey }, select: { assessmentId: true } })
+        : null
+
+    const prior = await keyedCase()
+    if (prior) return replay(prior.assessmentId)
 
     let assessment
     try {
+      // The nested key row commits with the case or not at all, so a concurrent
+      // duplicate rolls back its own case when the key insert conflicts.
       assessment = await prisma.assessment.create({
         data: {
           userId: claimant?.id, // Associate with user if logged in
@@ -273,14 +278,14 @@ router.post('/', optionalAuthMiddleware, async (req: AuthRequest, res) => {
           status: 'DRAFT',
           facts: serializeCaseFacts(enrichedFacts),
           lastWriteSource: 'web',
-          ...(creationKey ? { creationKey } : {}),
+          ...(creationKey ? { creationKey: { create: { key: creationKey } } } : {}),
           ...caseOriginFromIp(req.ip),
         }
       })
     } catch (createError) {
-      if (creationKey && isCreationKeyConflict(createError)) {
-        const winner = await prisma.assessment.findUnique({ where: { creationKey }, select: { id: true } })
-        if (winner) return replay(winner.id)
+      if (creationKey && isUniqueViolation(createError)) {
+        const winner = await keyedCase()
+        if (winner) return replay(winner.assessmentId)
       }
       throw createError
     }
