@@ -60,6 +60,7 @@ describe('documentation credit for self-reported answers', () => {
     expect(documentation.provenance).toEqual({
       medicalRecords: 'verified',
       medicalBills: 'self_reported',
+      diagnoses: 'missing',
       policeReport: 'missing',
       photos: 'missing',
       wageProof: 'missing',
@@ -107,5 +108,39 @@ describe('documentation credit for self-reported answers (band)', () => {
   it('moves only the low end of the QA case 4 band ($8,000 to $7,000; the $19,000 top holds)', () => {
     const settlement = underwriteCase(input(QA_CASE_4_FACTS)).settlement
     expect([settlement.low, settlement.high]).toEqual([7000, 19000])
+  })
+})
+
+describe('diagnosis provenance', () => {
+  const withInjury = (injury: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    ({ ...QA_CASE_4_FACTS, ...extra, injuries: [{ ...QA_CASE_4_FACTS.injuries[0], ...injury }] })
+
+  it('labels a diagnosis the claimant named as self-reported, with no credit', () => {
+    const documentation = calculateDocumentation(input(withInjury({ diagnoses: ['fracture'], fracture: true })))
+    expect(documentation.provenance.diagnoses).toBe('self_reported')
+    expect(documentation.score).toBe(0)
+  })
+
+  it('labels a diagnosis code read from the records as verified by automated extraction', () => {
+    const documentation = calculateDocumentation(input(withInjury({ diagnoses: ['fracture'] }, { evidence: ['medical_records'], clinical: { icdCodes: ['S52.501A'] } })))
+    expect(documentation.provenance.diagnoses).toBe('verified')
+    expect(documentation.confirmedBy.diagnoses).toBe('automated_extraction')
+  })
+})
+
+describe('who confirmed a verified item', () => {
+  it('says automated extraction unless an attorney reviewed the file', () => {
+    const facts = { ...QA_CASE_4_FACTS, evidence: ['medical_records', 'medical_bills'], damages: { ...QA_CASE_4_FACTS.damages, extracted_med_charges: 1840 } }
+    const automated = calculateDocumentation(input(facts, [{ category: 'medical_records' }, { category: 'bills' }]))
+    expect(automated.confirmedBy).toMatchObject({ medicalRecords: 'automated_extraction', medicalBills: 'automated_extraction', policeReport: null })
+
+    const reviewed = calculateDocumentation(input(facts, [{ category: 'medical_records', isVerified: true }, { category: 'bills' }]))
+    expect(reviewed.confirmedBy).toMatchObject({ medicalRecords: 'attorney_review', medicalBills: 'automated_extraction' })
+  })
+
+  it('never credits more for attorney review than for automated reading', () => {
+    const facts = { ...QA_CASE_4_FACTS, evidence: ['medical_records'] }
+    expect(calculateDocumentation(input(facts, [{ category: 'medical_records', isVerified: true }])).score)
+      .toBe(calculateDocumentation(input(facts, [{ category: 'medical_records' }])).score)
   })
 })
