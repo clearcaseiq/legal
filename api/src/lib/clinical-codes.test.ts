@@ -64,6 +64,11 @@ describe('disc coding', () => {
   it('applies the same ranking to cervical discs', () => {
     expect(signal('M50.1').injuryType).toBe('RADICULOPATHY')
   })
+
+  it('types M54.1x as radiculopathy and the rest of M54 as back or neck pain', () => {
+    for (const code of ['M54.16', 'M54.12', 'M5417']) expect(signal(code).injuryType).toBe('RADICULOPATHY')
+    for (const code of ['M54.50', 'M54.2', 'M54.6']) expect(signal(code).injuryType).toBe('SOFT_TISSUE')
+  })
 })
 
 describe('fracture coding', () => {
