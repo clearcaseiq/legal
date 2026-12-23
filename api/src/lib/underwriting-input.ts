@@ -70,7 +70,7 @@ export async function loadVersionedUnderwritingInput(
       revision: true,
       liabilityRecord: true,
       evidenceFiles: {
-        select: { category: true, originalName: true, aiClassification: true, aiSummary: true },
+        select: { category: true, originalName: true, aiClassification: true, aiSummary: true, isVerified: true },
       },
       insuranceDetails: {
         where: { archivedAt: null },
