@@ -2868,6 +2868,7 @@ describe('HTTP operations regressions', () => {
       }),
       assessment: {
         id: 'asm-1',
+        userId: 'claimant-user-1',
         claimType: 'auto',
         venueState: 'CA',
         venueCounty: 'Orange',
@@ -2940,6 +2941,7 @@ describe('HTTP operations regressions', () => {
           damages: 88,
           overall: 84,
         },
+        indicators: expect.any(Array),
         evidenceChecklist: {
           required: [{ name: 'Medical Records', uploaded: true, critical: true }],
         },
@@ -2956,6 +2958,8 @@ describe('HTTP operations regressions', () => {
         ],
       },
     })
+    expect(res.body.lead.assessment).not.toHaveProperty('userId')
+    expect(JSON.stringify(res.body)).not.toContain('claimant-user-1')
     expect(vi.mocked(prisma.leadSubmission.findFirst).mock.calls[0]?.[0]).toEqual({
       where: {
         id: 'lead-1',
@@ -2991,6 +2995,7 @@ describe('HTTP operations regressions', () => {
         assessment: {
           select: {
             id: true,
+            userId: true,
             claimType: true,
             venueState: true,
             venueCounty: true,

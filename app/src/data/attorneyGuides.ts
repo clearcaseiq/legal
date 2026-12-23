@@ -146,17 +146,19 @@ export const attorneyGuides: AttorneyGuide[] = [
         ],
       },
       {
-        heading: 'Understanding the scores',
+        heading: 'Understanding the case facts',
         body:
-          'The Viability Breakdown splits the case into three sub-scores, each from 0 to 100%. The estimated value range is shown with a confidence percentage when one is available.',
+          "Liability is shown as a model estimate from 0 to 100%. Causation, damages and injury are shown as facts rather than percentages, each with its source: Verified (a document was read), Uploaded, not yet reviewed, Self-reported (only the claimant's answer supports it) or Missing.",
         steps: [
-          'Liability: how clearly the other party is at fault, based on the reported fault, incident facts and supporting evidence such as police reports or witness statements.',
-          'Causation: how strongly the incident, rather than a pre-existing condition, caused the injuries. Long gaps in treatment or prior conditions lower it.',
-          'Damages: the severity and value of the harm, based on injury severity, documented medical bills and treatment intensity.',
+          'Timing: time from the incident to first care, the span of dated treatment and any gaps longer than 45 days.',
+          'Injury: the injury classification and whether a diagnosis comes from records or from the claimant. An imaging-dependent diagnosis with nothing to corroborate it is valued as soft tissue.',
+          'Prior conditions: prior injuries the claimant reported, and conditions the records mark as unrelated to this incident.',
+          'Records, imaging, expenses and wages: what is on file, with reported and documented amounts shown separately.',
+          'Surgery and recovery: whether surgery was performed, scheduled or only recommended, and the recovery status.',
         ],
         tips: [
-          'If a sub-score has not been computed yet, the overall viability score is shown in its place rather than a misleading 0%.',
-          'Scores are a starting point for your judgment, not a substitute for it.',
+          'Until the claimant signs HIPAA authorization, anything read from medical records shows as "Available after HIPAA authorization".',
+          "Nothing here is an attorney's or physician's assessment. It is a starting point for your judgment, not a substitute for it.",
         ],
       },
       {

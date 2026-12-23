@@ -364,6 +364,8 @@ import {
 import { triggerOfferExpirySweepSoon } from '../lib/offer-expiry-sweep'
 import { buildRevenueProjection } from '../lib/revenue-projection'
 import { hasAttorneyAcceptedAgreement } from '../lib/attorney-agreement'
+import { loadUnderwritingInput } from '../lib/underwriting-input'
+import { buildCaseIndicators } from '../lib/case-indicators'
 
 const router = Router()
 
@@ -6716,6 +6718,7 @@ router.get('/leads/:leadId/quality', authMiddleware, async (req: any, res) => {
         assessment: {
           select: {
             id: true,
+            userId: true,
             claimType: true,
             venueState: true,
             venueCounty: true,
@@ -6809,16 +6812,28 @@ router.get('/leads/:leadId/quality', authMiddleware, async (req: any, res) => {
         name: offerFileLabel({ originalName: file.name, category: file.category }),
       }))
     }
+    // The claimant's account id is read only to decide medical sharing; it is not sent.
+    const { userId: claimantUserId, ...assessmentForResponse } = lead.assessment
+    const underwritingInput = await loadUnderwritingInput(lead.assessment.id)
+    const { canShareMedicalData } = buildMedicalSharingStatus({ userId: claimantUserId, facts })
+    const indicators = underwritingInput
+      ? buildCaseIndicators(underwritingInput, { medicalShareable: canShareMedicalData })
+      : []
 
     res.json({
-      lead: revealIdentity ? lead : { ...lead, assessment: deidentifyAssessmentForOffer(lead.assessment) },
+      lead: {
+        ...lead,
+        assessment: revealIdentity ? assessmentForResponse : deidentifyAssessmentForOffer(assessmentForResponse),
+      },
       qualityDetails: {
+        // Still sent for older mobile builds; current clients show `indicators` instead.
         viabilityBreakdown: {
           liability: lead.liabilityScore,
           causation: lead.causationScore,
           damages: lead.damagesScore,
           overall: lead.viabilityScore
         },
+        indicators,
         evidenceChecklist,
         exclusivity: {
           isExclusive: lead.isExclusive,
