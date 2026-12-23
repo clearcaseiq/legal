@@ -79,7 +79,14 @@ export interface DocumentationResult {
    * drift apart again, so the points are published rather than duplicated.
    */
   gaps: DocumentationGap[]
+  /**
+   * Where each item stands: read and verified, uploaded but not yet read,
+   * only described by the claimant, or absent. Only the first two earn credit.
+   */
+  provenance: Record<'medicalRecords' | 'medicalBills' | 'policeReport' | 'photos' | 'wageProof' | 'dailyImpact', DocumentationProvenance>
 }
+
+export type DocumentationProvenance = 'verified' | 'uploaded_unverified' | 'self_reported' | 'missing'
 
 export interface EconomicDamagesResult {
   medicalBills: number
@@ -751,20 +758,46 @@ export function calculateDocumentation(input: UnderwritingInput): DocumentationR
   const evidenceSetDerived = hasDerivedEvidenceSet(facts)
 
   // Documentation is what is on file. An injury answer is not a medical record,
-  // and an intake bill range (stored as its midpoint in `med_charges`) is not a
-  // bill: QA case cmxyz7ilp001hqup1lj1pzf7h scored 45 of 100 with nothing uploaded.
-  const selfReportedCharges = damages.med_charges_source === 'self_reported'
-  const medicalRecords = evidenceSet.has('medical_records') ||
-    (!evidenceSetDerived && hasEvidence(evidenceFiles, 'medical_records'))
-  const medicalBills = evidenceSet.has('medical_bills') || Number(damages.extracted_med_charges || 0) > 0 ||
-    (!evidenceSetDerived && (hasEvidence(evidenceFiles, 'bills') ||
-      Number((selfReportedCharges ? 0 : damages.med_charges) || damages.med_paid || 0) > 0))
-  const policeReport = evidenceSet.has('police_report') ||
-    (!evidenceSetDerived && hasEvidence(evidenceFiles, 'police_report', ['incident_report']))
-  const photos = evidenceSet.has('photos') || Number(damages.photo_count || 0) > 0 ||
-    (!evidenceSetDerived && hasEvidence(evidenceFiles, 'photos', ['photo', 'image']))
-  const wageProof = Number(damages.extracted_wage_loss || 0) > 0 ||
-    (!evidenceSetDerived && (hasEvidence(evidenceFiles, 'wage_loss', ['paystub', 'payroll']) || Number(damages.wage_loss || damages.estimated_wage_loss || 0) > 0))
+  // and a figure the claimant typed or picked from a range (bills, wages) is not
+  // a bill or a pay stub: QA case cmxyz7ilp001hqup1lj1pzf7h scored 45 of 100 with
+  // nothing uploaded. Only a verified upload, an amount read from one, or (until
+  // recalculation has looked) a labelled upload earns credit.
+  const provenanceOf = (verified: boolean, uploaded: boolean, reported: boolean): DocumentationProvenance =>
+    verified ? 'verified' : uploaded ? 'uploaded_unverified' : reported ? 'self_reported' : 'missing'
+
+  const records = provenanceOf(
+    evidenceSet.has('medical_records'),
+    !evidenceSetDerived && hasEvidence(evidenceFiles, 'medical_records'),
+    injuries.length > 0,
+  )
+  const bills = provenanceOf(
+    evidenceSet.has('medical_bills') || Number(damages.extracted_med_charges || 0) > 0,
+    !evidenceSetDerived && hasEvidence(evidenceFiles, 'bills'),
+    Number(damages.med_charges || damages.med_paid || damages.estimated_med_charges || 0) > 0,
+  )
+  const police = provenanceOf(
+    evidenceSet.has('police_report'),
+    !evidenceSetDerived && hasEvidence(evidenceFiles, 'police_report', ['incident_report']),
+    false,
+  )
+  const photoProof = provenanceOf(
+    evidenceSet.has('photos') || Number(damages.photo_count || 0) > 0,
+    !evidenceSetDerived && hasEvidence(evidenceFiles, 'photos', ['photo', 'image']),
+    false,
+  )
+  const wages = provenanceOf(
+    evidenceSet.has('wage_proof') || Number(damages.extracted_wage_loss || 0) > 0,
+    !evidenceSetDerived && hasEvidence(evidenceFiles, 'wage_loss', ['paystub', 'payroll', 'wage_verification']),
+    Number(damages.wage_loss || damages.estimated_wage_loss || 0) > 0,
+  )
+  const onFile = (status: DocumentationProvenance) => status === 'verified' || status === 'uploaded_unverified'
+  const medicalRecords = onFile(records)
+  const medicalBills = onFile(bills)
+  const policeReport = onFile(police)
+  const photos = onFile(photoProof)
+  const wageProof = onFile(wages)
+  // The claimant's own account of daily impact. It is a statement by nature, so
+  // it is credited as one and labelled self-reported, never as a record.
   const dailyImpact = injuries.some((injury: any) => Array.isArray(injury?.lifestyleImpact) && injury.lifestyleImpact.length > 0)
 
   const claimType = String(input.claimType || '').toLowerCase().replace(/[\s-]+/g, '_')
@@ -800,7 +833,15 @@ export function calculateDocumentation(input: UnderwritingInput): DocumentationR
 
   const normalized = clamp(score)
   const grade = normalized >= 80 ? 'Strong' : normalized >= 55 ? 'Good' : normalized >= 30 ? 'Developing' : 'Sparse'
-  return { score: normalized, grade, positives, missing, gaps }
+  const provenance: DocumentationResult['provenance'] = {
+    medicalRecords: records,
+    medicalBills: bills,
+    policeReport: police,
+    photos: photoProof,
+    wageProof: wages,
+    dailyImpact: dailyImpact ? 'self_reported' : 'missing',
+  }
+  return { score: normalized, grade, positives, missing, gaps, provenance }
 }
 
 function getVenueModifier(county?: string | null) {
