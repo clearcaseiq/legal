@@ -5,6 +5,7 @@ import { getMlPrediction } from './ml-service'
 import { makeNarrativeMatcher } from './narrative-extraction'
 import { analyzeClinicalCodes, type ClinicalCodeAnalysis } from './clinical-codes'
 import { analyzeTreatmentChronology, type ChronologyAnalysis } from './treatment-chronology'
+import { scoringMonths, treatmentDuration } from './treatment-episodes'
 import { getValuationCalibration, isIdentity, type ValuationCalibration } from './valuation-config'
 
 /**
@@ -121,8 +122,9 @@ export function calculateInjurySeverity(facts: any): SeverityScore {
   }
   
   // Treatment duration and complexity
-  if (treatment.length > 0) {
-    const treatmentMonths = treatment.length // Simplified: assume each treatment entry = ~1 month
+  const duration = treatmentDuration(facts)
+  const treatmentMonths = scoringMonths(duration)
+  if (duration.basis !== 'none') {
     if (treatmentMonths >= 12) {
       factors.push('Extended treatment period (12+ months)')
       score += 1.5
@@ -133,7 +135,7 @@ export function calculateInjurySeverity(facts: any): SeverityScore {
       factors.push('Moderate treatment period (3+ months)')
       score += 0.5
     } else {
-      factors.push('Brief treatment period')
+      factors.push(duration.basis === 'unknown' ? 'Ongoing care reported, duration not recorded' : 'Brief treatment period')
       score += 0.2
     }
   }
