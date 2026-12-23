@@ -516,9 +516,20 @@ export async function getLeadDetails(leadId: string) {
   return data
 }
 
+/** A fact about the case and where it came from (see `api/src/lib/case-indicators.ts`). */
+export type CaseIndicator = {
+  key: string
+  label: string
+  value: string
+  source: 'verified' | 'uploaded_unverified' | 'self_reported' | 'missing' | 'withheld'
+  sourceLabel: string
+  attention?: boolean
+}
+
 export type LeadQualityDetails = {
   qualityScore?: number
   readinessScore?: number
+  indicators?: CaseIndicator[]
   viabilityBreakdown?: {
     overall?: number
     liability?: number
@@ -625,14 +636,18 @@ export async function getLeadQuality(leadId: string): Promise<LeadQualityDetails
   const liability = Number(viability.liability || 0)
   const damages = Number(viability.damages || 0)
   const overall = Number(viability.overall ?? 0)
+  const indicators: CaseIndicator[] = Array.isArray(qualityDetails?.indicators) ? qualityDetails.indicators : []
+  // Older servers send no indicators; fall back to the damages score there only.
+  const damagesFallback = indicators.length === 0
   const strengths = [
     liability >= signals.liabilityStrongMin ? 'Liability signal is above routing threshold.' : null,
-    damages >= signals.damagesStrongMin ? 'Damages signal is strong enough for early review.' : null,
+    damagesFallback && damages >= signals.damagesStrongMin ? 'Damages signal is strong enough for early review.' : null,
     qualityDetails?.hotness?.level === 'hot' ? 'Recently submitted and should be reviewed quickly.' : null,
   ].filter(Boolean) as string[]
   const risks = [
     liability < signals.liabilityWeakMax ? 'Liability is not yet clearly established.' : null,
-    damages < signals.damagesWeakMax ? 'Damages support may be thin.' : null,
+    damagesFallback && damages < signals.damagesWeakMax ? 'Damages support may be thin.' : null,
+    ...indicators.filter((item) => item.attention).map((item) => `${item.label}: ${item.value}.`),
     qualityDetails?.sol?.isUrgent ? 'Statute of limitations timing needs attention.' : null,
     missingItems.length > 0 ? `${missingItems.length} requested document${missingItems.length === 1 ? '' : 's'} still missing.` : null,
   ].filter(Boolean) as string[]
@@ -640,6 +655,7 @@ export async function getLeadQuality(leadId: string): Promise<LeadQualityDetails
   return {
     qualityScore: normalizeScore(Number(qualityDetails?.qualityReports?.[0]?.qualityScore ?? overall)),
     readinessScore: normalizeScore(overall),
+    indicators,
     viabilityBreakdown: {
       overall,
       liability,

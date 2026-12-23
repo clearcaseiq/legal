@@ -2940,6 +2940,7 @@ describe('HTTP operations regressions', () => {
           damages: 88,
           overall: 84,
         },
+        indicators: expect.any(Array),
         evidenceChecklist: {
           required: [{ name: 'Medical Records', uploaded: true, critical: true }],
         },
@@ -2991,6 +2992,7 @@ describe('HTTP operations regressions', () => {
         assessment: {
           select: {
             id: true,
+            userId: true,
             claimType: true,
             venueState: true,
             venueCounty: true,
