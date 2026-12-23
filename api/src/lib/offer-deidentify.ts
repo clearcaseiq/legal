@@ -118,26 +118,65 @@ function claimantNames(assessment: Record<string, any>, facts: Record<string, an
     .filter((n) => n.length >= 2)
 }
 
-function scrubberFor(names: string[]) {
+/**
+ * Other people recorded on the case (parties, witnesses, adjusters). Their fields
+ * are withheld, but the narrative often names them too, so the names and each
+ * word of them are redacted from free text as well.
+ */
+const PERSON_LIST_KEYS = new Set(['parties', 'witnesses', 'passengers', 'defendants'])
+const PERSON_NAME_KEY_RE =
+  /^(witness|adjuster|driver|insured|passenger|owner|defendant|plaintiff|claimant|contact|person|party|other|policyholder|employer|supervisor)\w*name$/i
+
+function otherPersonNames(facts: Record<string, any>): string[] {
+  const found: string[] = []
+  const walk = (value: unknown, key: string, inPersonList: boolean) => {
+    if (typeof value === 'string') {
+      const lower = key.toLowerCase()
+      const nameKey = lower === 'name' || lower === 'fullname' || lower === 'firstname' || lower === 'lastname'
+      if ((inPersonList && (nameKey || PERSON_LIST_KEYS.has(lower))) || PERSON_NAME_KEY_RE.test(key)) found.push(value)
+      return
+    }
+    if (Array.isArray(value)) return value.forEach((item) => walk(item, key, inPersonList || PERSON_LIST_KEYS.has(key.toLowerCase())))
+    if (!value || typeof value !== 'object') return
+    for (const [inner, v] of Object.entries(value)) walk(v, inner, inPersonList)
+  }
+  for (const section of OFFER_FACT_SECTIONS) walk(facts[section], section, false)
+  return found.map((n) => n.trim()).filter((n) => n.length >= 2)
+}
+
+function scrubberFor(names: string[], others: string[] = []) {
+  const byLength = (a: string, b: string) => b.length - a.length
+  const pattern = (value: string, flags: string) => new RegExp(`(?<![A-Za-z])${escapeRegExp(value)}(?![A-Za-z])`, flags)
+  // Another person's name ("Will Park") is only redacted where capitalised, whole or word by
+  // word, so ordinary words in the story ("I will park") survive.
+  const capitalise = (w: string) => w.charAt(0).toUpperCase() + w.slice(1)
+  const words = others
+    .flatMap((name) => name.split(/[\s,]+/))
+    .map((w) => w.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, ''))
+    .filter((w) => w.length >= 3)
+  const otherForms = [...new Set([...others, ...words].map((n) => n.split(' ').map(capitalise).join(' ')))]
+  const replacements: Array<[RegExp, string]> = [
+    ...[...names].sort(byLength).map((n): [RegExp, string] => [pattern(n, 'gi'), '[Client]']),
+    ...otherForms.sort(byLength).map((n): [RegExp, string] => [pattern(n, 'g'), '[Name]']),
+  ]
   return <V>(text: V): V => {
     if (typeof text !== 'string' || !text) return text
     let out: string = text.replace(EMAIL_RE, '[email]').replace(PHONE_RE, '[phone]').replace(STREET_RE, '[address]')
-    for (const name of names) {
-      out = out.replace(new RegExp(`(?<![A-Za-z])${escapeRegExp(name)}(?![A-Za-z])`, 'gi'), '[Client]')
-    }
+    for (const [re, label] of replacements) out = out.replace(re, label)
     return out as V
   }
 }
 
 /** Scrubs the claimant's name, email and phone from text shown with an unaccepted offer (file names, labels). */
 export function offerTextScrubber(assessment: Record<string, any>) {
-  return scrubberFor(claimantNames(assessment, parseFacts(assessment.facts)))
+  const facts = parseFacts(assessment.facts)
+  return scrubberFor(claimantNames(assessment, facts), otherPersonNames(facts))
 }
 
 export function deidentifyAssessmentForOffer<T extends Record<string, any>>(assessment: T): T {
   const factsIsString = typeof assessment.facts === 'string'
   const source = parseFacts(assessment.facts)
-  const scrub = scrubberFor(claimantNames(assessment, source))
+  const scrub = scrubberFor(claimantNames(assessment, source), otherPersonNames(source))
 
   const clean = (value: unknown, section: string): unknown => {
     if (typeof value === 'string') return scrub(value)

@@ -99,6 +99,35 @@ describe('deidentifyAssessmentForOffer', () => {
     expect(out.facts.incident).toEqual({ date: '2026-08-01' })
   })
 
+  it('redacts other people named on the case from the story, not just their fields', () => {
+    const out = deidentifyAssessmentForOffer({
+      facts: {
+        incident: {
+          narrative: 'Rear-ended at a light. Witness Partia Canaryfield saw it; Canaryfield will testify. Adjuster Ada Quill called.',
+          parties: ['Partia Canaryfield'],
+        },
+        insurance: { carrierName: 'Acme Mutual', adjusterName: 'Ada Quill' },
+        liability: { witnesses: [{ name: 'Will Park', phone: '5551112222' }], notes: 'Will Park parked nearby. I will park there.' },
+      },
+    })
+    expect(out.facts.incident).toEqual({
+      narrative: 'Rear-ended at a light. Witness [Name] saw it; [Name] will testify. Adjuster [Name] called.',
+    })
+    expect(out.facts.insurance).toEqual({ carrierName: 'Acme Mutual' })
+    expect(out.facts.liability).toEqual({ notes: '[Name] parked nearby. I will park there.' })
+  })
+
+  it('does not treat provider, carrier or medication names as people', () => {
+    const out = deidentifyAssessmentForOffer({
+      facts: {
+        treatment: [{ type: 'er', providerName: 'County General', medicationName: 'Ibuprofen' }],
+        insurance: { carrierName: 'Acme Mutual' },
+        incident: { narrative: 'Taken to County General, given Ibuprofen; Acme Mutual called.' },
+      },
+    })
+    expect(out.facts.incident.narrative).toBe('Taken to County General, given Ibuprofen; Acme Mutual called.')
+  })
+
   it('keeps only metadata of evidence and files: no text, summaries, locations or download paths', () => {
     const out: any = deidentifyAssessmentForOffer({
       ...assessment(),
