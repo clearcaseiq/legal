@@ -28,6 +28,8 @@ vi.mock('../components/TurnstileWidget', async (importOriginal) => {
 })
 
 vi.mock('../lib/api-plaintiff', () => ({
+  getSubmitIdempotencyKey: vi.fn(() => 'test-submit-key-0001'),
+  clearSubmitIdempotencyKey: vi.fn(),
   createAssessment: vi.fn(async () => ({ id: 'a1' })),
   previewAssessmentValuation: vi.fn(async () => {
     throw new Error('offline')

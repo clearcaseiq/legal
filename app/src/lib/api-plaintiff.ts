@@ -196,10 +196,47 @@ export async function previewAssessmentValuation(payload: any): Promise<Assessme
   return data
 }
 
-export async function createAssessment(payload: any) {
+const SUBMIT_KEY_STORAGE = 'intake_submit_idempotency_key_v1'
+
+function randomSubmitKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * One key per intake draft, kept in storage so a retry after a timeout or a
+ * reload resolves to the case the first submit created rather than a second one.
+ */
+export function getSubmitIdempotencyKey(): string {
+  try {
+    const existing = localStorage.getItem(SUBMIT_KEY_STORAGE)
+    if (existing) return existing
+    const key = randomSubmitKey()
+    localStorage.setItem(SUBMIT_KEY_STORAGE, key)
+    return key
+  } catch {
+    return randomSubmitKey()
+  }
+}
+
+export function clearSubmitIdempotencyKey(): void {
+  try {
+    localStorage.removeItem(SUBMIT_KEY_STORAGE)
+  } catch {
+    /* ignore quota / private mode */
+  }
+}
+
+export async function createAssessment(payload: any, options: { idempotencyKey?: string } = {}) {
   apiDebug.log('createAssessment called with payload:', payload)
   try {
-    const { data } = await api.post('/v1/assessments', payload)
+    const { data } = await api.post(
+      '/v1/assessments',
+      payload,
+      options.idempotencyKey ? { headers: { 'Idempotency-Key': options.idempotencyKey } } : undefined,
+    )
     apiDebug.log('createAssessment success:', data)
     const assessmentId = extractAssessmentId(data)
     if (!assessmentId) {

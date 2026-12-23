@@ -7,7 +7,7 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { nameTokens, storedPlaintiffName } from '../lib/documentNameCheck'
 import { SMS_CONSENT_VERSION } from '../lib/smsConsent'
-import { createAssessment, predict, uploadEvidenceFile, processEvidenceFile, extractEvidenceData, analyzeCaseWithChatGPT, calculateSOL, createIntakeLead, updateIntakeLead, getIntakeLead, getEvidenceFiles, lookupZipCounties, checkContactDuplicates, type ContactDuplicateCheck, type IntakeLeadPayload } from '../lib/api-plaintiff'
+import { createAssessment, getSubmitIdempotencyKey, clearSubmitIdempotencyKey, predict, uploadEvidenceFile, processEvidenceFile, extractEvidenceData, calculateSOL, createIntakeLead, updateIntakeLead, getIntakeLead, getEvidenceFiles, lookupZipCounties, checkContactDuplicates, type ContactDuplicateCheck, type IntakeLeadPayload } from '../lib/api-plaintiff'
 import {
   deleteEvidenceFile,
   updateEvidenceFile,
@@ -1759,6 +1759,7 @@ export default function IntakeWizardQuick() {
     } catch {
       /* ignore */
     }
+    clearSubmitIdempotencyKey()
   }
 
   const discardDraftAndRestart = () => {
@@ -3122,7 +3123,7 @@ export default function IntakeWizardQuick() {
     try {
       const payload = buildAssessmentPayload(consents)
 
-      const id = await createAssessment(payload)
+      const id = await createAssessment(payload, { idempotencyKey: getSubmitIdempotencyKey() })
       if (!id || id === 'undefined' || id === 'null') {
         throw new Error('Assessment was created without a valid ID.')
       }
@@ -3142,11 +3143,11 @@ export default function IntakeWizardQuick() {
       })
       clearDraft()
       void syncLead({ assessmentId: id, status: 'completed' })
-      // Prediction and analysis are best-effort background work; the results page
-      // recomputes them. Swallow failures so they never surface as console errors
-      // during submission (guests can legitimately 401 on these endpoints).
+      // Prediction is best-effort background work; the results page recomputes it.
+      // Swallow failures so they never surface as console errors during submission
+      // (guests can legitimately 401 on this endpoint). The server starts the case
+      // analysis itself when the assessment is created.
       predict(id).catch(() => {})
-      analyzeCaseWithChatGPT(id).catch(() => {})
       const failedUploads = await uploadPendingEvidence(id)
       if (failedUploads.length > 0) {
         // Stay on this step so the user can retry or knowingly continue without the documents.

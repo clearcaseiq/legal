@@ -19,6 +19,8 @@ import IntakeWizardQuick from './IntakeWizardQuick'
 const TREATMENT_ANSWER = en.intake.treatment_er
 
 vi.mock('../lib/api-plaintiff', () => ({
+  getSubmitIdempotencyKey: vi.fn(() => 'test-submit-key-0001'),
+  clearSubmitIdempotencyKey: vi.fn(),
   createAssessment: vi.fn(async () => ({ id: 'a1' })),
   // Requested when the claimant reaches the consent step. Rejecting is the
   // realistic offline case, and the wizard must show no figure rather than

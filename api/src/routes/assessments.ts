@@ -41,6 +41,12 @@ import { findOrCreateIntakeUser } from '../lib/intake-account'
 import { plaintiffContextFromIntake, updateClaimantContact } from '../lib/claimant-contact'
 import { normalizeSmsConsentLocale, recordSmsConsent } from '../lib/sms-consent'
 import { analyzeCaseWithChatGPT, CaseAnalysisRequest } from '../services/chatgpt'
+import {
+  IDEMPOTENCY_HEADER,
+  assessmentCreationKey,
+  isCreationKeyConflict,
+  parseIdempotencyKey,
+} from '../lib/assessment-idempotency'
 import { startAssessmentRouting } from '../lib/assessment-routing'
 import { generateSceneImageForAssessment } from '../services/incident-scene'
 import { buildCaseCommandCenter } from '../lib/case-command-center'
@@ -191,6 +197,10 @@ router.post('/preview', intakeLimiter, optionalAuthMiddleware, async (req: AuthR
 // Create new assessment
 router.post('/', optionalAuthMiddleware, async (req: AuthRequest, res) => {
   try {
+    const idempotency = parseIdempotencyKey(req.headers[IDEMPOTENCY_HEADER])
+    if (!idempotency.ok) {
+      return res.status(400).json({ error: idempotency.error, code: 'invalid_idempotency_key' })
+    }
     const parsed = AssessmentWrite.safeParse(req.body)
     if (!parsed.success) {
       return res.status(400).json({ 
@@ -213,18 +223,66 @@ router.post('/', optionalAuthMiddleware, async (req: AuthRequest, res) => {
     }
 
     const claimant = claimantUser(req)
-    const assessment = await prisma.assessment.create({
-      data: {
-        userId: claimant?.id, // Associate with user if logged in
-        claimType: parsed.data.claimType,
-        venueState: parsed.data.venue.state,
-        venueCounty: parsed.data.venue.county ?? null,
-        status: 'DRAFT',
-        facts: serializeCaseFacts(enrichedFacts),
-        lastWriteSource: 'web',
-        ...caseOriginFromIp(req.ip),
+    const creationKey = idempotency.key ? assessmentCreationKey(idempotency.key, claimant?.id) : null
+
+    // A retry, double click or concurrent submit of the same intake gets the case
+    // the first request created. None of the side effects below run again.
+    const replay = async (existingId: string) => {
+      const existing = await prisma.assessment.findUnique({
+        where: { id: existingId },
+        select: { id: true, userId: true, status: true, createdAt: true, referenceCode: true },
+      })
+      if (!existing) return res.status(409).json({ error: 'Submission conflict. Please try again.', code: 'idempotency_conflict' })
+      // A guest case later claimed by an account is no longer the guest's to replay.
+      if ((existing.userId ?? null) !== (claimant?.id ?? null)) {
+        return res.status(409).json({ error: 'This submission key was already used.', code: 'idempotency_key_reused' })
       }
-    })
+      let claimToken: string | null = null
+      if (!claimant) {
+        try {
+          claimToken = createClaimToken(existing.id)
+        } catch (tokenError) {
+          logger.warn('Failed to mint claim token for replayed guest case', { assessmentId: existing.id, error: tokenError })
+        }
+      }
+      logger.info('Assessment create replayed', { assessmentId: existing.id })
+      res.set('Idempotent-Replayed', 'true')
+      return res.json({
+        assessment_id: existing.id,
+        reference_code: existing.referenceCode ?? (await assignReferenceCode(existing.id)),
+        status: existing.status,
+        created_at: existing.createdAt,
+        ...(claimToken ? { claim_token: claimToken } : {}),
+      })
+    }
+
+    if (creationKey) {
+      const prior = await prisma.assessment.findUnique({ where: { creationKey }, select: { id: true } })
+      if (prior) return replay(prior.id)
+    }
+
+    let assessment
+    try {
+      assessment = await prisma.assessment.create({
+        data: {
+          userId: claimant?.id, // Associate with user if logged in
+          claimType: parsed.data.claimType,
+          venueState: parsed.data.venue.state,
+          venueCounty: parsed.data.venue.county ?? null,
+          status: 'DRAFT',
+          facts: serializeCaseFacts(enrichedFacts),
+          lastWriteSource: 'web',
+          ...(creationKey ? { creationKey } : {}),
+          ...caseOriginFromIp(req.ip),
+        }
+      })
+    } catch (createError) {
+      if (creationKey && isCreationKeyConflict(createError)) {
+        const winner = await prisma.assessment.findUnique({ where: { creationKey }, select: { id: true } })
+        if (winner) return replay(winner.id)
+      }
+      throw createError
+    }
 
     logger.info('Assessment created', { assessmentId: assessment.id, claimType: assessment.claimType })
 

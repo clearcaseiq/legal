@@ -259,6 +259,10 @@ model Assessment {
   // caller (always paired with a contact fact — the code alone is not proof of
   // identity). Nullable so legacy rows load before the backfill assigns one.
   referenceCode String? @unique
+  // SHA-256 of the submitter scope and the client's Idempotency-Key, so a retried
+  // or concurrent submit of the same intake resolves to this case instead of a
+  // second one. Null for cases created without a key.
+  creationKey   String? @unique
   // Attorney-chosen caption, conventionally "Plaintiff v. Defendant". Free text
   // because no defendant name is captured anywhere in intake, so the caption
   // cannot be assembled from stored data. Null means fall back to the derived

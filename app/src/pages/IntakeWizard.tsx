@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { testAuth } from '../lib/api'
-import { createAssessment, updateAssessment, predict, getAssessment, getEvidenceFiles, analyzeCaseWithChatGPT, getSolRules, uploadEvidenceFile, processEvidenceFile } from '../lib/api-plaintiff'
+import { createAssessment, updateAssessment, predict, getAssessment, getEvidenceFiles, getSolRules, uploadEvidenceFile, processEvidenceFile } from '../lib/api-plaintiff'
 import { validateAssessmentSubmission } from '../lib/intakeValidation'
 import type { AssessmentWrite, JurisdictionIntelligence, PlaintiffContext, ExpectationCheck } from '../lib/schemas'
 import { ChevronRight, Info } from 'lucide-react'
@@ -775,11 +775,7 @@ export default function IntakeWizard() {
       } catch (e) {
         console.error('Prediction after intake failed', e)
       }
-
-      console.log('Starting ChatGPT analysis for assessment:', id)
-      analyzeCaseWithChatGPT(id!).catch(error => {
-        console.error('ChatGPT analysis failed:', error)
-      })
+      // The server starts the case analysis itself on create and on update.
     } catch (error: any) {
       console.error('Submission error:', error)
       console.error('Error details:', {
