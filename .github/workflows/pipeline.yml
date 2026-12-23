@@ -36,6 +36,7 @@ on:
 permissions:
   id-token: write
   contents: read
+  statuses: read
 
 env:
   AWS_REGION: us-east-1
@@ -255,6 +256,23 @@ jobs:
       app-dir: ${{ steps.targets.outputs.app-dir }}
       target-group-arn: ${{ steps.targets.outputs.target-group-arn }}
     steps:
+      # An approval was once given before QA verification had run. The reviewer's
+      # click is not evidence that QA passed, so the commit itself must carry it:
+      # whoever runs the QA verification posts `qa/security-verification` =
+      # success on this SHA, linking the results, and only then can the rollout
+      # proceed. The environment's required reviewer (self-review disabled) is
+      # the second person who checks that link.
+      - name: Require QA verification of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/status" \
+            --jq '[.statuses[] | select(.context == "qa/security-verification")][0].state // "missing"')
+          echo "qa/security-verification on ${{ github.sha }}: $state"
+          if [ "$state" != "success" ]; then
+            echo "::error::Production needs a successful qa/security-verification status on ${{ github.sha }}."
+            exit 1
+          fi
       - name: Resolve production targets
         id: targets
         run: |
