@@ -46,6 +46,7 @@ describe('a firm correcting its client contact details', () => {
       assessmentId: 'asm-1',
       assignedAttorneyId: ATTORNEY_ID,
       assignmentType: 'assigned',
+      routingLocked: true,
     } as any)
     vi.mocked(prisma.attorney.findUnique).mockResolvedValue({ lawFirmId: 'firm-1' } as any)
     vi.mocked(prisma.assessment.findUnique).mockResolvedValue({

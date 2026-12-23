@@ -223,13 +223,68 @@ describe('canReadAssessment', () => {
     expect(result.allowed).toBe(true)
   })
 
-  it('allows the attorney the case was assigned to', async () => {
+  it('allows the attorney holding the case', async () => {
     vi.mocked(prisma.assessment.findUnique).mockResolvedValue(
-      assessment({ leadSubmission: { assignedAttorneyId: 'att-1', assignmentType: 'exclusive', status: 'retained' } }) as any,
+      assessment({ leadSubmission: { assignedAttorneyId: 'att-1', assignmentType: 'exclusive', status: 'retained', routingLocked: true } }) as any,
     )
     vi.mocked(prisma.attorney.findFirst).mockResolvedValue({ id: 'att-1', lawFirmId: 'firm-1' } as any)
 
     const result = await canReadAssessment('assess-1', { id: 'user-att', email: 'a@f.com' })
+
+    expect(result.allowed).toBe(true)
+  })
+
+  // Routing assigns the lead and stamps the firm when it offers the case, and a
+  // decline or expiry clears neither.
+  it('refuses the attorney routing assigned while the case is unlocked (pending, declined or expired offer)', async () => {
+    vi.mocked(prisma.assessment.findUnique).mockResolvedValue(
+      assessment({ leadSubmission: { assignedAttorneyId: 'att-1', assignmentType: 'shared', status: 'submitted', routingLocked: false } }) as any,
+    )
+    vi.mocked(prisma.attorney.findFirst).mockResolvedValue({ id: 'att-1', lawFirmId: 'firm-1' } as any)
+    vi.mocked(prisma.introduction.findFirst).mockResolvedValue(null)
+
+    const result = await canReadAssessment('assess-1', { id: 'user-att', email: 'a@f.com' })
+
+    expect(result.allowed).toBe(false)
+  })
+
+  it('refuses members of the firm routing stamped on an unlocked case', async () => {
+    vi.mocked(prisma.assessment.findUnique).mockResolvedValue(
+      assessment({ lawFirmId: 'firm-1', leadSubmission: { assignedAttorneyId: 'att-1', assignmentType: 'shared', status: 'submitted', routingLocked: false } }) as any,
+    )
+    vi.mocked(prisma.attorney.findFirst).mockResolvedValue({ id: 'att-colleague', lawFirmId: 'firm-1' } as any)
+    vi.mocked(prisma.firmMember.findMany).mockResolvedValue([{ lawFirmId: 'firm-1' }] as any)
+    vi.mocked(prisma.introduction.findFirst).mockResolvedValue(null)
+
+    const result = await canReadAssessment('assess-1', { id: 'user-colleague', email: 'c@f.com' })
+
+    expect(result.allowed).toBe(false)
+  })
+
+  it('refuses a firm whose stale stamp outlived a rival firm accepting the case', async () => {
+    vi.mocked(prisma.assessment.findUnique).mockResolvedValue(
+      assessment({ lawFirmId: 'firm-1', leadSubmission: { assignedAttorneyId: 'att-rival', assignmentType: 'exclusive', status: 'contacted', routingLocked: true } }) as any,
+    )
+    vi.mocked(prisma.attorney.findFirst).mockResolvedValue({ id: 'att-colleague', lawFirmId: 'firm-1' } as any)
+    vi.mocked(prisma.firmMember.findMany).mockResolvedValue([{ lawFirmId: 'firm-1' }] as any)
+    vi.mocked(prisma.introduction.findFirst).mockResolvedValue(null)
+    vi.mocked(prisma.attorney.count).mockResolvedValue(0)
+
+    const result = await canReadAssessment('assess-1', { id: 'user-colleague', email: 'c@f.com' })
+
+    expect(result.allowed).toBe(false)
+  })
+
+  it('allows members of the firm holding a locked case', async () => {
+    vi.mocked(prisma.assessment.findUnique).mockResolvedValue(
+      assessment({ lawFirmId: 'firm-1', leadSubmission: { assignedAttorneyId: 'att-1', assignmentType: 'exclusive', status: 'contacted', routingLocked: true } }) as any,
+    )
+    vi.mocked(prisma.attorney.findFirst).mockResolvedValue({ id: 'att-colleague', lawFirmId: 'firm-1' } as any)
+    vi.mocked(prisma.firmMember.findMany).mockResolvedValue([{ lawFirmId: 'firm-1' }] as any)
+    vi.mocked(prisma.introduction.findFirst).mockResolvedValue(null)
+    vi.mocked(prisma.attorney.count).mockResolvedValue(1)
+
+    const result = await canReadAssessment('assess-1', { id: 'user-colleague', email: 'c@f.com' })
 
     expect(result.allowed).toBe(true)
   })

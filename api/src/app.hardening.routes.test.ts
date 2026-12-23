@@ -370,6 +370,7 @@ describe('HTTP hardening regressions', () => {
       assessmentId: 'asm-1',
       assignedAttorneyId: 'attorney-profile-1',
       assignmentType: 'direct',
+      routingLocked: true,
     } as any)
     vi.mocked(prisma.prediction.findFirst).mockResolvedValue({ id: 'pred-7' } as any)
     vi.mocked(prisma.assessment.update).mockResolvedValue({ revision: 9, lawFirmId: 'firm-1' } as any)
@@ -424,6 +425,7 @@ describe('HTTP hardening regressions', () => {
       assessmentId: 'asm-1',
       assignedAttorneyId: 'attorney-profile-1',
       assignmentType: 'direct',
+      routingLocked: true,
     } as any)
     vi.mocked(prisma.prediction.findFirst).mockResolvedValue(null as any)
 

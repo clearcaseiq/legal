@@ -81,10 +81,12 @@ async function canAccessAssessment(
   // used to sit alongside the assignment check, and since "shared" is the default
   // every un-accepted lead in the table matched it for every caller. The
   // introduction check above already covers the attorney this case was routed to.
+  // Locked only: routing assigns the lead when it offers the case.
   const lead = await prisma.leadSubmission.findFirst({
     where: {
       assessmentId,
-      assignedAttorneyId: attorney.id
+      assignedAttorneyId: attorney.id,
+      routingLocked: true,
     }
   })
   if (lead) return true

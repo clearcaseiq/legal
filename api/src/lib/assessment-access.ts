@@ -63,7 +63,7 @@ export async function canAccessAssessment(
       userId: true,
       lawFirmId: true,
       user: { select: { email: true } },
-      leadSubmission: { select: { assignedAttorneyId: true, assignmentType: true, status: true } },
+      leadSubmission: { select: { assignedAttorneyId: true, assignmentType: true, status: true, routingLocked: true } },
     },
   })
   if (!assessment) return { allowed: false, status: 404, message: 'Assessment not found' }
@@ -125,9 +125,14 @@ export async function canAccessAssessment(
     }),
   ])
 
+  // The routing engine sets assignedAttorneyId and stamps the firm when it
+  // *offers* a case, and decline/expiry never clear either. Both only mean the
+  // case is held once it is locked, which acceptance, an attorney's own case
+  // and a signed retainer set and routing never does.
   const lead = assessment.leadSubmission
+  const held = !lead || lead.routingLocked === true
   if (attorney) {
-    if (lead?.assignedAttorneyId === attorney.id) return { allowed: true }
+    if (held && lead?.assignedAttorneyId === attorney.id) return { allowed: true }
     // Only an accepted relationship reaches the case itself. A pending offer is
     // reviewed through the attorney dashboard's de-identified lead preview;
     // these reads and writes serve the identified case, its documents and
@@ -143,7 +148,20 @@ export async function canAccessAssessment(
   // denormalized profile data and can outlive suspension/removal from the firm;
   // treating it as membership let a stale profile keep reading firm cases.
   const firmIds = new Set(memberships.map((m) => m.lawFirmId))
-  if (assessment.lawFirmId && firmIds.has(assessment.lawFirmId)) return { allowed: true }
+  if (held && assessment.lawFirmId && firmIds.has(assessment.lawFirmId)) {
+    // A stamp left by an offer to another firm survives a rival's acceptance.
+    if (!lead?.assignedAttorneyId) return { allowed: true }
+    const holderInFirm = await prisma.attorney.count({
+      where: {
+        id: lead.assignedAttorneyId,
+        OR: [
+          { lawFirmId: assessment.lawFirmId },
+          { firmMemberships: { some: { lawFirmId: assessment.lawFirmId, status: 'active' } } },
+        ],
+      },
+    })
+    if (holderInFirm > 0) return { allowed: true }
+  }
 
   return { allowed: false, status: 403, message: 'Not authorized to view this assessment' }
 }

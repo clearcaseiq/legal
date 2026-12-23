@@ -118,6 +118,7 @@ describe('pre-purchase claimant privacy (synthetic lead, pending offer)', () => 
   let introStatus: 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'EXPIRED' | null = 'PENDING'
   let assignmentType = 'exclusive'
   let assignedAttorneyId: string | null = null
+  let routed = false
 
   beforeEach(() => {
     resetUniversalPrismaMock()
@@ -125,6 +126,7 @@ describe('pre-purchase claimant privacy (synthetic lead, pending offer)', () => 
     introStatus = 'PENDING'
     assignmentType = 'exclusive'
     assignedAttorneyId = null
+    routed = false
     vi.mocked(prisma.attorney.findFirst).mockImplementation(async (args: any) => {
       const email = args?.where?.email
       if (email === 'attorney@example.com') return { id: 'attorney-record-1', email, isVerified: true, lawFirmId: null } as any
@@ -138,6 +140,8 @@ describe('pre-purchase claimant privacy (synthetic lead, pending offer)', () => 
       status: leadStatus,
       assignmentType,
       assignedAttorneyId: introStatus === 'ACCEPTED' ? 'attorney-record-1' : assignedAttorneyId,
+      // Acceptance is the only thing in this suite that locks the case, as in `claimCaseForAttorney`.
+      routingLocked: introStatus === 'ACCEPTED',
     }) as any)
     // By default the attorney holds a PENDING offer: routed, not yet accepted or paid.
     vi.mocked(prisma.introduction.findFirst).mockImplementation(async (args: any) => {
@@ -238,20 +242,73 @@ describe('pre-purchase claimant privacy (synthetic lead, pending offer)', () => 
     },
   )
 
-  it('keeps the pre-purchase preview commercially useful', async () => {
+  it('keeps the pre-purchase preview commercially useful without the claimant’s own words', async () => {
     const res = await request(app).get('/v1/attorney-dashboard/leads/lead-1').set('Authorization', 'Bearer attorney')
     const facts = JSON.parse(res.body.assessment.facts)
     expect(facts).toMatchObject({
       claimType: 'auto',
       venue: { state: 'CA', county: 'Los Angeles' },
-      incident: { date: '2026-11-02' },
+      incident: { date: '2026-11' },
       injuries: [{ bodyParts: [{ part: 'neck', severity: 'moderate' }] }],
-      treatment: [{ type: 'physical_therapy', provider: 'County PT' }],
+      treatment: [{ type: 'physical_therapy' }],
       liability: { fault: 'other_driver' },
-      insurance: { carrierName: 'Acme Mutual', policy_limit: 30000 },
+      insurance: { policy_limit: 30000 },
       damages: { med_charges: 7500 },
     })
-    expect(facts.incident.narrative).toContain('rear_end')
+    expect(facts.incident.narrative).toBeUndefined()
+    expect(res.body.assessment.prePurchaseSummary).toMatchObject({
+      headline: 'Auto · Los Angeles County, CA',
+      injuries: { overallSeverity: 'moderate', bodyParts: [{ part: 'neck', severity: 'moderate' }] },
+      treatment: { types: ['physical_therapy'] },
+      damages: { medicalCharges: '$5k–$10k' },
+      insurance: { policyLimit: '$30,000' },
+    })
+  })
+
+  it('an adversarial story reaches no unaccepted response: unknown, lowercase and misspelled names, minors, employers, handles', async () => {
+    const story = [
+      'jordan synthetic here, sometimes spelled Jordon Synthetik.',
+      'Thaddeus Quorrington saw it. My daughter Mabel Canarychild (7) attends Canary Elementary.',
+      'I work at Canaryworks Logistics. Reach me at @jordan_canary_ig or facebook.com/jordan.canary.7,',
+      'jordan.s+canary@example.test, 555.010.0123, +1 555 010 0125. I live at 88 Canary Ridge Rd Apt 4B.',
+    ].join(' ')
+    const facts = {
+      ...syntheticFacts(),
+      incident: { date: '2026-11-02', narrative: story, timeline: [{ label: 'Called Thaddeus Quorrington', order: 1 }] },
+      injuries: [{ description: 'moderate', otherDescription: 'Quorrington bumper', minor: { name: 'Mabel Canarychild', school: 'Canary Elementary', age: 7 } }],
+      liability: { fault: 'other_driver', deep: { nested: { ref: 'pn-99887766', plate: '8cny123', who: 'quorrington' } } },
+    }
+    vi.mocked(prisma.leadSubmission.findFirst).mockImplementation(async (args: any) =>
+      !JSON.stringify(args?.where ?? {}).includes('attorney-record-1')
+        ? null
+        : ({
+            id: 'lead-1',
+            assessmentId: 'asm-1',
+            status: 'submitted',
+            submittedAt: new Date('2026-12-20T00:00:00Z'),
+            evidenceChecklist: null,
+            sourceDetails: null,
+            assessment: {
+              id: 'asm-1', claimType: 'auto', venueState: 'CA', venueCounty: 'Los Angeles', caseName: 'Synthetic v. Quorrington',
+              facts: JSON.stringify(facts),
+              files: [{ originalName: 'Mabel Canarychild school note.pdf', mimetype: 'application/pdf', createdAt: new Date('2026-12-20T00:00:00Z') }],
+            },
+            conflictChecks: [],
+            qualityReports: [],
+          }) as any,
+    )
+    for (const path of ['', '/quality']) {
+      const res = await request(app).get(`/v1/attorney-dashboard/leads/lead-1${path}`).set('Authorization', 'Bearer attorney')
+      expect(res.status).toBe(200)
+      const needles = [/synthetic(?!_)/i, /synthetik/i, /quorrington/i, /canarychild/i, /canary elementary/i, /canaryworks/i, /jordan_canary/i, /facebook\.com/i, /jordan\.s\+canary/i, /555[\s.-]?010/, /canary ridge/i, /99887766/, /8cny123/i]
+      const leakedAt = (value: unknown, at: string): string[] =>
+        typeof value === 'string'
+          ? needles.filter((n) => n.test(value)).map((n) => `${at} ${n}`)
+          : value && typeof value === 'object'
+            ? Object.entries(value).flatMap(([k, v]) => leakedAt(k === 'facts' && typeof v === 'string' ? JSON.parse(v) : v, `${at}.${k}`))
+            : []
+      expect(leakedAt(res.body, path || 'detail')).toEqual([])
+    }
   })
 
   it.each(['DECLINED', 'EXPIRED'] as const)('a %s offer confers no access at all', async (status) => {
@@ -310,7 +367,9 @@ describe('pre-purchase claimant privacy (synthetic lead, pending offer)', () => 
         const where = JSON.stringify(args?.where ?? {})
         if (where.includes('"assignedAttorney":{"lawFirmId"')) {
           if (!where.includes('"lawFirmId":"firm-1"') || !introStatus) return null
-          // Neither assigned nor firm-stamped until accepted: only the offer term can match.
+          // `routed`: assigned to attorney-record-1 and stamped to firm-1 at offer time, as the
+          // routing engine does; the row matches unless the query also demands the lock.
+          if (routed && introStatus !== 'ACCEPTED') return where.includes('"routingLocked":true') ? null : ({ id: 'lead-1' } as any)
           if (!where.includes('"introductions"')) return introStatus === 'ACCEPTED' ? ({ id: 'lead-1' } as any) : null
           const acceptedOnly = where.includes('"status":"ACCEPTED"')
           return !acceptedOnly || introStatus === 'ACCEPTED' ? ({ id: 'lead-1' } as any) : null
@@ -350,6 +409,43 @@ describe('pre-purchase claimant privacy (synthetic lead, pending offer)', () => 
       leadStatus = 'contacted'
       const res = await request(app).get('/v1/attorney-dashboard/leads/lead-1/evidence').set('Authorization', 'Bearer firmadmin')
       expect(res.status).not.toBe(403)
+    })
+
+    describe('in the state routing leaves: offeree assigned, firm stamped, case unlocked', () => {
+      const IDENTIFIED = ['evidence', 'medical-chronology', 'insurance', 'case-contacts', 'notes', 'case-file', 'client-invite', 'intelligence', 'command-center']
+      beforeEach(() => {
+        routed = true
+        assignedAttorneyId = 'attorney-record-1'
+        vi.mocked(prisma.assessment.findUnique).mockImplementation(async () => ({
+          id: 'asm-1', userId: 'claimant-1', lawFirmId: 'firm-1', user: { email: 'claimant@example.com' },
+          leadSubmission: { assignedAttorneyId: 'attorney-record-1', assignmentType: 'shared', status: 'submitted', routingLocked: false },
+        }) as any)
+      })
+
+      it.each(['PENDING', 'DECLINED', 'EXPIRED'] as const)('the assigned attorney with a %s offer cannot open the identified case', async (status) => {
+        introStatus = status
+        for (const path of IDENTIFIED) {
+          const res = await request(app).get(`/v1/attorney-dashboard/leads/lead-1/${path}`).set('Authorization', 'Bearer attorney')
+          expect(res.status, `GET ${path}`).toBe(403)
+          expect(leaksIdentity(res.body)).toEqual([])
+        }
+        const asm = await request(app).get('/v1/assessments/asm-1').set('Authorization', 'Bearer attorney')
+        expect(asm.status).toBe(403)
+      })
+
+      it.each(['firmadmin', 'firmstaff'])('a %s at the stamped firm cannot open the identified case', async (caller) => {
+        for (const path of IDENTIFIED) {
+          const res = await request(app).get(`/v1/attorney-dashboard/leads/lead-1/${path}`).set('Authorization', `Bearer ${caller}`)
+          expect(res.status, `${caller} GET ${path}`).toBe(403)
+          expect(leaksIdentity(res.body)).toEqual([])
+        }
+      })
+
+      it('the pending offer itself stays reviewable, de-identified', async () => {
+        const res = await request(app).get('/v1/attorney-dashboard/leads/lead-1').set('Authorization', 'Bearer attorney')
+        expect(res.status).toBe(200)
+        expect(leaksIdentity(res.body)).toEqual([])
+      })
     })
 
     it('staff of an unrelated firm are refused even after acceptance', async () => {

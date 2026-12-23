@@ -44,10 +44,16 @@ export async function resolveRequestAttorneyId(
   return attorney?.id ?? null
 }
 
-/** OR-clause for queries rooted at `LeadSubmission`. */
+/**
+ * OR-clause for queries rooted at `LeadSubmission`.
+ *
+ * Routing sets `assignedAttorneyId` when it offers a case and decline/expiry
+ * never clear it, so assignment names the holder only once acceptance (or the
+ * attorney's own case) has locked the lead. An open offer is the second term.
+ */
 export function leadAccessOr(attorneyId: string): any[] {
   return [
-    { assignedAttorneyId: attorneyId },
+    { assignedAttorneyId: attorneyId, routingLocked: true },
     {
       assessment: {
         introductions: { some: { attorneyId, status: { notIn: [...TERMINAL_INTRO_STATUSES] } } },

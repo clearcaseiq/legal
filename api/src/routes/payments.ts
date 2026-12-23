@@ -261,11 +261,13 @@ async function canAccessInvoice(req: AuthRequest, invoice: any) {
   const attorney = await getAttorneyForUser(req)
   if (!attorney) return false
 
+  // A case the attorney holds: routing assigns at offer time, so assignment
+  // counts once locked, and an offer counts once accepted.
   const lead = assessment?.leadSubmission
-  if (lead?.assignedAttorneyId === attorney.id) return true
+  if (lead?.routingLocked === true && lead.assignedAttorneyId === attorney.id) return true
 
   const intro = await db.introduction.findFirst({
-    where: { assessmentId: invoice.assessmentId, attorneyId: attorney.id },
+    where: { assessmentId: invoice.assessmentId, attorneyId: attorney.id, status: 'ACCEPTED' },
     select: { id: true },
   })
 
