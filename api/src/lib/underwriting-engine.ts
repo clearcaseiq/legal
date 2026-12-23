@@ -647,8 +647,12 @@ export function calculateTreatmentQuality(input: UnderwritingInput): TreatmentRe
             : 10
 
   if (duration.basis === 'unknown') positives.push('Ongoing care reported; duration not recorded')
-  else if (treatmentDurationMonths > 0) positives.push(`${treatmentDurationMonths} month treatment profile`)
-  if (/pain management|epidural|injection|specialist|orthopedic|neurolog/.test(blob)) {
+  else if ((duration.months ?? 0) > 0) positives.push(`${duration.months} month treatment profile`)
+  else if (duration.ongoing) positives.push('Ongoing care under one month')
+  const specialistInTreatment = treatment.some((item: any) =>
+    /^(injection|specialist|pain_management|orthopedi(c|st)|neurolog(y|ist)|epidural)$/i.test(String(item?.type || '')),
+  )
+  if (specialistInTreatment || /pain management|epidural|injection|specialist|orthopedic|neurolog/.test(blob)) {
     score += 10
     positives.push('Specialist or pain-management care')
   }

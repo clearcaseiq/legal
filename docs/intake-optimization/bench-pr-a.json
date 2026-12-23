@@ -605,7 +605,7 @@
         "heuristicSeverity": "moderate (2.80)",
         "uwSeverity": "Developing 25",
         "valuationInjury": "SOFT_TISSUE",
-        "treatmentScore": 30,
+        "treatmentScore": 40,
         "documentationScore": 45,
         "medInputs": "8000",
         "futureAdj": 0,
@@ -613,18 +613,18 @@
         "generalDamages": 16000,
         "heuristicInjurySupported": 45000,
         "liabilityModifier": 0.85,
-        "treatmentModifier": 0.9,
+        "treatmentModifier": 0.95,
         "settlement": [
-          12000,
-          21000,
-          27000
+          13000,
+          22000,
+          29000
         ],
         "trial": [
-          26000,
-          88000
+          28000,
+          94000
         ],
         "tier": 1,
-        "caseStrength": 42,
+        "caseStrength": 43,
         "heuristicLevel": 2,
         "viabilityCausation": 0.69,
         "viabilityDamages": 0.83,

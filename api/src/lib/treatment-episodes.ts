@@ -117,72 +117,101 @@ export function treatmentCourses(facts: Record<string, any> | null | undefined):
   const courses: TreatmentCourse[] = []
   for (const entries of groups.values()) {
     const kind = kindOf(entries[0])
-    const base = { kind, ongoing: ONGOING.has(kind), provider: providerOf(entries[0]) }
-    const dated = entries
-      .map((entry) => ({ entry, ts: entryDate(entry) }))
-      .filter((item): item is { entry: Entry; ts: number } => item.ts !== null)
+    const provider = providerOf(entries[0])
+    const visits = entries
+      .flatMap((entry) => careTimestamps(entry).map((ts) => ({ entry, ts })))
       .sort((a, b) => a.ts - b.ts)
-    const undated = entries.filter((entry) => entryDate(entry) === null)
+    const undated = entries.filter((entry) => careTimestamps(entry).length === 0)
 
-    const spans: Entry[][] = []
+    const spans: { entries: Set<Entry>; stamps: number[] }[] = []
     let previous: number | null = null
-    for (const { entry, ts } of dated) {
-      if (previous === null || (ts - previous) / 86_400_000 > NEW_COURSE_GAP_DAYS) spans.push([])
-      spans[spans.length - 1].push(entry)
+    for (const { entry, ts } of visits) {
+      if (previous === null || (ts - previous) / 86_400_000 > NEW_COURSE_GAP_DAYS) spans.push({ entries: new Set(), stamps: [] })
+      spans[spans.length - 1].entries.add(entry)
+      spans[spans.length - 1].stamps.push(ts)
       previous = ts
     }
-    if (spans.length === 0) spans.push([])
-    spans[0].push(...undated)
+    if (spans.length === 0) spans.push({ entries: new Set(), stamps: [] })
+    for (const entry of undated) spans[0].entries.add(entry)
 
     for (const span of spans) {
-      const stamps = span.map(entryDate).filter((ts): ts is number => ts !== null)
+      const members = [...span.entries]
       courses.push({
-        ...base,
-        firstDate: stamps.length ? day(Math.min(...stamps)) : null,
-        lastDate: stamps.length ? day(Math.max(...stamps)) : null,
-        regions: [...new Set(span.map((entry) => entry.region).filter((r): r is string => typeof r === 'string' && !!r))],
-        entries: span.length,
+        kind,
+        // A record-derived entry is ongoing care when the record shows repeat visits.
+        ongoing: ONGOING.has(kind) || (kind === 'documented_care' && new Set(span.stamps).size >= 2),
+        provider,
+        firstDate: span.stamps.length ? day(span.stamps[0]) : null,
+        lastDate: span.stamps.length ? day(span.stamps[span.stamps.length - 1]) : null,
+        regions: [...new Set(members.map((entry) => entry.region).filter((r): r is string => typeof r === 'string' && !!r))],
+        entries: members.length,
       })
     }
   }
   return courses
 }
 
+/** Days covered by a set of [first, last] periods, counting overlaps once. */
+function coveredDays(periods: [number, number][]): number {
+  const sorted = [...periods].sort((a, b) => a[0] - b[0])
+  let total = 0
+  let current: [number, number] | null = null
+  for (const [start, end] of sorted) {
+    if (current && start <= current[1]) {
+      current[1] = Math.max(current[1], end)
+    } else {
+      if (current) total += current[1] - current[0]
+      current = [start, end]
+    }
+  }
+  if (current) total += current[1] - current[0]
+  return total / 86_400_000
+}
+
 export type TreatmentDuration = {
   /** Months of care when known; null when ongoing care is reported without a duration. */
   months: number | null
   basis: 'recorded' | 'dated' | 'unknown' | 'visits_only' | 'none'
+  /** Whether any ongoing care (as opposed to single visits) is on file. */
+  ongoing: boolean
 }
 
 /**
  * How long the claimant has been treated: a duration recorded on the case,
- * else the span of documented visit dates. Ongoing care with neither is
- * `unknown`, not an estimate; single visits alone are no ongoing treatment.
+ * else the days covered by dated courses of ongoing care, with overlapping
+ * courses counted once and the time between courses not counted. When some
+ * ongoing courses are dated and others are not, the dated total is a lower
+ * bound. Ongoing care with no dates at all is `unknown`, not an estimate;
+ * single visits alone are no ongoing treatment.
  */
 export function treatmentDuration(facts: Record<string, any> | null | undefined): TreatmentDuration {
-  const recorded = Number(facts?.treatmentProfile?.durationMonths || facts?.treatmentDurationMonths || 0)
-  if (recorded > 0) return { months: recorded, basis: 'recorded' }
+  const courses = treatmentCourses(facts)
+  const ongoingCourses = courses.filter((course) => course.ongoing)
+  const ongoing = ongoingCourses.length > 0
 
-  const care = (Array.isArray(facts?.treatment) ? facts!.treatment : []).filter(isCareEntry)
-  const stamps = [...new Set(care.flatMap(careTimestamps))]
-  if (stamps.length >= 2) {
-    const spanDays = (Math.max(...stamps) - Math.min(...stamps)) / 86_400_000
-    return { months: Math.min(12, Math.round(spanDays / 30.4)), basis: 'dated' }
+  const recorded = Number(facts?.treatmentProfile?.durationMonths || facts?.treatmentDurationMonths || 0)
+  if (recorded > 0) return { months: recorded, basis: 'recorded', ongoing: true }
+
+  const periods = ongoingCourses
+    .filter((course) => course.firstDate && course.lastDate && course.lastDate > course.firstDate)
+    .map((course): [number, number] => [Date.parse(course.firstDate!), Date.parse(course.lastDate!)])
+  if (periods.length > 0) {
+    return { months: Math.min(12, Math.round(coveredDays(periods) / 30.4)), basis: 'dated', ongoing }
   }
 
-  const courses = treatmentCourses(facts)
-  if (courses.some((course) => course.ongoing)) return { months: null, basis: 'unknown' }
-  if (courses.length > 0) return { months: 0, basis: 'visits_only' }
-  return { months: 0, basis: 'none' }
+  if (ongoing) return { months: null, basis: 'unknown', ongoing }
+  if (courses.length > 0) return { months: 0, basis: 'visits_only', ongoing }
+  return { months: 0, basis: 'none', ongoing }
 }
 
 /**
- * The duration band the engines score. Unknown duration scores at the lowest
- * band (at least some ongoing care), which is what is known, not what was
- * typical; callers label it as unrecorded.
+ * The duration band the engines score. Ongoing care of unknown or under a
+ * month's duration scores at the lowest band (some ongoing care), which is
+ * what is known; callers label it rather than print a month count.
  */
 export function scoringMonths(duration: TreatmentDuration): number {
-  return duration.months ?? 1
+  if (duration.ongoing) return Math.max(duration.months ?? 1, 1)
+  return duration.months ?? 0
 }
 
 export type CareReceived = 'treated' | 'not_treated' | 'unknown'
