@@ -68,6 +68,44 @@ Baseline: original benchmark commit `67b041b1` (same baseline as PR A). After: P
 - **Case strength drops about 9 points** for undocumented cases, through the documentation component.
 - **Unexpected impact:** none beyond the above. The verified pay stub case scores 10 rather than the baseline's 35 because the baseline also credited records and bills from answers.
 
+## Provenance states and terminology
+Every documentation item (`medicalRecords`, `medicalBills`, `diagnoses`, `policeReport`, `photos`, `wageProof`, `dailyImpact`) is in exactly one of four states. Labels come from `PROVENANCE_LABELS` in `underwriting-engine.ts` and are the only words any surface should use:
+
+| State | Label | Meaning | Credit |
+|---|---|---|---|
+| `verified` | Verified | A document is on file and its content was read and classified | Yes |
+| `uploaded_unverified` | Uploaded, not yet reviewed | A document is on file but has not been read yet | Yes, until recalculation reads it |
+| `self_reported` | Self-reported | Only the claimant's answer or figure supports it | No |
+| `missing` | Missing | Nothing supports it | No |
+
+**Who confirmed a verified item** (`confirmedBy`, labels in `CONFIRMATION_LABELS`):
+- `automated_extraction` ("read automatically"): text extraction and document classification found usable content of the right kind.
+- `attorney_review` ("reviewed by an attorney"): an attorney marked a supporting file reviewed (`POST /leads/:leadId/evidence/:fileId/review`, `EvidenceFile.isVerified`).
+- Neither one is authentication of the document. The platform does not authenticate documents, so no surface may say "authenticated" or imply that automated reading confirms a document is genuine.
+- Attorney review does not change the score. It changes only what the attorney sees.
+
+**Diagnoses:**
+- A diagnosis code read from the records (`clinical.icdCodes`) is `verified`.
+- A diagnosis the claimant named (intake diagnoses, fracture or TBI flags) is `self_reported`.
+- Records that are uploaded but not yet read make it `uploaded_unverified`.
+- No diagnosis state earns documentation points. How self-reported diagnoses affect valuation is a separate review.
+
+**Where these terms must be used:**
+- plaintiff assessment (Results page documentation checklist);
+- attorney pre-purchase preview and lead detail (the attorney-facing PR, stacked on this one);
+- Intelligent Lead packages;
+- the documentation inputs to qualification. The commercial-qualification analysis maps these and proposes using the states rather than the scores.
+
+## Dependency and merge order
+This PR is stacked on PR #32 (`fix/valuation-self-reported-docs`), whose base is an older `main` (`facea52d`). Proposed order:
+1. PR #34 (intake applicability). Independent of #32.
+2. PR #45 (treatment courses). Touches `underwriting-engine.ts`, `prediction.ts` and the benchmark harness.
+3. PR #32, rebased onto `main` after #34 and #45. Conflicts expected in `underwriting-engine.ts` (`calculateDocumentation` only).
+4. This PR, rebased onto the merged #32.
+5. The attorney-facing PR, which uses this PR's provenance states and labels.
+
+The integration branch applies them in this order. Its combined benchmark and test results are the basis for merge approval, not the per-PR results.
+
 ## 7. Backward compatibility and existing cases
 - No schema change. `documentation.provenance` is a new field in the underwriting output. Readers that ignore it are unaffected.
 - Stored predictions change on each case's next recalculation. Cases with readable uploads are unaffected.
