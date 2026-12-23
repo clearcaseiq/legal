@@ -1,0 +1,857 @@
+{
+  "core": [
+    [
+      "1",
+      "1 region, PT on it",
+      {
+        "regions": 1,
+        "entries": 2,
+        "courses": 2,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "moderate (2.00)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 30,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 12000,
+        "heuristicInjurySupported": 45000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.9,
+        "settlement": [
+          10000,
+          18000,
+          23000
+        ],
+        "trial": [
+          22000,
+          75000
+        ],
+        "tier": 1,
+        "caseStrength": 47,
+        "heuristicLevel": 2,
+        "viabilityCausation": 0.69,
+        "viabilityDamages": 0.83,
+        "attorneyAcceptance": 45
+      }
+    ],
+    [
+      "2",
+      "2 regions, PT on each",
+      {
+        "regions": 2,
+        "entries": 3,
+        "courses": 2,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "moderate (2.30)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 30,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 12000,
+        "heuristicInjurySupported": 45000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.9,
+        "settlement": [
+          10000,
+          18000,
+          23000
+        ],
+        "trial": [
+          22000,
+          75000
+        ],
+        "tier": 1,
+        "caseStrength": 47,
+        "heuristicLevel": 2,
+        "viabilityCausation": 0.69,
+        "viabilityDamages": 0.83,
+        "attorneyAcceptance": 45
+      }
+    ],
+    [
+      "3",
+      "3 regions, PT on each",
+      {
+        "regions": 3,
+        "entries": 4,
+        "courses": 2,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "moderate (2.55)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 30,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 12000,
+        "heuristicInjurySupported": 45000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.9,
+        "settlement": [
+          10000,
+          18000,
+          23000
+        ],
+        "trial": [
+          22000,
+          75000
+        ],
+        "tier": 1,
+        "caseStrength": 47,
+        "heuristicLevel": 2,
+        "viabilityCausation": 0.69,
+        "viabilityDamages": 0.83,
+        "attorneyAcceptance": 45
+      }
+    ],
+    [
+      "4",
+      "4 regions, PT on each",
+      {
+        "regions": 4,
+        "entries": 5,
+        "courses": 2,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "moderate (2.80)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 30,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 12000,
+        "heuristicInjurySupported": 45000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.9,
+        "settlement": [
+          10000,
+          18000,
+          23000
+        ],
+        "trial": [
+          22000,
+          75000
+        ],
+        "tier": 1,
+        "caseStrength": 47,
+        "heuristicLevel": 2,
+        "viabilityCausation": 0.69,
+        "viabilityDamages": 0.83,
+        "attorneyAcceptance": 45
+      }
+    ],
+    [
+      "5",
+      "5 regions, PT on each",
+      {
+        "regions": 5,
+        "entries": 6,
+        "courses": 2,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "severe (3.00)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 30,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 12000,
+        "heuristicInjurySupported": 125000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.9,
+        "settlement": [
+          10000,
+          18000,
+          23000
+        ],
+        "trial": [
+          22000,
+          75000
+        ],
+        "tier": 1,
+        "caseStrength": 47,
+        "heuristicLevel": 3,
+        "viabilityCausation": 0.76,
+        "viabilityDamages": 0.9,
+        "attorneyAcceptance": 45
+      }
+    ],
+    [
+      "6",
+      "6 regions, PT on each",
+      {
+        "regions": 6,
+        "entries": 7,
+        "courses": 2,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "severe (3.00)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 30,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 12000,
+        "heuristicInjurySupported": 125000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.9,
+        "settlement": [
+          10000,
+          18000,
+          23000
+        ],
+        "trial": [
+          22000,
+          75000
+        ],
+        "tier": 1,
+        "caseStrength": 47,
+        "heuristicLevel": 3,
+        "viabilityCausation": 0.76,
+        "viabilityDamages": 0.9,
+        "attorneyAcceptance": 45
+      }
+    ],
+    [
+      "6c",
+      "Control: 6 regions, no region treatment",
+      {
+        "regions": 6,
+        "entries": 1,
+        "courses": 1,
+        "durationMonths": "0 (visits_only)",
+        "heuristicSeverity": "severe (3.00)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 20,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 12000,
+        "heuristicInjurySupported": 125000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.85,
+        "settlement": [
+          9000,
+          17000,
+          22000
+        ],
+        "trial": [
+          21000,
+          72000
+        ],
+        "tier": 1,
+        "caseStrength": 45,
+        "heuristicLevel": 3,
+        "viabilityCausation": 0.76,
+        "viabilityDamages": 0.9,
+        "attorneyAcceptance": 45
+      }
+    ],
+    [
+      "7",
+      "Multiple minor injuries (5 regions, PT + chiro each, minor, <$2.5k, nothing documented)",
+      {
+        "regions": 5,
+        "entries": 11,
+        "courses": 3,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "severe (3.00)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 30,
+        "documentationScore": 45,
+        "medInputs": "3000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 7000,
+        "heuristicInjurySupported": 125000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.9,
+        "settlement": [
+          5000,
+          9000,
+          12000
+        ],
+        "trial": [
+          12000,
+          39000
+        ],
+        "tier": 1,
+        "caseStrength": 41,
+        "heuristicLevel": 3,
+        "viabilityCausation": 0.76,
+        "viabilityDamages": 0.9,
+        "attorneyAcceptance": 15
+      }
+    ],
+    [
+      "8",
+      "Single document-supported serious injury (lower back, coded herniation + MRI, $30k documented bills)",
+      {
+        "regions": 1,
+        "entries": 4,
+        "courses": 2,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "catastrophic (4.00)",
+        "uwSeverity": "Moderate 57",
+        "valuationInjury": "DISC_HERNIATION",
+        "treatmentScore": 40,
+        "documentationScore": 45,
+        "medInputs": "30000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 76000,
+        "heuristicInjurySupported": 350000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.95,
+        "settlement": [
+          55000,
+          98000,
+          127000
+        ],
+        "trial": [
+          124000,
+          413000
+        ],
+        "tier": 2,
+        "caseStrength": 66,
+        "heuristicLevel": 4,
+        "viabilityCausation": 0.81,
+        "viabilityDamages": 0.95,
+        "attorneyAcceptance": 90
+      }
+    ],
+    [
+      "9",
+      "Duplicate entries: one PT course + one MRI entered on 4 regions",
+      {
+        "regions": 4,
+        "entries": 10,
+        "courses": 2,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "severe (3.35)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 40,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 12000,
+        "heuristicInjurySupported": 125000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.95,
+        "settlement": [
+          10000,
+          19000,
+          24000
+        ],
+        "trial": [
+          23000,
+          78000
+        ],
+        "tier": 1,
+        "caseStrength": 48,
+        "heuristicLevel": 3,
+        "viabilityCausation": 0.76,
+        "viabilityDamages": 0.9,
+        "attorneyAcceptance": 45
+      }
+    ],
+    [
+      "10",
+      "Unknown treatment (no first-care or treatment answers)",
+      {
+        "regions": 4,
+        "entries": 0,
+        "courses": 0,
+        "durationMonths": "0 (none)",
+        "heuristicSeverity": "moderate (2.60)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 10,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 12000,
+        "heuristicInjurySupported": 45000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.8,
+        "settlement": [
+          9000,
+          16000,
+          20000
+        ],
+        "trial": [
+          20000,
+          65000
+        ],
+        "tier": 1,
+        "caseStrength": 44,
+        "heuristicLevel": 2,
+        "viabilityCausation": 0.58,
+        "viabilityDamages": 0.72,
+        "attorneyAcceptance": 45
+      }
+    ],
+    [
+      "11",
+      "Future medical $5k-$25k as sent today",
+      {
+        "regions": 2,
+        "entries": 3,
+        "courses": 2,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "moderate (2.30)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 30,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 6000,
+        "heuristicFuture": 0,
+        "generalDamages": 21000,
+        "heuristicInjurySupported": 45000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.9,
+        "settlement": [
+          17000,
+          31000,
+          40000
+        ],
+        "trial": [
+          39000,
+          130000
+        ],
+        "tier": 2,
+        "caseStrength": 51,
+        "heuristicLevel": 2,
+        "viabilityCausation": 0.69,
+        "viabilityDamages": 0.83,
+        "attorneyAcceptance": 65
+      }
+    ],
+    [
+      "11c",
+      "Same, heuristic reading the corrected future-medical key",
+      {
+        "regions": 2,
+        "entries": 3,
+        "courses": 2,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "moderate (2.30)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 30,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 6000,
+        "heuristicFuture": 15000,
+        "generalDamages": 21000,
+        "heuristicInjurySupported": 45000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.9,
+        "settlement": [
+          17000,
+          31000,
+          40000
+        ],
+        "trial": [
+          39000,
+          130000
+        ],
+        "tier": 2,
+        "caseStrength": 51,
+        "heuristicLevel": 2,
+        "viabilityCausation": 0.69,
+        "viabilityDamages": 0.83,
+        "attorneyAcceptance": 65
+      }
+    ],
+    [
+      "12",
+      "Future medical $5k-$25k with surgery recommended",
+      {
+        "regions": 2,
+        "entries": 6,
+        "courses": 2,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "severe (3.50)",
+        "uwSeverity": "Developing 35",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 30,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 12000,
+        "heuristicFuture": 0,
+        "generalDamages": 30000,
+        "heuristicInjurySupported": 125000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.9,
+        "settlement": [
+          25000,
+          44000,
+          57000
+        ],
+        "trial": [
+          56000,
+          185000
+        ],
+        "tier": 2,
+        "caseStrength": 44,
+        "heuristicLevel": 3,
+        "viabilityCausation": 0.76,
+        "viabilityDamages": 0.9,
+        "attorneyAcceptance": 15
+      }
+    ]
+  ],
+  "treatment": [
+    [
+      "A",
+      "PT for one region",
+      {
+        "regions": 4,
+        "entries": 2,
+        "courses": 2,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "moderate (2.80)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 30,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 12000,
+        "heuristicInjurySupported": 45000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.9,
+        "settlement": [
+          10000,
+          18000,
+          23000
+        ],
+        "trial": [
+          22000,
+          75000
+        ],
+        "tier": 1,
+        "caseStrength": 47,
+        "heuristicLevel": 2,
+        "viabilityCausation": 0.69,
+        "viabilityDamages": 0.83,
+        "attorneyAcceptance": 45
+      }
+    ],
+    [
+      "B",
+      "Same PT course entered on 4 regions",
+      {
+        "regions": 4,
+        "entries": 5,
+        "courses": 2,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "moderate (2.80)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 30,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 12000,
+        "heuristicInjurySupported": 45000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.9,
+        "settlement": [
+          10000,
+          18000,
+          23000
+        ],
+        "trial": [
+          22000,
+          75000
+        ],
+        "tier": 1,
+        "caseStrength": 47,
+        "heuristicLevel": 2,
+        "viabilityCausation": 0.69,
+        "viabilityDamages": 0.83,
+        "attorneyAcceptance": 45
+      }
+    ],
+    [
+      "C",
+      "Genuinely distinct episodes (PT, chiro, specialist, injection)",
+      {
+        "regions": 4,
+        "entries": 5,
+        "courses": 5,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "moderate (2.80)",
+        "uwSeverity": "Developing 25",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 30,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 16000,
+        "heuristicInjurySupported": 45000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.9,
+        "settlement": [
+          12000,
+          21000,
+          27000
+        ],
+        "trial": [
+          26000,
+          88000
+        ],
+        "tier": 1,
+        "caseStrength": 42,
+        "heuristicLevel": 2,
+        "viabilityCausation": 0.69,
+        "viabilityDamages": 0.83,
+        "attorneyAcceptance": 15
+      }
+    ],
+    [
+      "D",
+      "MRI only, no treatment duration",
+      {
+        "regions": 4,
+        "entries": 1,
+        "courses": 0,
+        "durationMonths": "0 (none)",
+        "heuristicSeverity": "moderate (2.60)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 30,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 12000,
+        "heuristicInjurySupported": 45000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.9,
+        "settlement": [
+          10000,
+          18000,
+          23000
+        ],
+        "trial": [
+          22000,
+          75000
+        ],
+        "tier": 1,
+        "caseStrength": 47,
+        "heuristicLevel": 2,
+        "viabilityCausation": 0.69,
+        "viabilityDamages": 0.83,
+        "attorneyAcceptance": 45
+      }
+    ],
+    [
+      "E",
+      "Surgery recommended, not performed",
+      {
+        "regions": 4,
+        "entries": 4,
+        "courses": 2,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "catastrophic (4.00)",
+        "uwSeverity": "Developing 35",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 30,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 12000,
+        "heuristicInjurySupported": 350000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.9,
+        "settlement": [
+          10000,
+          18000,
+          23000
+        ],
+        "trial": [
+          22000,
+          75000
+        ],
+        "tier": 1,
+        "caseStrength": 44,
+        "heuristicLevel": 4,
+        "viabilityCausation": 0.81,
+        "viabilityDamages": 0.95,
+        "attorneyAcceptance": 15
+      }
+    ],
+    [
+      "E2",
+      "Surgery tile selected, status question unanswered",
+      {
+        "regions": 4,
+        "entries": 3,
+        "courses": 2,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "moderate (2.80)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 30,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 12000,
+        "heuristicInjurySupported": 45000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.9,
+        "settlement": [
+          10000,
+          18000,
+          23000
+        ],
+        "trial": [
+          22000,
+          75000
+        ],
+        "tier": 1,
+        "caseStrength": 47,
+        "heuristicLevel": 2,
+        "viabilityCausation": 0.69,
+        "viabilityDamages": 0.83,
+        "attorneyAcceptance": 45
+      }
+    ],
+    [
+      "F",
+      "Surgery performed",
+      {
+        "regions": 4,
+        "entries": 4,
+        "courses": 2,
+        "durationMonths": "unknown (unknown)",
+        "heuristicSeverity": "catastrophic (4.00)",
+        "uwSeverity": "Moderate 50",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 40,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 20000,
+        "heuristicInjurySupported": 350000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.95,
+        "settlement": [
+          15000,
+          26000,
+          34000
+        ],
+        "trial": [
+          33000,
+          111000
+        ],
+        "tier": 2,
+        "caseStrength": 50,
+        "heuristicLevel": 4,
+        "viabilityCausation": 0.81,
+        "viabilityDamages": 0.95,
+        "attorneyAcceptance": 15
+      }
+    ],
+    [
+      "G",
+      "No treatment yet",
+      {
+        "regions": 4,
+        "entries": 0,
+        "courses": 0,
+        "durationMonths": "0 (none)",
+        "heuristicSeverity": "moderate (2.60)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 10,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 12000,
+        "heuristicInjurySupported": 45000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.8,
+        "settlement": [
+          9000,
+          16000,
+          20000
+        ],
+        "trial": [
+          20000,
+          65000
+        ],
+        "tier": 1,
+        "caseStrength": 44,
+        "heuristicLevel": 2,
+        "viabilityCausation": 0.58,
+        "viabilityDamages": 0.72,
+        "attorneyAcceptance": 45
+      }
+    ],
+    [
+      "H",
+      "Treatment status unknown",
+      {
+        "regions": 4,
+        "entries": 0,
+        "courses": 0,
+        "durationMonths": "0 (none)",
+        "heuristicSeverity": "moderate (2.60)",
+        "uwSeverity": "Soft Tissue 20",
+        "valuationInjury": "SOFT_TISSUE",
+        "treatmentScore": 10,
+        "documentationScore": 45,
+        "medInputs": "8000",
+        "futureAdj": 0,
+        "heuristicFuture": 0,
+        "generalDamages": 12000,
+        "heuristicInjurySupported": 45000,
+        "liabilityModifier": 0.85,
+        "treatmentModifier": 0.8,
+        "settlement": [
+          9000,
+          16000,
+          20000
+        ],
+        "trial": [
+          20000,
+          65000
+        ],
+        "tier": 1,
+        "caseStrength": 44,
+        "heuristicLevel": 2,
+        "viabilityCausation": 0.58,
+        "viabilityDamages": 0.72,
+        "attorneyAcceptance": 45
+      }
+    ]
+  ]
+}
