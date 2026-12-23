@@ -6745,14 +6745,16 @@ router.get('/leads/:leadId/quality', authMiddleware, async (req: any, res) => {
       venueCounty: lead.assessment.venueCounty,
     })
 
+    // The claimant's account id is read only to decide medical sharing; it is not sent.
+    const { userId: claimantUserId, ...assessmentForResponse } = lead.assessment
     const underwritingInput = await loadUnderwritingInput(lead.assessment.id)
-    const { canShareMedicalData } = buildMedicalSharingStatus({ userId: lead.assessment.userId, facts })
+    const { canShareMedicalData } = buildMedicalSharingStatus({ userId: claimantUserId, facts })
     const indicators = underwritingInput
       ? buildCaseIndicators(underwritingInput, { medicalShareable: canShareMedicalData })
       : []
 
     res.json({
-      lead,
+      lead: { ...lead, assessment: assessmentForResponse },
       qualityDetails: {
         // Still sent for older mobile builds; current clients show `indicators` instead.
         viabilityBreakdown: {
