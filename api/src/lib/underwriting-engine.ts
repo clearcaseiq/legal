@@ -4,6 +4,12 @@ import { analyzeTreatmentChronology, type ChronologyAnalysis } from './treatment
 import { careReceived, scoringMonths, treatmentDuration } from './treatment-episodes'
 import { getValuationCalibration, isIdentity, type ValuationCalibration } from './valuation-config'
 import { liabilityGrade, type LiabilityGrade } from './liability-grade'
+import {
+  CORROBORATION_REQUIRED,
+  reportedInjury,
+  unconfirmedNarrativeInjuries,
+  type NarrativeInjuryMention,
+} from './injury-classification'
 
 export type { LiabilityGrade } from './liability-grade'
 export type InjuryType =
@@ -29,16 +35,21 @@ export interface SeverityResult {
   score: number
   tier: string
   primaryInjury: InjuryType
-  /** Whether documented codes, rather than narrative text, set the injury. */
-  injurySource: 'narrative' | 'clinical_codes'
+  /** Whether documented codes, rather than the claimant's structured answers, set the injury. */
+  injurySource: 'claimant_reported' | 'clinical_codes'
   /**
    * The injury the settlement is priced at. Equal to `primaryInjury` except
-   * where an imaging-dependent diagnosis rests on narrative text alone, which
-   * prices at soft tissue until something objective says otherwise.
+   * where a diagnosis that needs support has no diagnosis code behind it,
+   * which prices at soft tissue until one is read from the records.
    */
   valuationInjury: InjuryType
-  /** What objectively supports the injury: codes, an imaging bill, or nothing. */
+  /**
+   * What supports the injury. Only 'coded' confirms it; 'imaging' means an
+   * imaging charge exists, which shows a scan happened, not its finding.
+   */
   injuryCorroboration: 'coded' | 'imaging' | 'none'
+  /** Injuries the narrative mentions that the structured answers do not; a prompt to ask, never valued. */
+  narrativeMentions: NarrativeInjuryMention[]
   /**
    * Procedures the claimant actually underwent, which is what earns the
    * non-economic premium. A surgery that was only recommended raises severity
@@ -269,33 +280,6 @@ const GENERAL_DAMAGES_MULTIPLIERS: Record<InjuryType, number> = {
   WRONGFUL_DEATH: 0,
 }
 
-/**
- * Diagnoses a claimant cannot make about themselves.
- *
- * A herniated disc is a reading of an MRI. Radiculopathy is a reading of an MRI
- * or an EMG. A brain injury is a clinical workup. Nobody knows they have any of
- * them because of how the injury felt, so when one of these appears only in
- * narrative text it is a claim about a diagnosis rather than the diagnosis.
- *
- * What that claim is worth here is not small. `getPrimaryInjury` matches
- * /herniation/ against the narrative; the word alone lifts the general-damages
- * multiple from 1.5x to 2.5x and the floor from $7,500 to $30,000. On a case
- * with $50,000 of billed treatment that is roughly $50,000 of estimate resting
- * on a word nobody checked.
- *
- * Fractures and deaths are deliberately absent. A broken bone is not in doubt
- * to the person who broke it, and a death is not in doubt at all, so gating
- * either would penalise claimants for describing something obvious.
- */
-const IMAGING_DEPENDENT_INJURIES = new Set<InjuryType>([
-  'DISC_BULGE',
-  'DISC_HERNIATION',
-  'RADICULOPATHY',
-  'SPINAL_CORD',
-  'TBI_MILD',
-  'TBI_MODERATE',
-  'TBI_SEVERE',
-])
 
 const VENUE_MODIFIERS: Record<string, number> = {
   'los angeles': 1.15,
@@ -359,23 +343,6 @@ function recordedInjections(facts: Record<string, any>) {
   ).length
 }
 
-/**
- * Injections as the narrative suggests them, capped at one.
- *
- * This used to count how many times the words "injection" or "epidural"
- * appeared in the prose, which counts mentions rather than procedures. A
- * claimant writing "I am scared of getting an injection and my doctor keeps
- * pushing an injection" scored as two injections — read literally, the two
- * mentions of a procedure they were declining.
- *
- * Prose can suggest that injections are part of the case. It cannot say how
- * many there were, and it routinely discusses ones that never happened, so it
- * is capped here and kept out of the settlement multiple entirely.
- */
-function narrativeInjections(facts: Record<string, any>) {
-  return /injection|epidural/i.test(String(facts?.incident?.narrative || '')) ? 1 : 0
-}
-
 /** The surgery status the claimant was asked for and answered. */
 function reportedSurgeryStatus(facts: Record<string, any>) {
   const treatment = Array.isArray(facts?.treatment) ? facts.treatment : []
@@ -383,38 +350,11 @@ function reportedSurgeryStatus(facts: Record<string, any>) {
   return explicit ? String(explicit) : ''
 }
 
+/** Surgery status from the claimant's answer only; prose about surgery is not a status. */
 function getSurgeryStatus(facts: Record<string, any>) {
-  const explicit = reportedSurgeryStatus(facts)
-  const narrative = String(facts?.incident?.narrative || '').toLowerCase()
-  if (explicit) return explicit
-  if (/surgery performed|surgery completed|had surgery|underwent surgery/.test(narrative)) return 'completed'
-  if (/surgery scheduled|surgery next week|need (to |ti )?get surgery|getting surgery/.test(narrative)) {
-    return 'scheduled'
-  }
-  if (/surgery recommended|recommended surgery/.test(narrative)) return 'recommended'
-  return ''
+  return reportedSurgeryStatus(facts)
 }
 
-function getPrimaryInjury(facts: Record<string, any>, blob: string): InjuryType {
-  const claimType = String(facts?.claimType || '').toLowerCase()
-  const injuries = Array.isArray(facts?.injuries) ? facts.injuries : []
-  const diagnoses = injuries.flatMap((injury: any) => Array.isArray(injury?.diagnoses) ? injury.diagnoses : [])
-  const diagnosisText = [...diagnoses, blob].join(' ').toLowerCase()
-
-  if (claimType === 'wrongful_death' || /wrongful death|fatal|deceased|death/.test(diagnosisText)) return 'WRONGFUL_DEATH'
-  if (/spinal cord|paraly/.test(diagnosisText)) return 'SPINAL_CORD'
-  if (/severe tbi|severe traumatic brain/.test(diagnosisText)) return 'TBI_SEVERE'
-  if (/moderate tbi|moderate traumatic brain/.test(diagnosisText)) return 'TBI_MODERATE'
-  if (/tbi|traumatic brain|concussion/.test(diagnosisText)) return 'TBI_MILD'
-  if (/fracture|broken bone|broken/.test(diagnosisText)) return 'BROKEN_BONE'
-  // Neuro radicular language (incl. Intelligent Question symptoms) — not bare headache→TBI.
-  if (/radiculopathy|radiating pain|nerve root|\bnumb(ness|ing)?\b|\btingl(e|ing)\b/.test(diagnosisText)) {
-    return 'RADICULOPATHY'
-  }
-  if (/herniation|herniated|disc herniation/.test(diagnosisText)) return 'DISC_HERNIATION'
-  if (/disc bulge|bulging disc|bulge/.test(diagnosisText)) return 'DISC_BULGE'
-  return 'SOFT_TISSUE'
-}
 
 export function calculateLiability(input: UnderwritingInput): LiabilityResult {
   const facts = input.facts
@@ -546,27 +486,21 @@ export function calculateLiability(input: UnderwritingInput): LiabilityResult {
 
 export function calculateSeverity(input: UnderwritingInput): SeverityResult {
   const facts = input.facts
-  const blob = textBlob(facts, input.evidenceFiles)
-  const narrativeInjury = getPrimaryInjury(facts, blob)
+  const claimantInjury = reportedInjury(facts)
   const clinicalCodes = analyzeClinicalCodes(facts?.clinical?.icdCodes, facts?.clinical?.cptCodes)
 
-  // Diagnosis codes come off the medical records, so they outrank keywords
-  // scraped from a narrative. They upgrade the injury but never downgrade it:
-  // a coded sprain does not disprove a herniation the treating physician
-  // described in a report we have not coded yet.
+  // Diagnosis codes come off the medical records, so they outrank what the
+  // claimant selected. They upgrade the injury but never downgrade it: a coded
+  // sprain does not disprove a fracture in a record we have not coded yet.
   const codedInjury = clinicalCodes.primaryInjuryType
-  const codesOutrankNarrative =
-    codedInjury !== null && INJURY_TYPE_RANK[codedInjury] > INJURY_TYPE_RANK[narrativeInjury]
-  const primaryInjury = codesOutrankNarrative ? codedInjury! : narrativeInjury
+  const codesOutrankReport =
+    codedInjury !== null && INJURY_TYPE_RANK[codedInjury] > INJURY_TYPE_RANK[claimantInjury]
+  const primaryInjury = codesOutrankReport ? codedInjury! : claimantInjury
 
   // Procedure codes are proof of the procedure. Fall back to them when the
-  // narrative never mentioned the surgery or injections the bills show.
+  // claimant did not answer the surgery question or list the injections.
   const surgeryStatus = getSurgeryStatus(facts) || (clinicalCodes.hasSurgery ? 'completed' : '')
-  const injectionCount = Math.max(
-    recordedInjections(facts),
-    narrativeInjections(facts),
-    clinicalCodes.hasInjection ? 1 : 0,
-  )
+  const injectionCount = Math.max(recordedInjections(facts), clinicalCodes.hasInjection ? 1 : 0)
 
   // The premium on the general-damages multiple is paid for an invasive course
   // of treatment, so it is owed to procedures that happened.
@@ -589,12 +523,11 @@ export function calculateSeverity(input: UnderwritingInput): SeverityResult {
     injections: Math.max(recordedInjections(facts), clinicalCodes.hasInjection ? 1 : 0),
   }
 
-  // What objectively supports the injury, for the diagnoses that need support.
-  // Narrative text cannot corroborate narrative text, which is why the loose
-  // /\bmri\b/ keyword `calculateTreatment` reads off the same blob is not
-  // accepted here: the claimant who names the diagnosis also names the scan.
-  // Only a diagnosis code off the records, or an advanced-imaging procedure
-  // code off the bills, counts.
+  // What supports the injury, for the diagnoses that need support. Only a
+  // diagnosis code read from the records (by extraction or an attorney) is
+  // corroboration. An imaging charge shows a scan happened, not what it found;
+  // it is reported as 'imaging' but does not confirm the diagnosis. Neither
+  // does a claimant-reported X-ray or an uploaded record that has not been read.
   const injuryCorroboration: SeverityResult['injuryCorroboration'] =
     codedInjury !== null && INJURY_TYPE_RANK[codedInjury] >= INJURY_TYPE_RANK[primaryInjury]
       ? 'coded'
@@ -602,22 +535,24 @@ export function calculateSeverity(input: UnderwritingInput): SeverityResult {
         ? 'imaging'
         : 'none'
 
-  // The claim stays on the case — an attorney should see what was reported, and
-  // the severity score still reflects it — but the money is priced at what is
-  // shown rather than what is said. Upload an MRI report or a coded bill and
-  // the estimate moves to the real tier.
-  const uncorroborated =
-    IMAGING_DEPENDENT_INJURIES.has(primaryInjury) && injuryCorroboration === 'none'
+  // The reported diagnosis stays on the case (an attorney should see what was
+  // reported, and the severity score still reflects it) but the money is priced
+  // at what is shown rather than what is said.
+  const uncorroborated = CORROBORATION_REQUIRED.has(primaryInjury) && injuryCorroboration !== 'coded'
   const valuationInjury: InjuryType = uncorroborated ? 'SOFT_TISSUE' : primaryInjury
 
   const factors: string[] = [primaryInjury.replace(/_/g, ' ').toLowerCase()]
-  if (codesOutrankNarrative) {
-    factors.push(`injury upgraded from ${narrativeInjury.replace(/_/g, ' ').toLowerCase()} by documented codes`)
+  if (codesOutrankReport) {
+    factors.push(`injury upgraded from ${claimantInjury.replace(/_/g, ' ').toLowerCase()} by documented codes`)
   }
   if (uncorroborated) {
     factors.push(
-      `${primaryInjury.replace(/_/g, ' ').toLowerCase()} reported but not confirmed by imaging or diagnosis codes; valued at soft tissue`,
+      `${primaryInjury.replace(/_/g, ' ').toLowerCase()} reported but not confirmed by diagnosis codes; valued at soft tissue`,
     )
+  }
+  const narrativeMentions = unconfirmedNarrativeInjuries(facts)
+  for (const mention of narrativeMentions) {
+    factors.push(`possible ${mention.injury.replace(/_/g, ' ').toLowerCase()} mentioned in the narrative; not used until the claimant confirms it`)
   }
   let score = ({
     SOFT_TISSUE: 20,
@@ -665,9 +600,10 @@ export function calculateSeverity(input: UnderwritingInput): SeverityResult {
     score: normalized,
     tier,
     primaryInjury,
-    injurySource: codesOutrankNarrative ? 'clinical_codes' : 'narrative',
+    injurySource: codesOutrankReport ? 'clinical_codes' : 'claimant_reported',
     valuationInjury,
     injuryCorroboration,
+    narrativeMentions,
     proceduresPerformed,
     clinicalCodes,
     factors,

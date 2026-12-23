@@ -54,10 +54,6 @@ export function calculateInjurySeverity(facts: any): SeverityScore {
   const treatmentTypes = Array.isArray(treatment)
     ? treatment.map((item: any) => `${item?.type || ''} ${item?.status || ''} ${item?.procedure || ''} ${item?.recommendation || ''}`.toLowerCase()).join(' ')
     : ''
-  const narrative = facts?.incident?.narrative?.toLowerCase() || ''
-  // Negation-aware matcher: "no fracture" / "denies loss of consciousness" no longer
-  // count as positive injury signals.
-  const nm = makeNarrativeMatcher(narrative)
   // Objective diagnosis/procedure codes extracted from uploaded records (neutral when absent).
   const codeAnalysis = analyzeClinicalCodes(facts?.clinical?.icdCodes, facts?.clinical?.cptCodes)
 
@@ -75,18 +71,10 @@ export function calculateInjurySeverity(facts: any): SeverityScore {
     }
   }
   
-  // Check for catastrophic indicators (level 4)
-  const catastrophicKeywords = ['death', 'deceased', 'fatal', 'permanent disability', 'paralyzed', 'coma', 'amputation', 'wrongful death']
-  if (nm.includesAny(catastrophicKeywords)) {
-    factors.push('Catastrophic injury indicators in narrative')
-    return {
-      level: 4,
-      score: 4,
-      label: 'catastrophic',
-      factors
-    }
-  }
-  
+  // Narrative wording is not a severity input: "fatal", "broken" or "paralyzed"
+  // in prose describe cars, other people and fears as often as the claimant's
+  // own diagnosis. Diagnoses reach severity through record codes below.
+
   // Check case type for severity hints
   if (facts?.claimType === 'wrongful_death') {
     factors.push('Wrongful death case type')
@@ -181,22 +169,6 @@ export function calculateInjurySeverity(facts: any): SeverityScore {
     score += 0.25
   }
   
-  // Check for severe injury keywords
-  const severeKeywords = ['surgery', 'surgical', 'hospitalization', 'hospitalized', 'fracture', 'broken', 'dislocation', 'herniated', 'torn', 'severed']
-  const moderateKeywords = ['sprain', 'strain', 'whiplash', 'contusion', 'laceration', 'concussion']
-  const mildKeywords = ['bruise', 'scratch', 'minor', 'superficial']
-  
-  if (nm.includesAny(severeKeywords)) {
-    factors.push('Severe injury keywords detected')
-    score += 2.0
-  } else if (nm.includesAny(moderateKeywords)) {
-    factors.push('Moderate injury keywords detected')
-    score += 1.0
-  } else if (nm.includesAny(mildKeywords)) {
-    factors.push('Mild injury keywords detected')
-    score += 0.3
-  }
-
   // Objective ICD-10/CPT codes from uploaded records: a documented diagnosis or
   // procedure outranks self-reported severity. Capped so codes inform, not dominate.
   if (codeAnalysis.hasCodes && codeAnalysis.severityBonus > 0) {
