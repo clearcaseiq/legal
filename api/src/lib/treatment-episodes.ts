@@ -1,0 +1,200 @@
+/**
+ * Treatment courses and duration, as distinct from treatment entries.
+ *
+ * The intake records a treatment once per injured region, so one physical
+ * therapy course for a neck and back injury arrives as two `pt` entries, and
+ * the same array carries imaging, surgery status and future recommendations
+ * alongside actual care. Both valuation engines used to read the entry count
+ * as months of treatment. They now read the figures here:
+ *
+ * - a course is one kind of care from one provider, however many regions or
+ *   visits it was entered under; dated visits split into separate courses
+ *   only across a long break;
+ * - imaging, surgery, recommendations and findings are not courses of care;
+ * - duration comes from a recorded duration or from documented visit dates,
+ *   and is reported as unknown rather than guessed when neither exists.
+ */
+import { entryDate } from './treatment-chronology'
+
+type Entry = Record<string, any>
+
+/** Structured signals that ride in `treatment` but are not care. */
+const NOT_CARE = new Set([
+  'imaging',
+  'surgery_status',
+  'procedure',
+  'future_treatment',
+  'shoulder_finding',
+  'back_finding',
+  'none',
+])
+
+/** Diagnostic tests support an injury; they are not treatment. */
+const DIAGNOSTIC = new Set(['mri', 'ct', 'ct_scan', 'xray', 'x_ray'])
+
+/** Operative events are valued through surgery status, never as duration. */
+const OPERATIVE = new Set(['surgery', 'arthroscopy', 'plastic_surgery', 'skin_graft'])
+
+/** Care that runs over time. Anything else that is care is a single encounter. */
+const ONGOING = new Set([
+  'pt',
+  'chiropractic',
+  'pain_management',
+  'therapy',
+  'psychiatry',
+  'medication',
+  'brace',
+  'massage',
+  'acupuncture',
+])
+
+const ALIASES: Record<string, string> = {
+  physical_therapy: 'pt',
+  chiro: 'chiropractic',
+  pain: 'pain_management',
+  orthopedic: 'orthopedist',
+  emergency_room: 'er',
+}
+
+/** A break longer than this between dated visits of one kind starts a new course. */
+const NEW_COURSE_GAP_DAYS = 90
+
+export type TreatmentCourse = {
+  kind: string
+  ongoing: boolean
+  provider: string | null
+  firstDate: string | null
+  lastDate: string | null
+  regions: string[]
+  entries: number
+}
+
+const norm = (value: unknown) => String(value ?? '').trim().toLowerCase()
+const day = (ts: number) => new Date(ts).toISOString().slice(0, 10)
+
+function kindOf(entry: Entry): string {
+  const type = norm(entry?.type).replace(/[\s-]+/g, '_')
+  // Entries derived from uploaded records carry a provider, diagnosis and
+  // service date but no type.
+  if (!type && (entry?.provider || entry?.diagnosis || entry?.treatment || entry?.sourceFileId)) return 'documented_care'
+  return ALIASES[type] ?? type
+}
+
+/** Every date an entry records care on: its service date and any visit dates read from the record. */
+function careTimestamps(entry: Entry): number[] {
+  const stamps = [entryDate(entry), ...(Array.isArray(entry?.visitDates) ? entry.visitDates.map((date: unknown) => entryDate({ date })) : [])]
+  return stamps.filter((ts): ts is number => ts !== null)
+}
+
+function providerOf(entry: Entry): string | null {
+  return norm(entry?.provider ?? entry?.providerName ?? entry?.facility) || null
+}
+
+/** Entries that record care received, as opposed to tests, surgery or recommendations. */
+export function isCareEntry(entry: unknown): entry is Entry {
+  if (!entry || typeof entry !== 'object') return false
+  const kind = kindOf(entry as Entry)
+  return !!kind && !NOT_CARE.has(kind) && !DIAGNOSTIC.has(kind) && !OPERATIVE.has(kind)
+}
+
+/**
+ * Distinct courses of care. Entries of one kind (and, for free-text "other",
+ * one description) from one provider form a single course; dated visits split
+ * only where NEW_COURSE_GAP_DAYS pass without one. Undated entries join the
+ * earliest course of their kind.
+ */
+export function treatmentCourses(facts: Record<string, any> | null | undefined): TreatmentCourse[] {
+  const treatment: unknown[] = Array.isArray(facts?.treatment) ? facts!.treatment : []
+  const groups = new Map<string, Entry[]>()
+  for (const entry of treatment) {
+    if (!isCareEntry(entry)) continue
+    const kind = kindOf(entry)
+    const text = kind === 'other_tx' || kind === 'other' ? norm(entry.notes) : ''
+    const key = [kind, text, providerOf(entry) ?? ''].join('|')
+    groups.set(key, [...(groups.get(key) ?? []), entry])
+  }
+
+  const courses: TreatmentCourse[] = []
+  for (const entries of groups.values()) {
+    const kind = kindOf(entries[0])
+    const base = { kind, ongoing: ONGOING.has(kind), provider: providerOf(entries[0]) }
+    const dated = entries
+      .map((entry) => ({ entry, ts: entryDate(entry) }))
+      .filter((item): item is { entry: Entry; ts: number } => item.ts !== null)
+      .sort((a, b) => a.ts - b.ts)
+    const undated = entries.filter((entry) => entryDate(entry) === null)
+
+    const spans: Entry[][] = []
+    let previous: number | null = null
+    for (const { entry, ts } of dated) {
+      if (previous === null || (ts - previous) / 86_400_000 > NEW_COURSE_GAP_DAYS) spans.push([])
+      spans[spans.length - 1].push(entry)
+      previous = ts
+    }
+    if (spans.length === 0) spans.push([])
+    spans[0].push(...undated)
+
+    for (const span of spans) {
+      const stamps = span.map(entryDate).filter((ts): ts is number => ts !== null)
+      courses.push({
+        ...base,
+        firstDate: stamps.length ? day(Math.min(...stamps)) : null,
+        lastDate: stamps.length ? day(Math.max(...stamps)) : null,
+        regions: [...new Set(span.map((entry) => entry.region).filter((r): r is string => typeof r === 'string' && !!r))],
+        entries: span.length,
+      })
+    }
+  }
+  return courses
+}
+
+export type TreatmentDuration = {
+  /** Months of care when known; null when ongoing care is reported without a duration. */
+  months: number | null
+  basis: 'recorded' | 'dated' | 'unknown' | 'visits_only' | 'none'
+}
+
+/**
+ * How long the claimant has been treated: a duration recorded on the case,
+ * else the span of documented visit dates. Ongoing care with neither is
+ * `unknown`, not an estimate; single visits alone are no ongoing treatment.
+ */
+export function treatmentDuration(facts: Record<string, any> | null | undefined): TreatmentDuration {
+  const recorded = Number(facts?.treatmentProfile?.durationMonths || facts?.treatmentDurationMonths || 0)
+  if (recorded > 0) return { months: recorded, basis: 'recorded' }
+
+  const care = (Array.isArray(facts?.treatment) ? facts!.treatment : []).filter(isCareEntry)
+  const stamps = [...new Set(care.flatMap(careTimestamps))]
+  if (stamps.length >= 2) {
+    const spanDays = (Math.max(...stamps) - Math.min(...stamps)) / 86_400_000
+    return { months: Math.min(12, Math.round(spanDays / 30.4)), basis: 'dated' }
+  }
+
+  const courses = treatmentCourses(facts)
+  if (courses.some((course) => course.ongoing)) return { months: null, basis: 'unknown' }
+  if (courses.length > 0) return { months: 0, basis: 'visits_only' }
+  return { months: 0, basis: 'none' }
+}
+
+/**
+ * The duration band the engines score. Unknown duration scores at the lowest
+ * band (at least some ongoing care), which is what is known, not what was
+ * typical; callers label it as unrecorded.
+ */
+export function scoringMonths(duration: TreatmentDuration): number {
+  return duration.months ?? 1
+}
+
+export type CareReceived = 'treated' | 'not_treated' | 'unknown'
+
+/**
+ * Whether the claimant has had care: "treated" when any care is on file,
+ * "not_treated" only when they said so, and "unknown" when they did not say.
+ */
+export function careReceived(facts: Record<string, any> | null | undefined): CareReceived {
+  const treatment: unknown[] = Array.isArray(facts?.treatment) ? facts!.treatment : []
+  if (treatment.some((entry: any) => isCareEntry(entry) || OPERATIVE.has(kindOf(entry)))) return 'treated'
+  const explicit = facts?.careReceived
+  if (explicit === 'treated' || explicit === 'not_treated' || explicit === 'unknown') return explicit
+  return facts?.intakeData?.initialCare?.facility === 'none' ? 'not_treated' : 'unknown'
+}
