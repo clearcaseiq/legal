@@ -16,6 +16,15 @@ vi.mock('./share-authorization', () => ({
   assertShareAuthorization: vi.fn(),
 }))
 
+// The switch is pinned here rather than driven through prisma.routingConfig: in
+// the single-fork CI run this module has intermittently been handed the real
+// client, which fails closed and pauses every test. Its read behaviour is
+// covered in matching-rules-config.test.ts.
+vi.mock('./matching-rules-config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./matching-rules-config')>()),
+  isRoutingEnabled: vi.fn(),
+}))
+
 import { prisma } from './prisma'
 import { resetUniversalPrismaMock } from '../test/universalPrismaMock'
 import { PLAINTIFF_SELECTION_REQUIRED, startAssessmentRouting } from './assessment-routing'
@@ -26,6 +35,7 @@ import {
   placeAssessmentInManualReview,
 } from './routing-lifecycle'
 import { assertShareAuthorization } from './share-authorization'
+import { isRoutingEnabled } from './matching-rules-config'
 
 /**
  * The gate runs for real in this suite (only the authorization check is mocked),
@@ -90,6 +100,7 @@ describe('startAssessmentRouting', () => {
   beforeEach(() => {
     resetUniversalPrismaMock()
     vi.clearAllMocks()
+    vi.mocked(isRoutingEnabled).mockResolvedValue(true)
     authorizeShare()
   })
 
@@ -312,10 +323,7 @@ describe('startAssessmentRouting', () => {
   })
 
   it('returns a disabled response when routing is turned off by admin', async () => {
-    vi.mocked(prisma.routingConfig.findUnique).mockResolvedValue({
-      key: 'matching_rules',
-      value: JSON.stringify({ routingEnabled: false }),
-    } as any)
+    vi.mocked(isRoutingEnabled).mockResolvedValue(false)
 
     const result = await startAssessmentRouting('asm-off')
 
@@ -335,16 +343,6 @@ describe('startAssessmentRouting', () => {
     )
   })
 
-  it('keeps the pause in force when the switch cannot be read', async () => {
-    // The config loader answers a read error with its defaults, which have
-    // routing on. The pause check must not inherit that.
-    vi.mocked(prisma.routingConfig.findUnique).mockRejectedValue(new Error('connection reset'))
-
-    const result = await startAssessmentRouting('asm-unreadable')
-
-    expect(result).toMatchObject({ success: false, disabledByAdmin: true })
-    expect(runRoutingEngine).not.toHaveBeenCalled()
-  })
 })
 
 /**
@@ -363,10 +361,7 @@ describe('overriding the routing pause for one case', () => {
     resetUniversalPrismaMock()
     vi.clearAllMocks()
     authorizeShare()
-    vi.mocked(prisma.routingConfig.findUnique).mockResolvedValue({
-      key: 'matching_rules',
-      value: JSON.stringify({ routingEnabled: false }),
-    } as any)
+    vi.mocked(isRoutingEnabled).mockResolvedValue(false)
   })
 
   it('routes the case even though routing is switched off', async () => {
