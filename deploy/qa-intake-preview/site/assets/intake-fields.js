@@ -329,9 +329,51 @@
     control.addEventListener("input", () => { input(`save-${name}`).value = control.value; });
     input(`save-${name}`).addEventListener("input", () => { control.value = input(`save-${name}`).value; });
   }
+  const closePhoneTips = [];
   const addPhoneDisclosure = (phone) => {
     const row = phone.closest("label");
     const stack = make("div", "preview-phone-field");
+    const line = make("div", "preview-phone-line");
+    const info = make("div", "preview-phone-info");
+    const trigger = make("button", "preview-phone-tip-button");
+    trigger.type = "button";
+    trigger.setAttribute("aria-label", "Privacy details");
+    trigger.append(previewIcon("info", "preview-phone-tip-icon"));
+    const tip = make("div", "preview-phone-tip");
+    tip.id = `${phone.id}-privacy-tip`;
+    tip.setAttribute("role", "tooltip");
+    tip.append(make("strong", "", "Private & confidential"), make("div", "", "Never shared without permission"));
+    trigger.setAttribute("aria-controls", tip.id);
+    trigger.setAttribute("aria-describedby", tip.id);
+    let pinned = false;
+    const showTip = (visible) => {
+      trigger.setAttribute("aria-expanded", String(visible));
+      tip.hidden = !visible;
+    };
+    const closeTip = () => {
+      pinned = false;
+      showTip(false);
+    };
+    closePhoneTips.push(closeTip);
+    closeTip();
+    trigger.addEventListener("click", () => {
+      pinned = !pinned;
+      showTip(pinned);
+    });
+    trigger.addEventListener("pointerenter", (event) => {
+      if (event.pointerType === "mouse") showTip(true);
+    });
+    info.addEventListener("pointerleave", (event) => {
+      if (event.pointerType === "mouse" && !pinned) showTip(false);
+    });
+    trigger.addEventListener("blur", closeTip);
+    document.addEventListener("pointerdown", (event) => {
+      if (!info.contains(event.target)) closeTip();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !tip.hidden) closeTip();
+    });
+    info.append(trigger, tip);
     const disclosure = make("div", "sub preview-phone-disclosure");
     disclosure.id = `${phone.id}-disclosure`;
     const link = (title, path) => {
@@ -343,18 +385,13 @@
     };
     const instructions = make("p", "", "Reply STOP to opt out, HELP for help. Consent isn't required to use our service. See our ");
     instructions.append(link("Terms of Service", "terms-of-service"), " & ", link("Privacy Policy", "privacy-policy"), ".");
-    const privacyDetails = make("details", "sub preview-phone-privacy");
-    const privacyLabel = make("summary");
-    privacyLabel.append(previewIcon("info", "preview-phone-privacy-icon"), make("span", "", "Privacy details"));
-    const trust = make("ul", "preview-phone-trust");
-    trust.append(make("li", "", "Private & confidential"), make("li", "", "Never shared without permission"));
-    privacyDetails.append(privacyLabel, trust);
     disclosure.append(
       make("p", "", "By adding your phone, you agree to case-related SMS from ClearCaseIQ. Msg & data rates may apply; frequency varies."),
       instructions,
     );
     row.before(stack);
-    stack.append(row, disclosure, privacyDetails);
+    line.append(row, info);
+    stack.append(line, disclosure);
     const describedBy = phone.getAttribute("aria-describedby");
     phone.setAttribute("aria-describedby", [describedBy, disclosure.id].filter(Boolean).join(" "));
   };
@@ -518,7 +555,8 @@
     input("date-precision").value = "Exact date";
     settlement.value = "";
     share.checked = medical.checked = false;
-    root.querySelectorAll(".preview-fold, .preview-phone-privacy").forEach((fold) => { fold.open = false; });
+    closePhoneTips.forEach((close) => close());
+    root.querySelectorAll(".preview-fold").forEach((fold) => { fold.open = false; });
     resetBranch();
     applyDateMode();
     syncApplicability();

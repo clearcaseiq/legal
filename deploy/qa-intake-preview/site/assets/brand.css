@@ -176,20 +176,24 @@ body { margin: 0; }
 #cciq-case-preview .preview-fold-body .group { margin-top: 0; }
 #cciq-case-preview .preview-deadline { margin: 0; }
 #cciq-case-preview .preview-phone-field { min-width: 0; }
+#cciq-case-preview .preview-phone-line {
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 44px;
+  align-items: end; gap: 4px;
+}
+#cciq-case-preview .preview-phone-tip-button {
+  display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; color: var(--accent); cursor: pointer;
+}
+#cciq-case-preview .preview-phone-tip-button:focus-visible { outline: 2px solid var(--accent); }
+#cciq-case-preview .preview-phone-tip-icon { width: 18px; height: 18px; }
+#cciq-case-preview .preview-phone-tip {
+  position: absolute; z-index: 3; inset-inline-end: 0; inset-block-end: 44px;
+  max-inline-size: 100%; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--surface); color: var(--ink); box-shadow: 0 4px 16px rgb(15 23 42 / .15);
+  font: 500 12px/1.5 Inter, system-ui, sans-serif;
+}
 #cciq-case-preview .preview-phone-disclosure { display: grid; gap: 3px; margin-top: 8px; line-height: 1.5; }
 #cciq-case-preview .preview-phone-disclosure a { color: var(--accent); text-underline-offset: 2px; }
-#cciq-case-preview .preview-phone-privacy summary {
-  display: flex; align-items: center; gap: 6px; width: fit-content; min-height: 32px;
-  list-style: none; cursor: pointer; color: var(--accent); font-weight: 650;
-  text-decoration: underline; text-underline-offset: 2px;
-}
-#cciq-case-preview .preview-phone-privacy summary::-webkit-details-marker { display: none; }
-#cciq-case-preview .preview-phone-privacy summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-#cciq-case-preview .preview-phone-privacy-icon { width: 15px; height: 15px; flex: 0 0 15px; }
-#cciq-case-preview .preview-phone-trust { margin: 0 0 4px; padding: 0 0 0 21px; list-style: none; font-weight: 600; }
-@media (pointer: coarse) {
-  #cciq-case-preview .preview-phone-privacy summary { min-height: 44px; }
-}
 #cciq-case-preview .preview-review-facts { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 #cciq-case-preview .preview-review-facts div { margin-bottom: 5px; }
 #cciq-case-preview .preview-review-facts dt { font-weight: 650; }
