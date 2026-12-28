@@ -45,10 +45,12 @@ jobs:
           set -Eeuo pipefail
           api="$REGISTRY/clearcaseiq-api"
           web="$REGISTRY/clearcaseiq-web"
-          api_digest=$(aws ecr describe-images --repository-name clearcaseiq-api \
-            --image-ids imageTag="$CANDIDATE" --query 'imageDetails[0].imageDigest' --output text)
-          web_digest=$(aws ecr describe-images --repository-name clearcaseiq-web \
-            --image-ids imageTag="$CANDIDATE" --query 'imageDetails[0].imageDigest' --output text)
+          digest() {
+            docker buildx imagetools inspect "$1" | awk '$1 == "Digest:" && !found++ { print $2 }'
+          }
+          api_digest=$(digest "$api:$CANDIDATE")
+          web_digest=$(digest "$web:$CANDIDATE")
+          [[ "$api_digest" =~ ^sha256:[0-9a-f]{64}$ && "$web_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           docker buildx build --pull --provenance=false --load \
             --build-arg "BASE_WEB=$web@$web_digest" --tag "$web:$GITHUB_SHA" \
             --file Dockerfile ../..
@@ -65,11 +67,5 @@ jobs:
           grep -Eq '"buildCommit"[[:space:]]*:[[:space:]]*"fb44edd' /tmp/candidate-assess.html
           docker push "$web:$GITHUB_SHA"
           # A new tag for the deploy workflow, on the same API manifest bytes.
-          aws ecr batch-get-image --repository-name clearcaseiq-api \
-            --image-ids imageDigest="$api_digest" --query 'images[0].imageManifest' --output json \
-            | jq -rj . > /tmp/qa-candidate-api-manifest.json
-          aws ecr put-image --repository-name clearcaseiq-api --image-tag "$GITHUB_SHA" \
-            --image-digest "$api_digest" --image-manifest file:///tmp/qa-candidate-api-manifest.json \
-            --query 'image.imageId.imageDigest' --output text
-          test "$(aws ecr describe-images --repository-name clearcaseiq-api \
-            --image-ids imageTag="$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)" = "$api_digest"
+          docker buildx imagetools create --prefer-index=false --tag "$api:$GITHUB_SHA" "$api@$api_digest"
+          test "$(digest "$api:$GITHUB_SHA")" = "$api_digest"
