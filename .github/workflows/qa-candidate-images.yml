@@ -1,0 +1,72 @@
+name: Build QA images for fb44edd8
+
+on:
+  push:
+    branches: [qa-images/fb44edd8]
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: us-east-1
+  CANDIDATE: fb44edd833f87aa9bcd4d13c5d2bdc241afe1db0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repository: clearcaseiq-api
+            dockerfile: api/Dockerfile
+          - repository: clearcaseiq-web
+            dockerfile: app/Dockerfile
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: fb44edd833f87aa9bcd4d13c5d2bdc241afe1db0
+          persist-credentials: false
+      - name: Confirm exact source and record build time
+        id: source
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          echo "time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ECR_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - uses: docker/setup-buildx-action@v3
+      - name: Check whether the candidate image already exists
+        id: existing
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ matrix.repository }}:${{ env.CANDIDATE }}
+        run: |
+          if result="$(docker buildx imagetools inspect "$IMAGE" 2>&1)"; then
+            printf '%s\n' "$result"
+            echo 'build=false' >> "$GITHUB_OUTPUT"
+          elif [[ "$result" =~ not[[:space:]]found|manifest[[:space:]]unknown ]]; then
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+          else
+            printf '%s\n' "$result" >&2
+            exit 1
+          fi
+      - uses: docker/build-push-action@v6
+        if: steps.existing.outputs.build == 'true'
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: ${{ steps.ecr.outputs.registry }}/${{ matrix.repository }}:${{ env.CANDIDATE }}
+          build-args: |
+            GIT_COMMIT=${{ env.CANDIDATE }}
+            BUILD_TIME=${{ steps.source.outputs.time }}
+          cache-from: type=registry,ref=${{ steps.ecr.outputs.registry }}/${{ matrix.repository }}:buildcache
+      - name: Verify the exact registry tag
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ matrix.repository }}:${{ env.CANDIDATE }}
+        run: docker buildx imagetools inspect "$IMAGE"
