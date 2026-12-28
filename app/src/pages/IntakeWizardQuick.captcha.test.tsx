@@ -8,6 +8,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { act } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { ensureAppMessages } from '../i18n'
+import en from '../i18n/locales/en-app.json'
 import IntakeWizardQuick from './IntakeWizardQuick'
 import { createIntakeLead, getCaptchaConfig } from '../lib/api-plaintiff'
 import { resetTurnstileForTests } from '../components/TurnstileWidget'
@@ -88,6 +89,11 @@ async function mount() {
         <IntakeWizardQuick />
       </MemoryRouter>,
     )
+  })
+  await act(async () => {
+    const save = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes(en.intake.approvedContact_saveTitle))
+    expect(save).toBeTruthy()
+    save!.click()
   })
 }
 

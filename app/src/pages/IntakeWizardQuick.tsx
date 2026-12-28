@@ -1,5 +1,5 @@
 /**
- * ClearCaseIQ Universal + Branching 12-Screen Intake Flow
+ * ClearCaseIQ three-screen claimant intake with conditional incident questions.
  */
 import LegalVerificationNotice from '../components/LegalVerificationNotice'
 import { Fragment, useCallback, useMemo, useState, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
@@ -20,8 +20,9 @@ import {
   type IncidentExtraction,
   type PlaintiffDocumentRequest,
 } from '../lib/api'
-import { ChevronRight, ChevronLeft, ChevronDown, Car, Footprints, HardHat, Stethoscope, HelpCircle, Check, X, MapPin, Building2, Camera, Video, FileText, Shield, Mail, Phone, DollarSign, Dog, Package, AlertTriangle, Droplets, CalendarDays, Hospital, Scissors, Ambulance, PersonStanding, Scan, Syringe, Pill, Lock, MessageSquare, Info, CheckCircle2, Save, ShieldCheck, Users, HeartPulse, Activity, Bone, CalendarClock, Ban, BedDouble, Moon, Dumbbell, Bike, Truck, User, Briefcase, Landmark, CornerUpLeft, Receipt, Wine, RotateCw, XCircle, Clock, UserX, Lightbulb, ClipboardCheck, Umbrella, Pencil, FolderOpen, Scale, Star, Sparkles, TrendingUp, Brain, Upload, CalendarCheck, History, Hand, CircleDot, type LucideIcon } from 'lucide-react'
+import { ChevronRight, ChevronLeft, ChevronDown, Car, Footprints, HardHat, Stethoscope, HelpCircle, Check, X, MapPin, Building2, Camera, Video, FileText, Shield, Mail, DollarSign, Dog, Package, AlertTriangle, Droplets, CalendarDays, Hospital, Scissors, Ambulance, PersonStanding, Scan, Syringe, Pill, Lock, MessageSquare, Info, CheckCircle2, Save, ShieldCheck, Users, HeartPulse, Activity, Bone, CalendarClock, Ban, BedDouble, Moon, Dumbbell, Bike, Truck, User, Briefcase, Landmark, CornerUpLeft, Receipt, Wine, RotateCw, XCircle, Clock, UserX, Lightbulb, ClipboardCheck, Umbrella, Pencil, FolderOpen, Scale, Star, Sparkles, TrendingUp, Brain, Upload, CalendarCheck, History, Hand, CircleDot, type LucideIcon } from 'lucide-react'
 import InlineEvidenceUpload from '../components/InlineEvidenceUpload'
+import IntakePrivacyDetails from '../components/IntakePrivacyDetails'
 import TurnstileWidget, { useTurnstile } from '../components/TurnstileWidget'
 import SuggestedDocumentsSection from '../components/SuggestedDocumentsSection'
 import DynamicInjuryCards from '../components/DynamicInjuryCards'
@@ -1135,7 +1136,6 @@ export default function IntakeWizardQuick() {
   const [contactDuplicate, setContactDuplicate] = useState<ContactDuplicateCheck | null>(null)
   const [contactCheckPending, setContactCheckPending] = useState(false)
   const confirmedIntakeContactRef = useRef<string | null>(null)
-  const [contactMethod, setContactMethod] = useState<'email' | 'phone'>('email')
   const [pendingEvidenceFiles, setPendingEvidenceFiles] = useState<Record<string, any[]>>({})
   const [evidenceReloadToken, setEvidenceReloadToken] = useState(0)
   // "Send documents" flow for the plaintiff document-upload page (CP-499).
@@ -1304,6 +1304,8 @@ export default function IntakeWizardQuick() {
   const [subtypeConfirming, setSubtypeConfirming] = useState<string | null>(null)
   const collapseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const validateAndNextRef = useRef<() => void>(() => {})
+  const submitReportRef = useRef<() => Promise<void>>(async () => {})
+  const resumeContactActionRef = useRef<() => void>(() => {})
   useEffect(() => () => { if (collapseTimerRef.current) clearTimeout(collapseTimerRef.current) }, [])
   const [returnToReviewFromStep, setReturnToReviewFromStep] = useState<Step | null>(null)
   const [customDate, setCustomDate] = useState('')
@@ -1415,6 +1417,11 @@ export default function IntakeWizardQuick() {
   // still typing and overwrite that answer; this always holds the current one.
   const formDataRef = useRef(formData)
   formDataRef.current = formData
+  const activeIntakeStep = useRef<Step | null>(currentStep)
+  useEffect(() => {
+    activeIntakeStep.current = currentStep
+    return () => { activeIntakeStep.current = null }
+  }, [currentStep])
 
   const activeSteps = STEPS_V2
   const draftKey = 'intake_quick_draft_v2'
@@ -2721,12 +2728,53 @@ export default function IntakeWizardQuick() {
       (!!errors.incidentSubtype && !formData.incidentSubtype && !formData.otherInjuryDescription.trim()),
     incidentDate: !!errors.incidentDate && !formData.incidentDate,
     location: (!!errors.state && !formData.venue.state) || (!!errors.county && !formData.venue.county?.trim()),
-    contact: !!errors.contactEmail || !!errors.contactPhone,
     severity: !!errors.injurySeverity && !formData.injurySeverity,
     treatment: !!errors.medicalTreatment && formData.medicalTreatment.length === 0,
     bills: !!errors.medicalBillRange && !formData.insuranceCoverage.medicalBillRange,
     fault: !!errors.faultBelief && !formData.casePosture?.faultBelief,
     attorney: !!errors.attorneyStatus && !formData.casePosture?.attorneyStatus,
+  }
+
+  const validateContact = () => {
+    const errors: Record<string, string> = {}
+    const email = formData.contact.email.trim()
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.contactEmail = tx('contact_emailError')
+    else if (email && emailDeliverable === 'bad') errors.contactEmail = tx('contact_emailUndeliverable')
+    if (validatePhoneField(formData.contact.phone)) errors.contactPhone = tx('contact_phoneError')
+    return errors
+  }
+
+  // Both places that collect contact use the existing duplicate confirmation.
+  const waitForContactCheck = (resume: () => void) => {
+    const email = formData.contact.email.trim().toLowerCase()
+    const phone = formData.contact.phone.trim()
+    if (!email && !phone) return false
+    const key = `${email}|${phone.replace(/\D/g, '').slice(-10)}`
+    if (confirmedIntakeContactRef.current === key) return false
+    if (contactCheckPending) return true
+    setContactCheckPending(true)
+    resumeContactActionRef.current = resume
+    const stillCurrent = () => {
+      const { email, phone } = formDataRef.current.contact
+      return activeIntakeStep.current === currentStep &&
+        `${email.trim().toLowerCase()}|${phone.replace(/\D/g, '').slice(-10)}` === key
+    }
+    const continueIntake = () => {
+      if (!stillCurrent()) return
+      confirmedIntakeContactRef.current = key
+      resume()
+    }
+    checkContactDuplicates({ email: email || undefined, phone: phone || undefined })
+      .then(duplicate => {
+        if (!stillCurrent()) return
+        if (duplicate.email?.exists || (duplicate.phone?.exists && !duplicate.phone.sameAccountAsEmail)) {
+          setContactDuplicate(duplicate)
+          return
+        }
+        continueIntake()
+      }, continueIntake)
+      .finally(() => setContactCheckPending(false))
+    return true
   }
 
   const validateAndNext = () => {
@@ -2765,11 +2813,7 @@ export default function IntakeWizardQuick() {
       if (!formData.venue.county?.trim()) err.county = t('intake.enterCounty')
       // Contact is optional here: it saves progress, and the results page asks
       // again for anyone who skipped it. What is typed must still be valid.
-      const email = formData.contact.email.trim()
-      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) err.contactEmail = tx('contact_emailError')
-      else if (email && emailDeliverable === 'bad') err.contactEmail = tx('contact_emailUndeliverable')
-      const phoneError = validatePhoneField(formData.contact.phone)
-      if (phoneError) err.contactPhone = tx('contact_phoneError')
+      Object.assign(err, validateContact())
     }
     if (currentStep === 'injury_severity') {
       if (!formData.injurySeverity) err.injurySeverity = t('intake.selectSeverity')
@@ -2789,31 +2833,7 @@ export default function IntakeWizardQuick() {
     setErrors(err)
     if (Object.keys(err).length > 0) return
     if (currentStep === 'injury_type' && (formData.contact.email.trim() || formData.contact.phone.trim())) {
-      const email = formData.contact.email.trim().toLowerCase()
-      const phone = formData.contact.phone.trim()
-      const key = `${email}|${phone.replace(/\D/g, '').slice(-10)}`
-      if (confirmedIntakeContactRef.current !== key) {
-        if (contactCheckPending) return
-        setContactCheckPending(true)
-        checkContactDuplicates({ email: email || undefined, phone: phone || undefined })
-          .then((duplicate) => {
-            const emailTaken = Boolean(duplicate.email?.exists)
-            const phoneTaken = Boolean(duplicate.phone?.exists && !duplicate.phone.sameAccountAsEmail)
-            if (emailTaken || phoneTaken) {
-              setContactDuplicate(duplicate)
-              return
-            }
-            confirmedIntakeContactRef.current = key
-            validateAndNextRef.current()
-          })
-          .catch(() => {
-            // A failed lookup never blocks intake.
-            confirmedIntakeContactRef.current = key
-            validateAndNextRef.current()
-          })
-          .finally(() => setContactCheckPending(false))
-        return
-      }
+      if (waitForContactCheck(() => validateAndNextRef.current())) return
       void syncLead()
     }
     if (returnToReviewFromStep === currentStep) {
@@ -3102,7 +3122,7 @@ export default function IntakeWizardQuick() {
       return
     }
     const consents = formData.consents || { tos: false, privacy: false, ml_use: false }
-    const err: Record<string, string> = {}
+    const err = validateContact()
     if (!formData.venue.state) err.state = t('intake.selectStateError')
     if (!formData.venue.county?.trim()) err.county = t('intake.enterCounty')
     if (!consents.tos) err.tos = t('intake.acceptTos')
@@ -3110,6 +3130,7 @@ export default function IntakeWizardQuick() {
     if (!consents.ml_use) err.ml_use = t('intake.consentAi')
     setErrors(err)
     if (Object.keys(err).length > 0) return
+    if (waitForContactCheck(() => { void submitReportRef.current() })) return
     setLoading(true)
     setGeneratingReport(true)
     // Keep the "AI is working" overlay up for at least this long so a fast submit
@@ -3164,6 +3185,7 @@ export default function IntakeWizardQuick() {
       setGeneratingReport(false)
     }
   }
+  submitReportRef.current = handleSubmit
 
   // Turn the free-text narrative into structured incident facts and fold them
   // straight into the form. Best-effort: any failure leaves the manual flow
@@ -3668,10 +3690,7 @@ export default function IntakeWizardQuick() {
     }
   }
 
-  // Save-progress (email/phone) block. In v1 it renders at the bottom of the
-  // When step; in v2 it is re-ordered below the folded-in case details so it
-  // stays the last thing before the Next action.
-  const renderSaveProgress = () => {
+  const renderContact = (review = false) => {
     const emailSuggestion = suggestEmail(formData.contact.email)
     // These inputs sit outside any <form>, so a phone keyboard's Enter/Go key
     // does nothing unless it is handled here.
@@ -3679,34 +3698,15 @@ export default function IntakeWizardQuick() {
       if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
       e.preventDefault()
       e.currentTarget.blur()
-      validateAndNext()
+      if (!review) validateAndNext()
     }
     return (
     <div id="intake-contact" className="scroll-mt-24">
-      <SectionHeader title={<>{tx('contact_requiredTitle')}<RequiredTag label={tx('optional_tag')} missing={missingRequired.contact} /></>} helper={tx('contact_optionalDesc')} />
-      <div className="mt-3 space-y-2">
-          {/*
-            Each row is a grid item, and grid items default to min-width:auto —
-            the column can't shrink below the row's min-content. With the label
-            marked shrink-0, that min-content is radio + icon + full label +
-            input, which at two columns on a phone-width screen overflowed the
-            step and pushed the fields off the right edge (CP-457). min-w-0 lets
-            the column shrink, the label truncates instead of forcing width, and
-            the side-by-side layout waits for md where there's actually room.
-          */}
-          <div className="grid gap-2 sm:max-w-2xl md:grid-cols-2 md:gap-5">
-          {/* Email */}
-          <div className={`flex min-h-11 min-w-0 items-center gap-2 rounded-xl border-[1.5px] px-3 py-2 transition-colors ${contactMethod === 'email' ? 'border-brand-300 bg-brand-50/40 dark:border-brand-500/40 dark:bg-brand-500/10' : 'border-slate-200 dark:border-slate-700'}`}>
-            <input
-              type="radio"
-              name="contact-method"
-              checked={contactMethod === 'email'}
-              onChange={() => setContactMethod('email')}
-              aria-label={tx('contact_emailShort')}
-              className="!h-4 !w-4 !min-h-0 shrink-0 accent-brand-600"
-            />
-            <Mail className={`h-4 w-4 shrink-0 ${contactMethod === 'email' ? 'text-brand-600' : 'text-slate-400'}`} aria-hidden />
-            <span className="truncate text-sm font-medium text-gray-700 dark:text-slate-200">{tx('contact_emailShort')}</span>
+      {review && <SectionHeader title={<>{tx('approvedContact_title')}<RequiredTag label={tx('optional_tag')} /></>} helper={tx('approvedContact_reviewHelp')} />}
+      <div className={review ? 'mt-2 space-y-2' : 'space-y-2'}>
+          <div className={`grid gap-2 ${review ? '' : 'sm:grid-cols-2 sm:gap-4'}`}>
+          <div className="min-w-0">
+            <label htmlFor="contact-email" className="flex min-h-8 items-center font-semibold text-slate-700 dark:text-slate-200">{tx('approvedContact_email')}</label>
             <input
               id="contact-email"
               type="email"
@@ -3715,27 +3715,19 @@ export default function IntakeWizardQuick() {
               enterKeyHint="next"
               onKeyDown={continueOnEnter}
               value={formData.contact.email}
-              onFocus={() => setContactMethod('email')}
-              onBlur={saveContactProgress}
+              onBlur={review ? undefined : saveContactProgress}
               onChange={e => updateForm({ contact: { ...formData.contact, email: e.target.value } })}
               placeholder="name@email.com"
               maxLength={254}
               aria-invalid={!!errors.contactEmail || !!errors.contact}
-              className="!min-h-0 min-w-0 flex-1 !border-0 !bg-transparent !p-0 !text-base sm:!text-sm text-gray-900 placeholder:text-gray-400 focus:!ring-0 dark:text-slate-100"
+              className="w-full min-w-0 !min-h-11 !rounded-full !text-base"
             />
           </div>
-          {/* Phone */}
-          <div className={`flex min-h-11 min-w-0 items-center gap-2 rounded-xl border-[1.5px] px-3 py-2 transition-colors ${contactMethod === 'phone' ? 'border-brand-300 bg-brand-50/40 dark:border-brand-500/40 dark:bg-brand-500/10' : 'border-slate-200 dark:border-slate-700'}`}>
-            <input
-              type="radio"
-              name="contact-method"
-              checked={contactMethod === 'phone'}
-              onChange={() => setContactMethod('phone')}
-              aria-label={tx('contact_phoneShort')}
-              className="!h-4 !w-4 !min-h-0 shrink-0 accent-brand-600"
-            />
-            <Phone className={`h-4 w-4 shrink-0 ${contactMethod === 'phone' ? 'text-brand-600' : 'text-slate-400'}`} aria-hidden />
-            <span className="truncate text-sm font-medium text-gray-700 dark:text-slate-200">{tx('contact_phoneShort')}</span>
+          <div className="min-w-0">
+            <div className="relative flex min-h-8 items-center">
+              <label htmlFor="contact-phone" className="font-semibold text-slate-700 dark:text-slate-200">{tx('approvedContact_phone')}</label>
+              <IntakePrivacyDetails label={tx('approvedContact_privacyDetails')} lines={[tx('badge_private'), tx('badge_neverShared')]} />
+            </div>
             <input
               id="contact-phone"
               type="tel"
@@ -3744,14 +3736,21 @@ export default function IntakeWizardQuick() {
               enterKeyHint="next"
               onKeyDown={continueOnEnter}
               value={formData.contact.phone}
-              onFocus={() => setContactMethod('phone')}
-              onBlur={saveContactProgress}
+              onBlur={review ? undefined : saveContactProgress}
               onChange={e => updateForm({ contact: { ...formData.contact, phone: formatPhoneInput(e.target.value) } })}
               placeholder="(555) 123-4567"
               maxLength={20}
               aria-invalid={!!errors.contactPhone || !!errors.contact}
-              className="!min-h-0 min-w-0 flex-1 !border-0 !bg-transparent !p-0 !text-base sm:!text-sm text-gray-900 placeholder:text-gray-400 focus:!ring-0 dark:text-slate-100"
+              aria-describedby="intake-sms-disclosure"
+              className="w-full min-w-0 !min-h-11 !rounded-full !text-base"
             />
+            {/* Changing this wording requires a new SMS_CONSENT_VERSION. */}
+            <p id="intake-sms-disclosure" className="mt-1.5 whitespace-pre-line text-xs leading-snug text-slate-600 dark:text-slate-300">
+              {tx('contact_smsConsent')}{' '}
+              <a href="/terms-of-service" target="_blank" rel="noopener noreferrer" className="font-semibold underline underline-offset-2">{tx('contact_smsConsentTerms')}</a>
+              {' '}&{' '}
+              <a href="/privacy-policy" target="_blank" rel="noopener noreferrer" className="font-semibold underline underline-offset-2">{tx('contact_smsConsentPrivacy')}</a>.
+            </p>
           </div>
           </div>
           {errors.contact && (
@@ -3779,21 +3778,6 @@ export default function IntakeWizardQuick() {
           {errors.contactPhone && (
             <p className="text-xs text-red-600">{errors.contactPhone}</p>
           )}
-        {/* SMS consent — documents opt-in for A2P/toll-free compliance. Changing
-            this wording means bumping SMS_CONSENT_VERSION and adding the new
-            text to api/src/lib/sms-consent.ts. */}
-        <p className="mt-1 whitespace-pre-line text-[11px] leading-snug text-gray-400 sm:max-w-3xl">
-          {tx('contact_smsConsent')}{' '}
-          <a href="/terms-of-service" target="_blank" rel="noopener noreferrer" className="font-semibold underline underline-offset-2 hover:text-gray-600">{tx('contact_smsConsentTerms')}</a>
-          {' '}&{' '}
-          <a href="/privacy-policy" target="_blank" rel="noopener noreferrer" className="font-semibold underline underline-offset-2 hover:text-gray-600">{tx('contact_smsConsentPrivacy')}</a>.
-        </p>
-        {/* Trust badges */}
-        <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] text-gray-400">
-          <span className="flex items-center gap-1"><Lock className="h-3.5 w-3.5" aria-hidden /> {tx('badge_private')}</span>
-          <span className="flex items-center gap-1"><ShieldCheck className="h-3.5 w-3.5" aria-hidden /> {tx('badge_neverShared')}</span>
-          <span className="flex items-center gap-1"><Users className="h-3.5 w-3.5" aria-hidden /> {tx('badge_noObligation')}</span>
-        </div>
         {leadCaptcha.siteKey && !leadIdRef.current && (
           <TurnstileWidget
             siteKey={leadCaptcha.siteKey}
@@ -7055,10 +7039,7 @@ export default function IntakeWizardQuick() {
             { k: tx('evidence_videos'), n: evCount('video') },
             { k: usesPoliceReportLabel(formData.injuryType) ? tx('evidence_policeReport') : tx('evidence_incidentReport'), n: evCount('police_report') },
           ]
-          const legalLines = [
-            { k: tx('card_lawyerRetained'), v: formData.casePosture.attorneyStatus ? labelForValue(ATTORNEY_STATUS_OPTIONS, formData.casePosture.attorneyStatus) : tx('notAnsweredYet') },
-            { k: tx('card_fault'), v: formData.casePosture.faultBelief ? labelForValue(FAULT_BELIEF_OPTIONS, formData.casePosture.faultBelief) : tx('notAnsweredYet') },
-          ]
+          const reviewSettlement = formData.casePosture.acceptedSettlement
           const notesText = formData.narrative.trim() || tx('notAnsweredYet')
           const priorNote = formData.injuryDetails.priorInjury ? `${tx('sum_prior')}: ${labelForValue(PRIOR_INJURY_OPTIONS, formData.injuryDetails.priorInjury)}` : null
 
@@ -7107,42 +7088,36 @@ export default function IntakeWizardQuick() {
           const planPct = Math.round((planDone / planItems.length) * 100)
           const whatNextSteps = [tx('next_s1'), tx('next_s2'), tx('next_s3'), tx('next_s4'), tx('next_s5')]
 
-          const renderCard = (opts: { title: string; icon: LucideIcon; step: Step; anchorId?: string; count?: string; children: ReactNode }) => {
-            const { title, icon: Icon, step, anchorId, count, children } = opts
+          const renderCard = (opts: { title: string; icon: LucideIcon; step: Step; anchorId?: string; count?: string; children: ReactNode; nested?: boolean }) => {
+            const { title, icon: Icon, step, anchorId, count, children, nested } = opts
             return (
-              <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-700 dark:bg-slate-900/40">
+              <section className={nested
+                ? 'mt-3 min-w-0 border-t border-slate-200 pt-2 dark:border-slate-700'
+                : 'min-w-0 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900/40'}>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="flex min-w-0 items-center gap-2 text-sm font-semibold text-gray-900 dark:text-slate-100">
+                  <h3 className="flex min-w-0 items-center gap-2 text-sm font-semibold text-gray-900 dark:text-slate-100">
                     <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-600 dark:bg-brand-900/40"><Icon className="h-4 w-4" aria-hidden /></span>
-                    <span className="truncate">{title}</span>
-                  </span>
-                  <button type="button" onClick={() => editReviewStep(step, anchorId)} className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold text-brand-600 hover:text-brand-700"><Pencil className="h-3 w-3" aria-hidden />{tx('review_edit')}</button>
+                    <span className="break-words">{title}</span>
+                  </h3>
+                  <button type="button" aria-label={`${tx('review_edit')}: ${title}`} onClick={() => editReviewStep(step, anchorId)} className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold text-brand-600 hover:text-brand-700"><Pencil className="h-3 w-3" aria-hidden />{tx('review_edit')}</button>
                 </div>
                 <div className="mt-2 space-y-1 text-[13px] leading-snug text-gray-600 dark:text-slate-300">{children}</div>
-                <button type="button" onClick={() => editReviewStep(step, anchorId)} className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-brand-600 hover:text-brand-700">{count || tx('card_viewDetails')} <ChevronRight className="h-3 w-3" aria-hidden /></button>
-              </div>
+                {count && <button type="button" onClick={() => editReviewStep(step, anchorId)} className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-brand-600 hover:text-brand-700">{count} <ChevronRight className="h-3 w-3" aria-hidden /></button>}
+              </section>
             )
           }
 
         return (
-          <div className="space-y-3">
-            {/* Completion delight */}
-            <div className="flex items-center justify-center gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-center dark:border-emerald-500/30 dark:bg-emerald-500/10">
-              <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-300" aria-hidden />
-              <div>
-                <p className="font-display text-sm font-bold text-emerald-800 dark:text-emerald-200">{tx('delight_title')}</p>
-                <p className="text-xs leading-snug text-emerald-700/80 dark:text-emerald-300/80">{tx('delight_body')}</p>
-              </div>
-            </div>
-
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="space-y-3" data-intake-panel="review">
+            <p className="text-sm text-slate-600 dark:text-slate-300">{tx('approvedReview_checkAnswers')}</p>
+            <div className="grid items-start gap-2.5 sm:grid-cols-2">
               {renderCard({ title: tx('card_incident'), icon: Car, step: 'when', children: (
-                <>{incidentLines.map((l, i) => <p key={i} className="truncate">{l}</p>)}</>
+                <>{incidentLines.map((l, i) => <p key={i} className="break-words">{l}</p>)}</>
               ) })}
-              {renderCard({ title: tx('card_injury'), icon: HeartPulse, step: 'injury_severity', count: injuryCount > 0 ? `${tx('card_viewAllInjuries')} (${injuryCount})` : undefined, children: (
-                <>{injuryLines.length ? injuryLines.map((l, i) => <p key={i} className="flex items-center gap-1.5"><CheckCircle2 className="h-3 w-3 shrink-0 text-brand-500" aria-hidden /><span className="truncate">{l}</span></p>) : <p>{tx('notAnsweredYet')}</p>}</>
-              ) })}
-              {renderCard({ title: tx('card_financial'), icon: DollarSign, step: 'financial_impact', anchorId: COSTS_ANCHOR_ID, children: (
+              {renderCard({ title: tx('stepHeading_injuriesCosts'), icon: HeartPulse, step: 'injury_severity', count: injuryCount > 0 ? `${tx('card_viewAllInjuries')} (${injuryCount})` : undefined, children: (
+                <>
+                {injuryLines.length ? injuryLines.map((l, i) => <p key={i} className="flex items-center gap-1.5"><CheckCircle2 className="h-3 w-3 shrink-0 text-brand-500" aria-hidden /><span className="min-w-0 break-words">{l}</span></p>) : <p>{tx('notAnsweredYet')}</p>}
+                {renderCard({ title: tx('card_financial'), icon: DollarSign, step: 'financial_impact', anchorId: COSTS_ANCHOR_ID, nested: true, children: (
                 hasAnyFinancial ? (
                 <>{shownFinancialLines.map((row) => (
                   <p key={row.k} className="flex items-center justify-between gap-2">
@@ -7169,25 +7144,46 @@ export default function IntakeWizardQuick() {
                     </button>
                   </div>
                 )
+                ) })}
+                </>
               ) })}
             </div>
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-700 dark:bg-slate-900/40">
+            {renderCard({ title: tx('review_legalTitle'), icon: Scale, step: 'legal_status', anchorId: 'intake-attorney-status', children: (
+              <dl className="grid gap-2 sm:grid-cols-2">
+                <div>
+                  <dt>{tx('card_lawyerRetained')}</dt>
+                  <dd className="font-semibold">{formData.casePosture.attorneyStatus ? labelForValue(ATTORNEY_STATUS_OPTIONS, formData.casePosture.attorneyStatus) : tx('notAnsweredYet')}</dd>
+                </div>
+                <div>
+                  <dt>{tx('sum_acceptedSettlement')}</dt>
+                  <dd className="font-semibold">{reviewSettlement === 'yes' ? tx('optionYes') : reviewSettlement === 'no' ? tx('optionNo') : reviewSettlement ? tx('optionNotSure') : tx('notAnsweredYet')}</dd>
+                </div>
+              </dl>
+            ) })}
+
+            <div className="grid min-w-0 items-start gap-4 border-t border-slate-200 pt-4 dark:border-slate-700 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+            {renderContact(true)}
+            <section className="min-w-0 border-t border-slate-200 pt-3 dark:border-slate-700 md:border-s md:border-t-0 md:ps-4 md:pt-0">
               <p className="mb-2 font-display text-sm font-bold text-slate-900 dark:text-slate-100">{tx('consent_beforeTitle')}</p>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <label className={`flex cursor-pointer items-start gap-2 rounded-xl border px-2.5 py-2 transition-all ${consents.tos && consents.privacy ? 'border-brand-300 bg-brand-50 dark:bg-brand-900/30' : (errors.tos || errors.privacy) ? 'border-red-300 bg-red-50/60 dark:border-red-500/40 dark:bg-red-500/10' : 'border-slate-200 bg-slate-50 hover:border-brand-200 dark:border-slate-700 dark:bg-slate-800/40'}`}>
-                  <input type="checkbox" checked={!!(consents.tos && consents.privacy)} onChange={e => { const checked = e.target.checked; updateForm({ consents: { ...consents, tos: checked, privacy: checked } }) }} className="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 text-brand-600" />
+              <div className="grid gap-2">
+                <label className={`flex min-h-11 cursor-pointer items-start gap-2 rounded-xl border px-2.5 py-2 transition-all ${consents.tos ? 'border-brand-300 bg-brand-50 dark:bg-brand-900/30' : errors.tos ? 'border-red-300 bg-red-50/60 dark:border-red-500/40 dark:bg-red-500/10' : 'border-slate-200 bg-slate-50 hover:border-brand-200 dark:border-slate-700 dark:bg-slate-800/40'}`}>
+                  <input type="checkbox" checked={!!consents.tos} onChange={e => updateForm({ consents: { ...consents, tos: e.target.checked } })} className="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 text-brand-600" />
                   <span className="text-xs leading-snug text-gray-700 dark:text-slate-300">
                     {tx('consent_agreeTermsPre')}
                     <a href="/terms-of-service" target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} className="font-medium text-brand-600 underline underline-offset-2 hover:text-brand-700">{tx('consent_termsLink')}</a>
-                    {tx('consent_termsMid')}
-                    <span className="whitespace-nowrap">
-                      <a href="/privacy-policy" target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} className="font-medium text-brand-600 underline underline-offset-2 hover:text-brand-700">{tx('consent_privacyLink')}</a>
-                      <span className="font-semibold text-red-500" aria-hidden>*</span>
-                    </span>
+                    <span className="font-semibold text-red-500" aria-hidden>*</span>
                   </span>
                 </label>
-                <label className={`flex cursor-pointer items-start gap-2 rounded-xl border px-2.5 py-2 transition-all ${consents.ml_use ? 'border-brand-300 bg-brand-50 dark:bg-brand-900/30' : errors.ml_use ? 'border-red-300 bg-red-50/60 dark:border-red-500/40 dark:bg-red-500/10' : 'border-slate-200 bg-slate-50 hover:border-brand-200 dark:border-slate-700 dark:bg-slate-800/40'}`}>
+                <label className={`flex min-h-11 cursor-pointer items-start gap-2 rounded-xl border px-2.5 py-2 transition-all ${consents.privacy ? 'border-brand-300 bg-brand-50 dark:bg-brand-900/30' : errors.privacy ? 'border-red-300 bg-red-50/60 dark:border-red-500/40 dark:bg-red-500/10' : 'border-slate-200 bg-slate-50 hover:border-brand-200 dark:border-slate-700 dark:bg-slate-800/40'}`}>
+                  <input type="checkbox" checked={!!consents.privacy} onChange={e => updateForm({ consents: { ...consents, privacy: e.target.checked } })} className="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 text-brand-600" />
+                  <span className="text-xs leading-snug text-gray-700 dark:text-slate-300">
+                    {tx('approvedReview_privacyPre')}
+                    <a href="/privacy-policy" target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} className="font-medium text-brand-600 underline underline-offset-2 hover:text-brand-700">{tx('consent_privacyLink')}</a>
+                    <span className="font-semibold text-red-500" aria-hidden>*</span>
+                  </span>
+                </label>
+                <label className={`flex min-h-11 cursor-pointer items-start gap-2 rounded-xl border px-2.5 py-2 transition-all ${consents.ml_use ? 'border-brand-300 bg-brand-50 dark:bg-brand-900/30' : errors.ml_use ? 'border-red-300 bg-red-50/60 dark:border-red-500/40 dark:bg-red-500/10' : 'border-slate-200 bg-slate-50 hover:border-brand-200 dark:border-slate-700 dark:bg-slate-800/40'}`}>
                   <input type="checkbox" checked={!!consents.ml_use} onChange={e => updateForm({ consents: { ...consents, ml_use: e.target.checked } })} className="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 text-brand-600" />
                   <span className="text-xs leading-snug text-gray-700 dark:text-slate-300">
                     {tx('consent_agreeAiPre')}
@@ -7202,6 +7198,7 @@ export default function IntakeWizardQuick() {
                   renders every error in the summary banner at the top, so this
                   printed the same sentence twice on one screen. */}
               <p className="mt-2 flex items-center gap-1.5 text-xs text-gray-400"><Lock className="h-3 w-3" aria-hidden />{tx('consent_privacySecure')}</p>
+            </section>
             </div>
 
             {uploadFailures.length > 0 && assessmentId && (
@@ -7244,12 +7241,11 @@ export default function IntakeWizardQuick() {
   const renderStep = () => {
     if (currentStep === 'injury_type') {
       return (
-        <div className="space-y-6">
+        <div className="space-y-4" data-intake-panel="incident">
           <RequiredSummary text={tx('required_summary').replace('{count}', '3')} />
           {renderStepContent('injury_type')}
-          <div className="min-w-0 space-y-6">
+          <div className="min-w-0 space-y-4">
               {renderStepContent('when', 'basics')}
-              {renderSaveProgress()}
               <OptionalSection
                 title={tx('optional_story_title')}
                 hint={tx('optional_story_hint')}
@@ -7260,6 +7256,14 @@ export default function IntakeWizardQuick() {
                   {renderStepContent('when', 'whoInjured')}
                   {renderStepContent('when', 'story')}
                 </div>
+              </OptionalSection>
+              <OptionalSection
+                title={tx('approvedContact_saveTitle')}
+                hint={tx('contact_optionalDesc')}
+                optionalLabel={tx('optional_tag')}
+                defaultOpen={!!(formData.contact.email || formData.contact.phone)}
+              >
+                {renderContact()}
               </OptionalSection>
           </div>
         </div>
@@ -7276,9 +7280,9 @@ export default function IntakeWizardQuick() {
         // faultParty mirrors the required fault answer, so it says nothing about this group.
         Object.entries(formData.branch).some(([key, value]) => key !== 'faultParty' && (Array.isArray(value) ? value.length > 0 : !!value))
       return (
-        <div className="space-y-6">
+        <div className="space-y-4" data-intake-panel="impact">
           <RequiredSummary text={tx('required_summary').replace('{count}', '5')} />
-          <div className="min-w-0 space-y-6">
+          <div className="min-w-0 space-y-4">
             {renderStepContent('injury_severity')}
             {renderStepContent('when', 'treatment')}
             {renderStepContent('financial_impact', 'bills')}
@@ -7557,12 +7561,12 @@ export default function IntakeWizardQuick() {
           just below the site nav, so there is no overlap with the nav.
           Full-bleed + border/shadow so scrolled step content does not show
           through the sides of an inset rounded bar (CP-568). */}
-      <div className="sticky top-0 z-30 mb-1 shrink-0 border-b border-slate-200/90 bg-white/95 px-4 pt-2 pb-1.5 shadow-[0_4px_12px_rgba(15,23,42,0.06)] backdrop-blur-md sm:px-0 dark:border-slate-800 dark:bg-slate-950/95" aria-busy={loading}>
+      <div className="sticky top-0 z-30 mx-4 mb-3 shrink-0 rounded-[14px] border border-slate-200/90 bg-white px-3 py-2 shadow-[0_4px_12px_rgba(15,23,42,0.06)] sm:mx-0 dark:border-slate-700 dark:bg-slate-900" aria-busy={loading}>
         <p className={`mb-0.5 text-center text-[11px] font-semibold uppercase tracking-[0.08em] text-brand-700 dark:text-brand-300 md:text-sm ${isFirstStep ? 'hidden sm:block' : 'hidden'}`}>
           {t('intake.timePromise')}
         </p>
-        <h1 className={`text-center font-display font-bold leading-tight text-slate-900 dark:text-slate-50 ${isFirstStep ? 'text-lg sm:text-xl md:text-2xl' : 'text-base sm:text-lg'}`}>
-          {isFirstStep ? t('intake.startHeadline') : stepTitles[currentStep] || visibleSteps[currentStepIndex]?.title}
+        <h1 className="grid min-h-[2.5em] place-items-center text-center text-xl font-bold leading-tight text-slate-900 sm:min-h-0 md:text-2xl dark:text-slate-50">
+          {isFirstStep ? tx('approvedIncident_headline') : stepTitles[currentStep] || visibleSteps[currentStepIndex]?.title}
         </h1>
         {isFirstStep && (
           <p className="mx-auto mt-0.5 hidden max-w-2xl text-center text-xs leading-5 text-slate-600 dark:text-slate-300 sm:block sm:text-sm sm:leading-6 md:text-base md:leading-6">
@@ -7694,13 +7698,9 @@ export default function IntakeWizardQuick() {
         </div>
       )}
 
-      {/* Step 1: reserve the hint's space so returning to an answered first step doesn't shift the layout. */}
-      {isFirstStep && Object.keys(errors).length === 0 && (
+      {isFirstStep && isRevisitingAnsweredStep && Object.keys(errors).length === 0 && (
         <div
-          aria-hidden={!isRevisitingAnsweredStep}
-          className={`mx-4 mb-1 shrink-0 rounded-lg border px-3 py-1 text-xs leading-5 sm:mx-0 sm:px-4 sm:text-sm ${
-            isRevisitingAnsweredStep ? 'border-emerald-100 bg-emerald-50 text-emerald-900' : 'invisible border-transparent'
-          }`}
+          className="mx-4 mb-1 shrink-0 rounded-lg border border-emerald-100 bg-emerald-50 px-3 py-1 text-xs leading-5 text-emerald-900 sm:mx-0 sm:px-4 sm:text-sm"
         >
           <span className="inline-flex items-center gap-1 font-semibold"><Check className="h-3.5 w-3.5" aria-hidden /> {tx('savedAnswer_title')}</span> {tx('savedAnswer_hint')}
         </div>
@@ -7770,10 +7770,10 @@ export default function IntakeWizardQuick() {
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={loading}
+            disabled={loading || contactCheckPending}
             className="min-h-11 flex-1 rounded-xl bg-accent-600 px-5 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-accent-700 disabled:opacity-50 sm:ml-auto sm:flex-none sm:px-6"
           >
-            {loading ? t('intake.submitting') : tx('cta_generateReport')}
+            {loading ? t('intake.submitting') : contactCheckPending ? tx('dupContact_checking') : tx('cta_generateReport')}
           </button>
         ) : currentStep === 'evidence' || currentStep === 'case_details' ? (
           <div className="flex flex-1 items-center justify-end gap-3 sm:ml-auto sm:flex-none">
@@ -7831,7 +7831,7 @@ export default function IntakeWizardQuick() {
                   const email = formData.contact.email.trim().toLowerCase()
                   confirmedIntakeContactRef.current = `${email}|${formData.contact.phone.replace(/\D/g, '').slice(-10)}`
                   setContactDuplicate(null)
-                  validateAndNextRef.current()
+                  resumeContactActionRef.current()
                 }}
                 className="inline-flex min-h-10 flex-1 items-center justify-center rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-accent-700"
               >

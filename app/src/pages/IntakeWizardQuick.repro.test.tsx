@@ -7,10 +7,11 @@
 import { it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createRoot, type Root } from 'react-dom/client'
 import { act } from 'react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom'
 import { ensureAppMessages } from '../i18n'
 import en from '../i18n/locales/en-app.json'
 import IntakeWizardQuick from './IntakeWizardQuick'
+import { checkContactDuplicates, createAssessment } from '../lib/api-plaintiff'
 
 /**
  * Labels are read from the dictionary the wizard renders from rather than
@@ -19,7 +20,7 @@ import IntakeWizardQuick from './IntakeWizardQuick'
 const TREATMENT_ANSWER = en.intake.treatment_er
 
 vi.mock('../lib/api-plaintiff', () => ({
-  createAssessment: vi.fn(async () => ({ id: 'a1' })),
+  createAssessment: vi.fn(async () => 'a1'),
   // Requested when the claimant reaches the consent step. Rejecting is the
   // realistic offline case, and the wizard must show no figure rather than
   // computing one, so this also covers that path if a test walks that far.
@@ -51,6 +52,7 @@ vi.mock('../lib/api-plaintiff', () => ({
 vi.mock('../lib/api', () => ({
   deleteEvidenceFile: vi.fn(async () => ({})),
   extractIncidentDetails: vi.fn(async () => ({})),
+  getEvidenceNotes: vi.fn(async () => []),
 }))
 vi.mock('../lib/api-consent', () => ({
   createConsent: vi.fn(async () => ({})),
@@ -80,6 +82,8 @@ beforeEach(async () => {
   Element.prototype.scrollIntoView = vi.fn()
   window.history.replaceState(null, '', '/assess')
   localStorage.clear()
+  vi.mocked(createAssessment).mockClear()
+  vi.mocked(checkContactDuplicates).mockClear()
   uncaught = []
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -91,12 +95,20 @@ afterEach(() => {
   container.remove()
 })
 
+function ResultsStub() {
+  const { assessmentId } = useParams()
+  return <div data-testid="intake-results">{assessmentId}</div>
+}
+
 async function mount() {
   await act(async () => {
     root = createRoot(container, { onUncaughtError: (e) => uncaught.push(e) })
     root.render(
-      <MemoryRouter initialEntries={["/assess"]}>
-        <IntakeWizardQuick />
+      <MemoryRouter initialEntries={['/assess']}>
+        <Routes>
+          <Route path="/assess" element={<IntakeWizardQuick />} />
+          <Route path="/results/:assessmentId" element={<ResultsStub />} />
+        </Routes>
       </MemoryRouter>
     )
   })
@@ -191,7 +203,10 @@ it('three screens: what happened -> injuries & costs -> review', async () => {
   expect(document.body.textContent).toContain(en.intake.stepHeading_whatHappened)
   expect(document.body.textContent).toContain(en.intake.required_summary.replace('{count}', '3'))
   expect(document.getElementById('incident-exact-date')).toBeTruthy()
+  expect(document.getElementById('contact-email')).toBeNull()
+  await click(buttonWithText(en.intake.approvedContact_saveTitle))
   expect(document.getElementById('contact-email')).toBeTruthy()
+  await assertPhonePrivacy()
 
   await click(buttonWithText('Animal bite / attack'))
   await flush(50)
@@ -277,7 +292,52 @@ it('three screens: what happened -> injuries & costs -> review', async () => {
   expect(document.body.textContent).toContain(en.intake.stepHeading_review)
   expect(document.body.textContent).toContain(en.intake.cta_generateReport)
   expect(document.body.textContent).toContain(en.intake.step + ' 3 ' + en.intake.of + ' 3')
+  await assertPhonePrivacy()
+  const phone = document.getElementById('contact-phone') as HTMLInputElement
+  expect(phone.value.replace(/\D/g, '')).toBe('4155550123')
+  const checks = Array.from(withinPanel('review').querySelectorAll('input[type=checkbox]')) as HTMLInputElement[]
+  expect(checks).toHaveLength(3)
+  await click(checks[0])
+  expect(checks[1].checked).toBe(false)
+  await click(checks[1])
+  await click(checks[2])
+  await change(phone, '415')
+  await click(buttonWithText(en.intake.cta_generateReport))
+  expect(createAssessment).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain(en.intake.contact_phoneError)
+  await change(phone, '4155550124')
+  await click(buttonWithText(en.intake.cta_generateReport))
+  await flush(1600)
+  expect(checkContactDuplicates).toHaveBeenLastCalledWith({ email: 'repro@example.com', phone: phone.value })
+  expect(createAssessment).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(createAssessment).mock.calls[0][0]).toMatchObject({
+    consents: { tos: true, privacy: true, ml_use: true },
+    intakeData: { contact: { email: 'repro@example.com', phone: '(415) 555-0124' } },
+  })
+  expect(document.querySelector('[data-testid=intake-results]')?.textContent).toBe('a1')
 }, 20000)
+
+function withinPanel(name: string) {
+  const panel = document.querySelector(`[data-intake-panel="${name}"]`)
+  expect(panel).toBeTruthy()
+  return panel!
+}
+
+async function assertPhonePrivacy() {
+  const phone = document.getElementById('contact-phone') as HTMLInputElement
+  const disclosure = document.getElementById(phone.getAttribute('aria-describedby')!)!
+  const trigger = phone.labels![0].nextElementSibling!.querySelector('button')!
+  const tip = document.getElementById(trigger.getAttribute('aria-controls')!)!
+  expect(trigger.getAttribute('aria-label')).toBe(en.intake.approvedContact_privacyDetails)
+  expect(disclosure.textContent).toContain(en.intake.contact_smsConsent)
+  expect(Array.from(disclosure.querySelectorAll('a')).map(link => link.getAttribute('href'))).toEqual(['/terms-of-service', '/privacy-policy'])
+  expect(tip.hidden).toBe(true)
+  await click(trigger)
+  expect(tip.hidden).toBe(false)
+  expect(tip.textContent).toContain(en.intake.badge_private)
+  await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
+  expect(tip.hidden).toBe(true)
+}
 
 it('resumes an old draft saved on a retired step onto the screen that now asks it', async () => {
   localStorage.setItem('intake_quick_draft_v2', JSON.stringify({
