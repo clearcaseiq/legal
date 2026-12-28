@@ -13,7 +13,6 @@
     bills: () => get("bills-label").textContent,
     fault: "Who was mostly at fault?",
     lawyer: "Do you currently have an attorney?",
-    settlement: "Have you accepted a settlement?",
   };
   const iconForType = {
     vehicle: "car", slip_fall: "footprints", workplace: "hardhat", medmal: "medical",
@@ -110,6 +109,7 @@
     updateChoices.forEach((update) => update());
     const active = panels.find((panel) => !panel.hidden);
     const step = active.dataset.stage;
+    root.dataset.activeStep = step;
     hero.hidden = step === "4";
     const first = step === "1";
     document.getElementById("preview-headline").textContent = first ? openingHeadline : get("title-" + step).textContent;
@@ -117,8 +117,8 @@
     document.getElementById("preview-helper").hidden = !first;
     document.getElementById("preview-count").textContent = `Step ${Math.min(Number(step), 3)} of 3`;
     const label = document.getElementById("preview-step-name");
-    label.textContent = "· What happened";
-    label.hidden = !first;
+    label.textContent = step === "3" ? "Review & report" : "· What happened";
+    label.hidden = !first && step !== "3";
     document.getElementById("preview-progress").value = [null, 8, 52, 94, 100][Number(step)];
     if (visibleStage && visibleStage !== step) window.scrollTo(0, 0);
     visibleStage = step;

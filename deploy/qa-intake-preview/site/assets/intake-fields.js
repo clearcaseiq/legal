@@ -217,23 +217,40 @@
   );
   impactCore.after(clinical, financial);
 
+  const cards = review.querySelector(".review");
+  const reviewTitle = make("h3", "preview-review-title", "Review your case");
+  cards.before(reviewTitle);
+  cards.setAttribute("aria-label", "Case summary");
+  const incidentTitle = get("incident-main");
+  incidentTitle.classList.add("preview-review-lead");
+  const incidentDetail = get("incident-detail");
+  const incidentFacts = make("ul", "preview-card-facts");
+  incidentDetail.hidden = true;
+  incidentDetail.after(incidentFacts);
+  const impactText = get("impact-text");
+  const billLabel = make("p", "preview-bill-label", "Reported medical bills");
+  const billAmount = make("p", "preview-review-lead");
+  const billNote = make("p", "preview-bill-note", "Self-reported expenses");
+  impactText.after(billLabel, billAmount, billNote);
+
   const settlement = get("settlement");
-  settlement.replaceChildren(new Option("Choose an answer (optional)", ""), new Option("No"), new Option("Yes, accepted"), new Option("Yes, received"), new Option("Not sure"));
+  settlement.replaceChildren(new Option("Select an answer", ""), new Option("No"), new Option("Yes, accepted"), new Option("Yes, received"), new Option("Not sure"));
   const settlementNote = make("p", "note sub", "If a settlement was accepted or paid, a reviewer needs to know before you request attorney review.");
   settlementNote.setAttribute("role", "status");
   settlement.closest(".split").after(settlementNote);
   const lawyerNote = make("p", "sub", "If you already have a lawyer, your case won’t be sent to another attorney through this flow.");
   settlementNote.after(lawyerNote);
   const contactHeading = get("email").closest(".group.rule");
-  contactHeading.querySelector("h3").textContent = "Review your contact details (optional)";
-  contactHeading.querySelector("p").textContent = "Skip this and still view Results. If you previously added a contact, it appears here. Requesting attorney review later is a separate choice.";
+  contactHeading.querySelector("h3").textContent = "Your contact details (optional)";
+  contactHeading.querySelector("p").textContent = "You can get your report without contact details. If you request attorney review later, you’ll need both an email address and a phone number and must give permission to share your case.";
   const contactFields = ["email", "phone"];
   for (const name of contactFields) {
     const control = get(name);
+    control.labels[0].firstChild.textContent = name === "email" ? "Email address " : "Phone number ";
     control.required = false;
     control.defaultValue = "";
     control.value = "";
-    control.placeholder = name === "email" ? "jordan@example.com" : "916-555-0142";
+    control.placeholder = name === "email" ? "jordan@example.com" : "(916) 555-0142";
     control.autocomplete = "off";
     control.addEventListener("input", () => { input(`save-${name}`).value = control.value; });
     input(`save-${name}`).addEventListener("input", () => { control.value = input(`save-${name}`).value; });
@@ -265,6 +282,18 @@
     phone.setAttribute("aria-describedby", [describedBy, disclosure.id].filter(Boolean).join(" "));
   };
   [input("save-phone"), get("phone")].forEach(addPhoneDisclosure);
+  const addConsentLink = (name, title, path, introduction) => {
+    const row = get(name).closest("label");
+    const text = make("span", "", introduction);
+    const link = make("a", "", title);
+    link.href = `https://www.clearcaseiq.com/${path}`;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    text.append(link, ".");
+    row.replaceChildren(get(name), text);
+  };
+  addConsentLink("terms", "Terms of Service", "terms-of-service", "I agree to the ");
+  addConsentLink("privacy", "Privacy Policy", "privacy-policy", "I accept the ");
   const extraReview = ["incident", "impact"].map((section) => {
     const list = make("dl", "preview-review-facts");
     const fold = details("See additional answers", "Only answers that still apply are included.", list);
@@ -286,25 +315,31 @@
     const date = get("date").valueAsDate;
     const type = displayed("type");
     const subtype = displayed("subtype") || displayed("description");
-    const location = [value("city"), `${displayed("county")} County`, displayed("state")].filter(Boolean).join(", ");
-    const incidentDate = approximate ? `${dateText(date, monthOptions)} (approximate)` : dateText(date, dateOptions);
-    get("incident-main").textContent = [`${type}: ${subtype}`, incidentDate, location].join(" · ");
-    const details = [
+    const county = displayed("county");
+    const location = [value("city"), county && `${county} County`, displayed("state")].filter(Boolean).join(", ");
+    const incidentDate = date ? (approximate ? `${dateText(date, monthOptions)} (approximate)` : dateText(date, dateOptions)) : "";
+    incidentTitle.textContent = [type, subtype].filter(Boolean).join(" · ");
+    const facts = [
+      incidentDate,
+      location,
+      displayed("fault") ? "Reported fault: " + displayed("fault") : "",
       displayed("person") ? "Injured: " + displayed("person") : "Injured party not specified",
-      "Reported fault: " + displayed("fault"),
     ];
-    for (const name of ["detail", "detail2"]) {
-      if (displayed(name)) details.push(`${get(`${name}-label`).textContent} ${displayed(name)}`);
-    }
-    get("incident-detail").textContent = details.join(" · ");
-    const basics = [
-      displayed("severity"), `Care: ${displayed("care")}`, `Reported medical bills: ${money("bills-exact") || displayed("bills")}`,
-      displayed("work"), displayed("wage") ? `Reported lost wages: ${displayed("wage")}` : "",
-      displayed("damage"), displayed("repair") ? `Repairs: ${displayed("repair")}` : "", displayed("rental") ? `Rental: ${displayed("rental")}` : "",
-    ];
-    get("impact-text").textContent = basics.filter(Boolean).join(" · ");
-    reviewFacts(extraReview[0], [...entries(["city", "zip", "story", ...branchSlots])]);
+    incidentFacts.replaceChildren(...facts.filter(Boolean).map((text) => make("li", "", text)));
+    const care = displayed("care");
+    impactText.textContent = !care || get("care").selectedIndex === 3 ? (care || "Care not reported") : `Care received: ${care}`;
+    const bills = money("bills-exact") || displayed("bills");
+    billAmount.textContent = bills || "Not reported";
+    billNote.hidden = !bills || bills === "Not sure";
+    const branchAnswers = ["detail", "detail2"].map((name) => [get(`${name}-label`).textContent, displayed(name)]);
+    reviewFacts(extraReview[0], [...branchAnswers, ...entries(["zip", "story", ...branchSlots])]);
     reviewFacts(extraReview[1], [
+      ["Injury severity", displayed("severity")],
+      ["Time missed from work", displayed("work")],
+      ["Reported lost wages", displayed("wage")],
+      ["Vehicle damage", displayed("damage")],
+      ["Repair or replacement cost", displayed("repair")],
+      ["Rental or transportation costs", displayed("rental")],
       ...entries(["first-care", "ems", "body-location", "diagnosis", "prior", "imaging", "followup", "surgery", "recovery", "symptoms", "daily-impact", "future-kind"]),
       ["Expected future costs", displayed("future")],
       ...entries(["out-of-pocket", "health-coverage", "payer", "medicare", "insured", "policy", "um-uim", "pip", "medpay"]),
@@ -454,6 +489,10 @@
 
   const originalGenerate = get("generate");
   const generate = originalGenerate.cloneNode(true);
+  generate.textContent = "Generate my report ";
+  const forward = make("span", "", "→");
+  forward.setAttribute("aria-hidden", "true");
+  generate.append(forward);
   originalGenerate.replaceWith(generate);
   generate.addEventListener("click", () => {
     const exact = input("bills-exact");
