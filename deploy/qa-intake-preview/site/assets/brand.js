@@ -99,6 +99,9 @@
   const hero = document.getElementById("preview-hero");
   get("title-1").textContent = "Tell us what happened";
   root.querySelector(".shell").prepend(hero);
+  const frame = node("div", "preview-step-frame");
+  panels[0].before(frame);
+  frame.append(...panels.slice(0, 3));
   const updateChoices = Object.entries(titles).map(([name, title]) => picker(name, title));
   panels.forEach((panel) => {
     if (panel.dataset.stage !== "4") {
@@ -113,16 +116,14 @@
     const step = active.dataset.stage;
     root.dataset.activeStep = step;
     hero.hidden = step === "4";
-    const first = step === "1";
+    panels.slice(0, 3).forEach((panel) => { panel.inert = panel !== active; });
     document.getElementById("preview-headline").textContent = get("title-" + step).textContent;
-    document.getElementById("preview-promise").hidden = !first;
-    document.getElementById("preview-helper").hidden = !first;
     document.getElementById("preview-count").textContent = `Step ${Math.min(Number(step), 3)} of 3`;
-    const label = document.getElementById("preview-step-name");
-    label.textContent = "Review & report";
-    label.hidden = step !== "3";
     document.getElementById("preview-progress").value = [null, 33, 66, 100, 100][Number(step)];
-    if (visibleStage && visibleStage !== step) window.scrollTo(0, 0);
+    if (visibleStage && visibleStage !== step) {
+      get("title-" + step).focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+    }
     visibleStage = step;
   };
   const observer = new MutationObserver(sync);
