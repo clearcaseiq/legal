@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ClearCaseIQ | Plaintiff intake preview</title>
+  <style>
+    #cciq-case-preview {
+      color-scheme: light dark;
+      --page: light-dark(#f0f4f8, #151e2a);
+      --surface: light-dark(#fff, #1d2938);
+      --ink: light-dark(#1e3045, #eef3f8);
+      --muted: light-dark(#4e6074, #b6c4d2);
+      --line: light-dark(#ced9e4, #516477);
+      --accent: light-dark(#34547a, #afcdec);
+      --selected: light-dark(#eaf1f8, #2b3d54);
+      --on-accent: light-dark(#fff, #192e45);
+      --error: light-dark(#a2252d, #ffb8bb);
+      font: 14px/1.45 system-ui, sans-serif;
+      color: var(--ink); background: var(--page); border-radius: 12px; overflow: hidden;
+    }
+    #cciq-case-preview * { box-sizing: border-box; }
+    #cciq-case-preview [hidden] { display: none !important; }
+    #cciq-case-preview .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    #cciq-case-preview .shell { max-width: 700px; margin: auto; padding: 18px clamp(12px, 4vw, 32px) 25px; }
+    #cciq-case-preview header { padding-bottom: 15px; font-size: 17px; font-weight: 720; letter-spacing: -.025em; color: var(--accent); }
+    #cciq-case-preview .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; padding: 0; margin: 0 0 14px; list-style: none; }
+    #cciq-case-preview button { color: inherit; font: inherit; cursor: pointer; }
+    #cciq-case-preview .step { display: flex; align-items: center; gap: 7px; min-height: 46px; width: 100%; padding: 7px 8px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--muted); font-size: 12px; text-align: left; }
+    #cciq-case-preview .step span { display: grid; flex: 0 0 21px; height: 21px; place-items: center; border: 1px solid var(--line); border-radius: 50%; }
+    #cciq-case-preview .step[aria-current="step"] { border-color: var(--accent); background: var(--selected); color: var(--ink); font-weight: 680; }
+    #cciq-case-preview .step[aria-current="step"] span, #cciq-case-preview .action.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+    #cciq-case-preview .panel { padding: clamp(16px, 4vw, 28px); background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
+    #cciq-case-preview h2 { font-size: clamp(22px, 4vw, 28px); letter-spacing: -.03em; line-height: 1.15; margin: 0 0 8px; }
+    #cciq-case-preview h3 { font-size: 15px; margin: 0; }
+    #cciq-case-preview p { margin: 0; }
+    #cciq-case-preview .sub { color: var(--muted); font-size: 13px; font-weight: 400; }
+    #cciq-case-preview .group { display: grid; gap: 12px; margin-top: 17px; }
+    #cciq-case-preview .split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+    #cciq-case-preview .wide { grid-column: 1 / -1; }
+    #cciq-case-preview .question { display: grid; align-content: start; gap: 5px; min-width: 0; font-size: 13px; font-weight: 620; }
+    #cciq-case-preview :is(select, textarea, input:not([type="checkbox"])) { width: 100%; min-width: 0; min-height: 42px; margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-weight: 450; }
+    #cciq-case-preview select { padding-right: 22px; }
+    #cciq-case-preview textarea { min-height: 72px; resize: vertical; }
+    #cciq-case-preview :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    #cciq-case-preview .rule { border-top: 1px solid var(--line); padding-top: 15px; }
+    #cciq-case-preview .check { display: flex; gap: 9px; align-items: start; font-size: 13px; }
+    #cciq-case-preview .check input { flex: 0 0 17px; width: 17px; height: 17px; margin: 2px 0 0; accent-color: var(--accent); }
+    #cciq-case-preview .actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 20px; }
+    #cciq-case-preview .actions.end { justify-content: flex-end; }
+    #cciq-case-preview .action { min-height: 42px; padding: 8px 13px; border: 1px solid var(--line); border-radius: 8px; font-weight: 620; }
+    #cciq-case-preview .action:not(.primary) { background: var(--surface); }
+    #cciq-case-preview .note { margin-top: 15px; padding: 9px 11px; border-radius: 8px; background: var(--selected); }
+    #cciq-case-preview .review { margin: 14px 0 0; }
+    #cciq-case-preview .review-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+    #cciq-case-preview .review-row p { margin: 2px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+    #cciq-case-preview .edit { min-height: 40px; padding: 4px; background: none; border: 0; color: var(--accent); font-weight: 630; font-size: 13px; }
+    #cciq-case-preview .error { color: var(--error); font-size: 13px; }
+    #cciq-case-preview [aria-invalid="true"] { border-color: var(--error) !important; }
+    @media (max-width: 465px) {
+      #cciq-case-preview .split { grid-template-columns: minmax(0, 1fr); }
+      #cciq-case-preview .step { flex-direction: column; gap: 3px; text-align: center; font-size: 11px; }
+      #cciq-case-preview .step span { flex-basis: auto; width: 21px; }
+    }
+  </style>
+  <link rel="icon" href="./assets/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./assets/brand.css">
+</head>
+<body>
+  <header class="preview-header"><div class="preview-header-inner">
+    <span class="preview-wordmark"><img src="./assets/mark.svg" alt="" width="58" height="58">ClearCase<b>IQ</b></span>
+    <span class="preview-label">Intake preview<br>Fictional data only</span>
+  </div></header>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute"><symbol id="preview-icon-car" viewBox="0 0 24 24"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"></path><circle cx="7" cy="17" r="2"></circle><path d="M9 17h6"></path><circle cx="17" cy="17" r="2"></circle></symbol><symbol id="preview-icon-footprints" viewBox="0 0 24 24"><path d="M4 16v-2.38C4 11.5 2.97 10.5 3 8c.03-2.72 1.49-6 4.5-6C9.37 2 10 3.8 10 5.5c0 3.11-2 5.66-2 8.68V16a2 2 0 1 1-4 0Z"></path><path d="M20 20v-2.38c0-2.12 1.03-3.12 1-5.62-.03-2.72-1.49-6-4.5-6C14.63 6 14 7.8 14 9.5c0 3.11 2 5.66 2 8.68V20a2 2 0 1 0 4 0Z"></path><path d="M16 17h4"></path><path d="M4 13h4"></path></symbol><symbol id="preview-icon-hardhat" viewBox="0 0 24 24"><path d="M2 18a1 1 0 0 0 1 1h18a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v2z"></path><path d="M10 10V5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v5"></path><path d="M4 15v-3a6 6 0 0 1 6-6"></path><path d="M14 6a6 6 0 0 1 6 6v3"></path></symbol><symbol id="preview-icon-medical" viewBox="0 0 24 24"><path d="M4.8 2.3A.3.3 0 1 0 5 2H4a2 2 0 0 0-2 2v5a6 6 0 0 0 6 6a6 6 0 0 0 6-6V4a2 2 0 0 0-2-2h-1a.2.2 0 1 0 .3.3"></path><path d="M8 15v1a6 6 0 0 0 6 6a6 6 0 0 0 6-6v-4"></path><circle cx="20" cy="10" r="2"></circle></symbol><symbol id="preview-icon-dog" viewBox="0 0 24 24"><path d="M10 5.172C10 3.782 8.423 2.679 6.5 3c-2.823.47-4.113 6.006-4 7 .08.703 1.725 1.722 3.656 1 1.261-.472 1.96-1.45 2.344-2.5"></path><path d="M14.267 5.172c0-1.39 1.577-2.493 3.5-2.172 2.823.47 4.113 6.006 4 7-.08.703-1.725 1.722-3.656 1-1.261-.472-1.855-1.45-2.239-2.5"></path><path d="M8 14v.5"></path><path d="M16 14v.5"></path><path d="M11.25 16.25h1.5L12 17l-.75-.75Z"></path><path d="M4.42 11.247A13.152 13.152 0 0 0 4 14.556C4 18.728 7.582 21 12 21s8-2.272 8-6.444c0-1.061-.162-2.2-.493-3.309m-9.243-6.082A8.801 8.801 0 0 1 12 5c.78 0 1.5.108 2.161.306"></path></symbol><symbol id="preview-icon-package" viewBox="0 0 24 24"><path d="m7.5 4.27 9 5.15"></path><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></symbol><symbol id="preview-icon-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></symbol><symbol id="preview-icon-droplets" viewBox="0 0 24 24"><path d="M7 16.3c2.2 0 4-1.83 4-4.05 0-1.16-.57-2.26-1.71-3.19S7.29 6.75 7 5.3c-.29 1.45-1.14 2.84-2.29 3.76S3 11.1 3 12.25c0 2.22 1.8 4.05 4 4.05z"></path><path d="M12.56 6.6A10.97 10.97 0 0 0 14 3.02c.5 2.5 2 4.9 4 6.5s3 3.5 3 5.5a6.98 6.98 0 0 1-11.91 4.97"></path></symbol><symbol id="preview-icon-bed" viewBox="0 0 24 24"><path d="M2 20v-8a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v8"></path><path d="M4 10V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4"></path><path d="M12 4v6"></path><path d="M2 18h20"></path></symbol><symbol id="preview-icon-heart" viewBox="0 0 24 24"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"></path><path d="M3.22 12H9.5l.5-1 2 4.5 2-7 1.5 3.5h5.27"></path></symbol><symbol id="preview-icon-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></symbol><symbol id="preview-icon-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"></path></symbol></svg>
+  <main><div id="preview-hero" class="preview-hero">
+  <p id="preview-promise" class="promise">Free case assessment • Takes a few minutes • No obligation</p>
+  <h1 id="preview-headline"></h1>
+  <p id="preview-helper" class="hero-helper">Answer a few guided questions. You will get a case snapshot, evidence checklist, and next-step options.</p>
+  <div class="step-status">
+    <span><strong id="preview-count"></strong><span id="preview-step-name"></span></span>
+    <button id="preview-reset" type="button">Start over <span aria-hidden="true">↻</span></button>
+  </div>
+  <progress id="preview-progress" class="preview-progress" max="100" aria-label="Intake progress"></progress>
+</div><div id="cciq-case-preview">
+
+  <p class="sr">Explore the proposed three-step ClearCaseIQ intake across all case types using fictional examples.</p>
+  <div class="shell">
+    <header>ClearCaseIQ</header>
+    <nav aria-label="Intake steps">
+      <ol class="steps">
+        <li><button type="button" class="step" data-open="1" aria-controls="cciq-all-incident" aria-current="step"><span>1</span> Incident</button></li>
+        <li><button type="button" class="step" data-open="2" aria-controls="cciq-all-impact"><span>2</span> Injuries &amp; costs</button></li>
+        <li><button type="button" class="step" data-open="3" aria-controls="cciq-all-review"><span>3</span> Review</button></li>
+      </ol>
+    </nav>
+    <section class="panel" id="cciq-all-incident" data-stage="1" aria-labelledby="cciq-all-title-1">
+      <h2 tabindex="-1" id="cciq-all-title-1">What happened?</h2>
+      <p class="sub">Start with the details you know about the incident.</p>
+      <div class="group">
+        <label class="question">Incident type <select id="cciq-all-type" aria-describedby="cciq-all-example">
+          <option value="vehicle">Vehicle accident</option><option value="slip_fall">Slip / trip / unsafe property</option>
+          <option value="workplace">Workplace injury</option><option value="medmal">Medical error or malpractice</option>
+          <option value="dog_bite">Animal bite / attack</option><option value="product">Defective product</option>
+          <option value="assault">Assault or negligent security</option><option value="toxic">Exposure to toxic substances</option>
+          <option value="nursing_home_abuse">Nursing home abuse</option><option value="wrongful_death">Wrongful death</option>
+          <option value="other">Other injury</option>
+        </select><span class="sub" id="cciq-all-example">Changing the incident type loads a different fictional case.</span></label>
+        <div class="split">
+          <label class="question wide" id="cciq-all-subtype-row"><span id="cciq-all-subtype-label">Which best describes your accident?</span><select id="cciq-all-subtype"><option>Car</option></select></label>
+          <label class="question wide" id="cciq-all-description-row" hidden><span id="cciq-all-description-label">Briefly describe your injury</span><textarea id="cciq-all-description" required maxlength="250" aria-describedby="cciq-all-description-error"></textarea><small class="error" id="cciq-all-description-error" role="alert" hidden></small></label>
+          <label class="question">Incident date <input id="cciq-all-date" type="date" value="2026-10-12" required aria-describedby="cciq-all-date-error"><small class="error" id="cciq-all-date-error" role="alert" hidden></small></label>
+          <label class="question"><span>Who was injured? <span class="sub">(optional)</span></span><select id="cciq-all-person"><option value="self">Myself</option><option value="child">My child</option><option value="dependent">Someone I care for</option><option value="deceased">Someone who passed away</option><option value="">Prefer not to answer</option></select></label>
+          <label class="question">State <input id="cciq-all-state" value="California" required aria-describedby="cciq-all-state-error"><small class="error" id="cciq-all-state-error" role="alert" hidden></small></label>
+          <label class="question">County <input id="cciq-all-county" value="Sacramento" required aria-describedby="cciq-all-county-error"><small class="error" id="cciq-all-county-error" role="alert" hidden></small></label>
+        </div>
+        <div class="group rule">
+          <h3>Fault and incident details</h3>
+          <div class="split">
+            <label class="question">Who was mostly at fault? <select id="cciq-all-fault"><option>Other driver</option><option>Shared responsibility</option><option>Not sure</option></select></label>
+            <label class="question" id="cciq-all-detail-row"><span id="cciq-all-detail-label">How did the crash happen?</span><select id="cciq-all-detail"><option>Rear-end collision</option></select></label>
+            <label class="question" id="cciq-all-detail2-row"><span id="cciq-all-detail2-label">Was a police report made?</span><select id="cciq-all-detail2"><option>Yes</option></select></label>
+          </div>
+        </div>
+      </div>
+      <p class="note sub">You’ll confirm your contact details before viewing your case report.</p>
+      <div class="actions end"><button type="button" class="action primary" data-open="2">Continue <span aria-hidden="true">→</span></button></div>
+    </section>
+    <section class="panel" id="cciq-all-impact" data-stage="2" aria-labelledby="cciq-all-title-2" hidden>
+      <h2 tabindex="-1" id="cciq-all-title-2">How did it affect you?</h2>
+      <p class="sub" id="cciq-all-impact-intro">Tell us about injuries, treatment, and costs. Ranges are fine.</p>
+      <div class="group">
+        <div class="split">
+          <label class="question" id="cciq-all-severity-row">How serious were the injuries? <select id="cciq-all-severity"><option>Minor</option><option selected>Moderate</option><option>Serious</option><option>Surgery or major</option><option>Not sure yet</option></select></label>
+          <label class="question"><span id="cciq-all-care-label">Where did you first get care?</span><select id="cciq-all-care"><option>Emergency room</option><option selected>Urgent care</option><option>Primary care / clinic</option><option>No treatment yet</option><option>Other</option></select></label>
+          <label class="question"><span id="cciq-all-bills-label">Medical bills so far</span><select id="cciq-all-bills"><option>Under $2,500</option><option selected>$2,500 – $10,000</option><option>$10,000 – $50,000</option><option>Over $50,000</option><option>Not sure</option></select></label>
+          <label class="question" id="cciq-all-future-row">Expected future medical costs <select id="cciq-all-future"><option>None expected</option><option>Under $5,000</option><option>$5,000 – $25,000</option><option>More than $25,000</option><option selected>Not sure</option></select></label>
+          <label class="question" id="cciq-all-work-row">Time missed from work <select id="cciq-all-work"><option>No missed work</option><option selected>A few days</option><option>1 – 4 weeks</option><option>More than one month</option><option>Retired / Not working</option></select></label>
+          <label class="question" id="cciq-all-wage-row">Estimated lost wages <select id="cciq-all-wage"><option>Under $1,000</option><option>$1,000 – $5,000</option><option>$5,000 – $10,000</option><option>More than $10,000</option><option>Not sure</option></select></label>
+        </div>
+        <div class="group rule" id="cciq-all-vehicle">
+          <h3>Vehicle damage and costs</h3>
+          <label class="question">How severe was the vehicle damage? <select id="cciq-all-damage"><option>No damage</option><option>Minor cosmetic damage</option><option selected>Moderate damage</option><option>Vehicle not drivable</option><option>Total loss</option></select></label>
+          <div class="split" id="cciq-all-vehicle-costs">
+            <label class="question">Repair or replacement cost <select id="cciq-all-repair"><option>Under $1,000</option><option selected>$1,000 – $5,000</option><option>$5,000 – $15,000</option><option>Over $15,000</option><option>Not sure</option></select></label>
+            <label class="question">Rental or transportation costs <select id="cciq-all-rental"><option>None</option><option selected>Under $500</option><option>$500 – $2,000</option><option>Over $2,000</option><option>Not sure</option></select></label>
+          </div>
+        </div>
+      </div>
+      <div class="actions"><button type="button" class="action" data-open="1"><span aria-hidden="true">←</span> Back</button><button type="button" class="action primary" data-open="3">Continue <span aria-hidden="true">→</span></button></div>
+    </section>
+    <section class="panel" id="cciq-all-review" data-stage="3" aria-labelledby="cciq-all-title-3" hidden>
+      <h2 tabindex="-1" id="cciq-all-title-3">Review and get your report</h2>
+      <p class="sub">Check your answers. You can edit either section before continuing.</p>
+      <div class="review">
+        <div class="review-row"><div><h3>Incident</h3><p id="cciq-all-incident-main"></p><p id="cciq-all-incident-detail"></p></div><button type="button" class="edit" data-open="1" aria-label="Edit incident">Edit</button></div>
+        <div class="review-row"><div><h3 id="cciq-all-impact-heading">Injuries and costs</h3><p id="cciq-all-impact-text"></p></div><button type="button" class="edit" data-open="2" aria-label="Edit injuries and costs">Edit</button></div>
+      </div>
+      <div class="group rule">
+        <h3>Attorney and settlement status</h3>
+        <div class="split">
+          <label class="question">Do you currently have an attorney? <select id="cciq-all-lawyer"><option>No</option><option>Yes</option></select></label>
+          <label class="question">Have you accepted a settlement? <select id="cciq-all-settlement"><option>No</option><option>Yes</option><option>Not sure</option></select></label>
+        </div>
+      </div>
+      <div class="group rule">
+        <div><h3>Confirm your contact details</h3><p class="sub">These details let you access your case report later and let us follow up if you request attorney review.</p></div>
+        <div class="split">
+          <label class="question">Email <input id="cciq-all-email" type="email" value="jordan@example.com" required aria-describedby="cciq-all-email-error"><small class="error" id="cciq-all-email-error" role="alert" hidden></small></label>
+          <label class="question">Phone <input id="cciq-all-phone" type="tel" value="916-555-0142" required aria-describedby="cciq-all-phone-error"><small class="error" id="cciq-all-phone-error" role="alert" hidden></small></label>
+        </div>
+      </div>
+      <div class="group rule">
+        <h3>Consent</h3>
+        <label class="check"><input id="cciq-all-terms" type="checkbox" required aria-describedby="cciq-all-terms-error"> I agree to the Terms of Service.</label>
+        <small class="error" id="cciq-all-terms-error" role="alert" hidden></small>
+        <label class="check"><input id="cciq-all-privacy" type="checkbox" required aria-describedby="cciq-all-privacy-error"> I accept the Privacy Policy.</label>
+        <small class="error" id="cciq-all-privacy-error" role="alert" hidden></small>
+        <label class="check"><input id="cciq-all-ai" type="checkbox" required aria-describedby="cciq-all-ai-error"> I consent to AI processing of my information for case analysis.</label>
+        <small class="error" id="cciq-all-ai-error" role="alert" hidden></small>
+      </div>
+      <div class="actions"><button type="button" class="action" data-open="2"><span aria-hidden="true">←</span> Back</button><button type="button" class="action primary" id="cciq-all-generate">Generate report</button></div>
+    </section>
+    <section class="panel" data-stage="4" aria-labelledby="cciq-all-title-4" hidden>
+      <h2 tabindex="-1" id="cciq-all-title-4">Your case report</h2>
+      <p class="sub">Results is where you’d see your assessment and add supporting documents, such as a bill or incident report.</p>
+      <p class="note sub">No assessment was run and nothing was submitted.</p>
+      <div class="actions"><button type="button" class="action" data-open="3"><span aria-hidden="true">←</span> Back to review</button></div>
+    </section>
+  </div>
+  <script>
+    (() => {
+      const root = document.getElementById("cciq-case-preview");
+      const get = (name) => root.querySelector("#cciq-all-" + name);
+      const yesNo = ["Yes", "No", "Not sure"];
+      const cases = {
+        vehicle: {
+          prompt: "Which best describes your accident?", subtypes: ["Car", "Truck", "Motorcycle", "Uber / Lyft", "Pedestrian", "Bicycle", "Bus", "Multi-vehicle", "Something else"],
+          fault: "Other driver", facts: [["How did the crash happen?", ["Rear-end collision", "Side impact", "Head-on collision", "Left turn crash", "Multi-vehicle crash", "Pedestrian hit", "Bicycle accident", "Not sure"]], ["Was a police report made?", yesNo]]
+        },
+        slip_fall: {
+          prompt: "Where did the incident happen?", subtypes: ["Store", "Apartment", "Sidewalk", "Workplace", "Hotel", "Private home"],
+          fault: "Property owner or business", facts: [["What caused the fall?", ["Wet floor", "Uneven surface", "Broken stairs", "Poor lighting", "Debris or obstacle", "Ice or snow", "Not sure"]], ["Was an incident report completed?", yesNo]],
+          impact: { bills: 0, work: 0, future: 0 }
+        },
+        workplace: {
+          prompt: "What type of workplace?", subtypes: ["Construction", "Warehouse", "Office", "Delivery", "Repetitive injury"], sample: 1,
+          fault: "Other party", facts: [["What caused the workplace injury?", ["Fall", "Equipment accident", "Vehicle accident", "Repetitive motion", "Chemical exposure", "Not sure"], 1], ["Was it reported to your employer?", yesNo]],
+          impact: { severity: 2, care: 0, bills: 2, work: 2, wage: 1, future: 1 }
+        },
+        medmal: {
+          prompt: "What went wrong?", subtypes: ["Misdiagnosis", "Surgery error", "Medication error", "Birth injury", "Delayed treatment"], sample: 4,
+          fault: "Provider or facility", facts: [["Where did the treatment occur?", ["Hospital", "Clinic", "Urgent care", "Nursing home", "Private doctor"]], ["Did another doctor tell you a mistake occurred?", yesNo, 2]],
+          impact: { severity: 2, care: 0, bills: 2, work: 2, wage: 1, future: 2 }
+        },
+        dog_bite: {
+          prompt: "What happened?", subtypes: ["Dog bite", "Knock down", "Other animal"],
+          fault: "Animal owner", facts: [["Was the dog owned by someone?", ["Yes", "No / stray", "Not sure"]], ["Did the dog have a history of aggression?", yesNo, 2]],
+          otherAnimal: [["What type of animal was involved?", ["Cat", "Other animal", "Not sure"]]],
+          impact: { bills: 0, work: 0, future: 0 }
+        },
+        product: {
+          prompt: "What type of product was involved?", subtypes: ["Vehicle", "Medication", "Medical device", "Consumer product"], sample: 3,
+          fault: "Other party", facts: [["Did the product malfunction?", yesNo], ["Do you still have the product?", yesNo]],
+          impact: { care: 0, bills: 1, work: 1, future: 1 }
+        },
+        assault: {
+          prompt: "Where did the incident occur?", subtypes: ["Apartment", "Hotel", "Nightclub / bar", "Parking lot", "Business"], sample: 3,
+          fault: "Other party", facts: [["Were any prior incidents known?", yesNo, 2], ["Were security cameras present?", yesNo]],
+          impact: { severity: 2, care: 0, bills: 1, work: 2, wage: 1 }
+        },
+        toxic: {
+          prompt: "What were you exposed to?", subtypes: ["Workplace", "Chemical spill", "Mold", "Asbestos", "Product"], sample: 2,
+          fault: "Other party", facts: [["How long did the exposure last?", ["Single exposure", "Days", "Weeks", "Months", "Not sure"], 3], ["Did you report the issue?", ["Landlord", "Employer", "Government agency", "No", "Not sure"]]],
+          impact: { care: 2, bills: 0, work: 0, future: 1 }
+        },
+        nursing_home_abuse: {
+          prompt: "What happened?", subtypes: ["Fall", "Neglect", "Pressure sore", "Medication error", "Physical abuse"], sample: 1, person: "dependent",
+          fault: "Facility", facts: [["Was it reported to the facility or the state?", yesNo], ["Is your loved one still living at the facility?", yesNo, 1]],
+          impact: { severity: 2, care: 0, bills: 2, work: 4, future: 2 }
+        },
+        wrongful_death: {
+          prompt: "What caused the death?", subtypes: ["Vehicle", "Medical", "Workplace", "Premises", "Product"], person: "deceased",
+          fault: "Other party", facts: [], impact: { care: 0, bills: 2, work: 4 }
+        },
+        other: {
+          prompt: "Briefly describe your injury", description: "My wrist was injured when a display shelf fell at a community event.",
+          fault: "Other party", facts: [["Who caused the injury?", ["Another person", "Business", "Property owner", "Employer", "Product", "Not sure"], 1], ["Do you have photos?", yesNo]],
+          impact: { care: 2, bills: 0, work: 0, future: 0 }
+        }
+      };
+      const defaults = { severity: 1, care: 1, bills: 1, future: 4, work: 1, wage: 0, damage: 2, repair: 1, rental: 1, lawyer: 0, settlement: 0 };
+      const incidentChecks = {
+        date: "Enter an incident date to continue.",
+        state: "Enter the incident state to continue.",
+        county: "Enter the incident county to continue.",
+        description: "Describe the injury to continue."
+      };
+      const contactChecks = {
+        email: "Enter a valid email address to continue.",
+        phone: "Enter a phone number to continue.",
+        terms: "Accept the Terms of Service to continue.",
+        privacy: "Accept the Privacy Policy to continue.",
+        ai: "Confirm consent to AI processing to continue."
+      };
+      const selectedCase = () => cases[get("type").value];
+      const text = (name) => {
+        const field = get(name);
+        return field.tagName === "SELECT" ? (field.selectedOptions[0]?.textContent.trim() || "") : field.value.trim();
+      };
+      const setOptions = (name, options, sample = 0) => {
+        const field = get(name);
+        field.options.length = 0;
+        options.forEach((value) => field.add(new Option(value)));
+        field.selectedIndex = sample;
+      };
+      const toggle = (name, visible) => {
+        const group = get(name);
+        group.hidden = !visible;
+        group.querySelectorAll("input, select, textarea").forEach((field) => { field.disabled = !visible; });
+      };
+      const show = (step) => {
+        root.querySelectorAll("[data-stage]").forEach((panel) => { panel.hidden = panel.dataset.stage !== step; });
+        root.querySelectorAll(".step").forEach((button) => {
+          if (button.dataset.open === step) button.setAttribute("aria-current", "step");
+          else button.removeAttribute("aria-current");
+        });
+        get("title-" + step).focus();
+      };
+      const error = (name, message = "") => {
+        const feedback = get(name + "-error");
+        feedback.textContent = message;
+        feedback.hidden = !message;
+        if (message) get(name).setAttribute("aria-invalid", "true");
+        else get(name).removeAttribute("aria-invalid");
+      };
+      const check = (step, checks) => {
+        let first = "";
+        Object.entries(checks).forEach(([name, message]) => {
+          const field = get(name);
+          const invalid = !field.disabled && (!field.validity.valid || (field.type !== "checkbox" && !field.value.trim()));
+          error(name, invalid ? message : "");
+          if (invalid && !first) first = name;
+        });
+        if (!first) return true;
+        if (root.querySelector('[data-stage="' + step + '"]').hidden) show(step);
+        get(first).focus();
+        return false;
+      };
+      let shownFacts;
+      const factsForType = (reload = false) => {
+        const entry = selectedCase();
+        const facts = entry.otherAnimal && text("subtype") === "Other animal" ? entry.otherAnimal : entry.facts;
+        if (!reload && shownFacts === facts) return;
+        shownFacts = facts;
+        ["detail", "detail2"].forEach((name, index) => {
+          const fact = facts[index];
+          toggle(name + "-row", Boolean(fact));
+          if (fact) {
+            get(name + "-label").textContent = fact[0];
+            setOptions(name, fact[1], fact[2] || 0);
+          }
+        });
+      };
+      const syncCosts = () => {
+        const person = get("person").value;
+        const deceased = person === "deceased" || get("type").value === "wrongful_death";
+        const workApplies = !deceased && person !== "child";
+        const vehicle = get("type").value === "vehicle";
+        const title = deceased ? "Medical care and costs" : person === "child" || person === "dependent" ? "How did it affect them?" : "How did it affect you?";
+        get("title-2").textContent = title;
+        get("impact-intro").textContent = deceased ? "Tell us about medical care before your loved one passed away and any bills you know about." : "Tell us about injuries, treatment, and costs. Ranges are fine.";
+        get("care-label").textContent = deceased ? "What medical care did they receive before passing away?" : person === "child" || person === "dependent" ? "Where did they first get care?" : "Where did you first get care?";
+        get("care").options[3].textContent = deceased ? "Died at the scene / no treatment" : "No treatment yet";
+        get("bills-label").textContent = deceased ? "Medical bills before they passed away" : "Medical bills so far";
+        get("impact-heading").textContent = deceased ? title : "Injuries and costs";
+        toggle("severity-row", !deceased);
+        toggle("future-row", !deceased);
+        toggle("work-row", workApplies);
+        toggle("wage-row", workApplies && [1, 2, 3].includes(get("work").selectedIndex));
+        toggle("vehicle", vehicle);
+        toggle("vehicle-costs", vehicle && get("damage").selectedIndex !== 0);
+        const relation = person === "child" ? "your child’s injury" : person === "dependent" ? "their injury" : person === "deceased" ? "your loved one’s injury" : "your injury";
+        get("description-label").textContent = "Briefly describe " + relation;
+      };
+      const loadExample = () => {
+        const example = selectedCase();
+        toggle("subtype-row", Boolean(example.subtypes));
+        toggle("description-row", !example.subtypes);
+        if (example.subtypes) {
+          get("subtype-label").textContent = example.prompt;
+          setOptions("subtype", example.subtypes, example.sample || 0);
+        }
+        get("description").value = example.description || "";
+        get("person").value = example.person || "self";
+        setOptions("fault", [example.fault, "Injured person", "Shared responsibility", "Not sure"]);
+        ["date", "state", "county", "email", "phone"].forEach((name) => { const field = get(name); field.value = field.defaultValue; });
+        ["terms", "privacy", "ai"].forEach((name) => { get(name).checked = false; });
+        Object.entries({ ...defaults, ...example.impact }).forEach(([name, index]) => { get(name).selectedIndex = index; });
+        [...Object.keys(incidentChecks), ...Object.keys(contactChecks)].forEach((name) => error(name));
+        factsForType(true);
+        syncCosts();
+      };
+      const drawReview = () => {
+        const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" }).format(get("date").valueAsDate);
+        get("incident-main").textContent = [text("type") + ": " + text(get("subtype").disabled ? "description" : "subtype"), date, text("county") + " County, " + text("state")].join(" · ");
+        const details = [get("person").value ? "Injured: " + text("person") : "Injured party not specified", "Reported fault: " + text("fault")];
+        ["detail", "detail2"].forEach((name) => {
+          if (!get(name).disabled) details.push(get(name + "-label").textContent + " " + text(name));
+        });
+        get("incident-detail").textContent = details.join(" · ");
+        const costs = [];
+        if (!get("severity").disabled) costs.push(text("severity"));
+        costs.push("Care: " + text("care"), "Medical bills: " + text("bills"));
+        if (!get("future").disabled) costs.push("Future costs: " + text("future"));
+        if (!get("work").disabled) costs.push(text("work"));
+        if (!get("wage").disabled) costs.push("Lost wages: " + text("wage"));
+        if (!get("damage").disabled) costs.push(text("damage"));
+        if (!get("repair").disabled) costs.push("Repairs: " + text("repair"), "Rental: " + text("rental"));
+        get("impact-text").textContent = costs.join(" · ");
+      };
+      get("type").addEventListener("change", loadExample);
+      get("subtype").addEventListener("change", () => { if (selectedCase().otherAnimal) factsForType(); });
+      ["person", "work", "damage"].forEach((name) => get(name).addEventListener("change", syncCosts));
+      [...Object.keys(incidentChecks), ...Object.keys(contactChecks)].forEach((name) => get(name).addEventListener("input", () => error(name)));
+      root.querySelectorAll("[data-open]").forEach((button) => button.addEventListener("click", () => {
+        const step = button.dataset.open;
+        if (step === "1" || check("1", incidentChecks)) {
+          if (step === "3") drawReview();
+          show(step);
+        }
+      }));
+      get("generate").addEventListener("click", () => {
+        if (check("1", incidentChecks) && check("3", contactChecks)) show("4");
+      });
+      loadExample();
+    })();
+  </script>
+</div>
+</main>
+  <script src="./assets/intake-fields.js"></script>
+  <script src="./assets/brand.js"></script>
+</body>
+</html>

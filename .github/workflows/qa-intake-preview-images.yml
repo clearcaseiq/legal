@@ -1,0 +1,75 @@
+name: Package intake preview for QA
+
+on:
+  push:
+    branches: [qa-images/intake-preview]
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: us-east-1
+  CANDIDATE: fb44edd833f87aa9bcd4d13c5d2bdc241afe1db0
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify that only the preview packaging changed
+        run: |
+          set -Eeuo pipefail
+          unexpected=$(git diff --name-only "$CANDIDATE" "$GITHUB_SHA" \
+            -- . ':!.github/workflows/qa-intake-preview-images.yml' ':!deploy/qa-intake-preview/**')
+          if [[ -n "$unexpected" ]]; then
+            printf 'Unexpected candidate differences:\n%s\n' "$unexpected"
+            exit 1
+          fi
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ECR_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - uses: docker/setup-buildx-action@v3
+      - name: Package the preview on top of the existing candidate
+        working-directory: deploy/qa-intake-preview
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          set -Eeuo pipefail
+          api="$REGISTRY/clearcaseiq-api"
+          web="$REGISTRY/clearcaseiq-web"
+          api_digest=$(aws ecr describe-images --repository-name clearcaseiq-api \
+            --image-ids imageTag="$CANDIDATE" --query 'imageDetails[0].imageDigest' --output text)
+          web_digest=$(aws ecr describe-images --repository-name clearcaseiq-web \
+            --image-ids imageTag="$CANDIDATE" --query 'imageDetails[0].imageDigest' --output text)
+          docker buildx build --pull --provenance=false --load \
+            --build-arg "BASE_WEB=$web@$web_digest" --tag "$web:$GITHUB_SHA" \
+            --file Dockerfile ../..
+          container=$(docker run -d -p 127.0.0.1:4318:3000 "$web:$GITHUB_SHA")
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          root=http://127.0.0.1:4318
+          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$root/intake-preview/index.html" -o /tmp/intake-preview.html
+          grep -Fq 'Fictional data only' /tmp/intake-preview.html
+          grep -Fq "connect-src 'none'; form-action 'none'" /tmp/intake-preview.html
+          for asset in brand.css brand.js intake-fields.js mark.svg inter.woff2 fraunces.woff2; do
+            curl -fsS "$root/intake-preview/assets/$asset" -o /dev/null
+          done
+          curl -fsS "$root/assess" -o /tmp/candidate-assess.html
+          grep -Eq '"buildCommit"[[:space:]]*:[[:space:]]*"fb44edd' /tmp/candidate-assess.html
+          docker push "$web:$GITHUB_SHA"
+          # A new tag for the deploy workflow, on the same API manifest bytes.
+          aws ecr batch-get-image --repository-name clearcaseiq-api \
+            --image-ids imageDigest="$api_digest" --query 'images[0].imageManifest' --output json \
+            | jq -rj . > /tmp/qa-candidate-api-manifest.json
+          aws ecr put-image --repository-name clearcaseiq-api --image-tag "$GITHUB_SHA" \
+            --image-digest "$api_digest" --image-manifest file:///tmp/qa-candidate-api-manifest.json \
+            --query 'image.imageId.imageDigest' --output text
+          test "$(aws ecr describe-images --repository-name clearcaseiq-api \
+            --image-ids imageTag="$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)" = "$api_digest"

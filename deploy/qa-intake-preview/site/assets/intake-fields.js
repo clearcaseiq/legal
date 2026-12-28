@@ -1,0 +1,479 @@
+(() => {
+  const root = document.getElementById("cciq-case-preview");
+  const get = (name) => document.getElementById("cciq-all-" + name);
+  const [incident, impact, review, results] = root.querySelectorAll("[data-stage]");
+  const fields = new Map();
+  const yesNo = ["Yes", "No", "Not sure"];
+  const make = (tag, className = "", text = "") => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  };
+  const wrap = (label, input) => {
+    const row = make("label", "question");
+    row.append(make("span", "", label), input);
+    return row;
+  };
+  const field = (name, title, type = "text", values = [], attributes = {}) => {
+    const input = make(type === "select" || type === "textarea" ? type : "input");
+    if (input.tagName === "INPUT") input.type = type;
+    if (type === "select") {
+      input.add(new Option("Choose an answer", ""));
+      values.forEach((value) => input.add(new Option(value)));
+    }
+    input.id = `preview-field-${name}`;
+    Object.entries(attributes).forEach(([key, value]) => { input[key] = value; });
+    const row = wrap(title, input);
+    fields.set(name, { input, row, title });
+    return row;
+  };
+  const input = (name) => fields.get(name).input;
+  const value = (name) => input(name).disabled ? "" : input(name).value.trim();
+  const displayed = (name) => {
+    const control = get(name);
+    if (control.disabled) return "";
+    return control.tagName === "SELECT" ? (control.selectedOptions[0]?.textContent.trim() || "") : control.value.trim();
+  };
+  const clear = (control) => {
+    if (control.type === "checkbox") control.checked = false;
+    else control.value = "";
+  };
+  const showField = (name, visible) => {
+    const { row, input: control } = fields.get(name);
+    row.hidden = !visible;
+    control.disabled = !visible;
+    if (!visible) clear(control);
+  };
+  const group = (...children) => {
+    const node = make("div", "split");
+    node.append(...children);
+    return node;
+  };
+  const details = (title, hint, ...children) => {
+    const node = make("details", "preview-fold");
+    const body = make("div", "preview-fold-body");
+    body.append(...children);
+    node.append(make("summary", "", title), make("p", "sub preview-fold-hint", hint), body);
+    return node;
+  };
+  const insertBeforeActions = (stage, ...nodes) => stage.querySelector(":scope > .actions").before(...nodes);
+  const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 });
+  const money = (name) => value(name) ? usd.format(Number(value(name))) : "";
+  const dateOptions = { timeZone: "UTC", dateStyle: "medium" };
+  const monthOptions = { timeZone: "UTC", month: "long", year: "numeric" };
+  const dateText = (date, options) => new Intl.DateTimeFormat("en-US", options).format(date);
+  const now = new Date();
+  const today = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, "0"),
+    String(now.getDate()).padStart(2, "0"),
+  ].join("-");
+
+  const core = get("date").closest(".split");
+  const dateRow = get("date").closest("label");
+  const dateMode = field("date-precision", "How precisely do you remember the date?", "select", ["Exact date", "Approximate month and year"]);
+  input("date-precision").remove(0);
+  input("date-precision").value = "Exact date";
+  get("date").max = today;
+  dateRow.before(dateMode);
+  const monthRow = field("month", "Approximate month and year", "month", [], { max: today.slice(0, 7) });
+  const monthError = make("small", "error", "Enter an approximate month and year to continue.");
+  monthError.id = "preview-month-error";
+  monthError.hidden = true;
+  monthError.setAttribute("role", "alert");
+  input("month").setAttribute("aria-describedby", monthError.id);
+  monthRow.append(monthError);
+  dateRow.after(monthRow);
+  core.append(
+    field("city", "Incident city (optional)", "text", [], { maxLength: 80 }),
+    field("zip", "Incident ZIP code (optional)", "text", [], { inputMode: "numeric", maxLength: 5, pattern: "[0-9]{5}" }),
+  );
+  const deadline = make("p", "note sub preview-deadline");
+  deadline.setAttribute("aria-live", "polite");
+  core.after(deadline);
+  const faultBlock = get("fault").closest(".group.rule");
+  faultBlock.querySelector("h3").textContent = "Fault";
+  const branchQuestions = make("div", "split");
+  const extraBranchQuestions = make("div", "split");
+  const branchSlots = [];
+  for (let i = 0; i < 7; i += 1) {
+    extraBranchQuestions.append(field(`branch-${i}`, "", "select"));
+    branchSlots.push(`branch-${i}`);
+  }
+  branchQuestions.append(get("detail-row"), get("detail2-row"));
+  const branch = details(
+    "Add incident details and evidence",
+    "Answer what you know. An answer about evidence does not mean a document is on file.",
+    field("story", "Briefly describe what happened", "textarea", [], { maxLength: 1200, placeholder: "Describe what happened and what you noticed afterward." }),
+    branchQuestions,
+    extraBranchQuestions,
+  );
+  faultBlock.after(branch);
+  const branchFields = {
+    vehicle: [
+      ["Who was driving the other vehicle?", ["Private driver", "Uber / Lyft driver", "Delivery driver", "Trucking company", "Company vehicle", "Government vehicle", "Not sure"]],
+      ["Did anyone receive a ticket?"], ["Were there witnesses?"], ["Do you have photos?"], ["Do you have video?"],
+      ["Did the other driver run a red light?"], ["Was the other driver suspected of driving under the influence?"],
+    ],
+    slip_fall: [
+      ["Did employees know about the hazard?"], ["Were warning signs present?"], ["Had the hazard been there for a while?"], ["Were photos taken?"],
+    ],
+    workplace: [
+      ["Was a workers’ compensation claim filed?"], ["Was a third party involved?", ["Contractor", "Vendor", "Equipment manufacturer", "No", "Not sure"]],
+    ],
+    medmal: [
+      ["Did the issue require additional treatment?"], ["Do you have medical records?"], ["Do you know the doctor or hospital name?"],
+    ],
+    dog_bite: [
+      ["Where did it happen?", ["Public place", "Private home", "Apartment complex", "Other", "Not sure"]], ["Are photos available?"],
+    ],
+    product: [
+      ["Was the product recalled?"], ["Do you have the packaging?"], ["Do you have the receipt?"], ["Are photos available?"],
+    ],
+    assault: [
+      ["Was security present?"], ["Was lighting poor?"], ["Were police called?"], ["Was someone arrested?"],
+    ],
+    toxic: [
+      ["Where did the exposure occur?", ["Home", "Apartment", "School", "Workplace", "Other", "Not sure"]],
+      ["Did a doctor link the illness to the exposure?"],
+    ],
+    nursing_home_abuse: [["Were there earlier warning signs or complaints?"]],
+    wrongful_death: [],
+    other: [],
+  };
+  const resetBranch = () => {
+    const definitions = branchFields[get("type").value];
+    branchSlots.forEach((name, i) => {
+      const def = definitions[i];
+      showField(name, Boolean(def));
+      if (!def) return;
+      const [title, options = yesNo] = def;
+      const item = fields.get(name);
+      item.title = title;
+      item.row.firstElementChild.textContent = title;
+      item.input.replaceChildren(new Option("Choose an answer", ""), ...options.map((option) => new Option(option)));
+    });
+    branchQuestions.hidden = get("detail").disabled && get("detail2").disabled;
+    extraBranchQuestions.hidden = !definitions.length;
+  };
+  const incidentNote = incident.querySelector(":scope > .note");
+  incidentNote.textContent = "You can get your case report without sharing contact details. If you request attorney review later, that’s a separate step.";
+  const save = details(
+    "Save your progress (optional)",
+    "Add an email or phone if you want to use it with your report later. This preview does not save or send anything.",
+    group(
+      field("save-email", "Email", "email", [], { placeholder: "jordan@example.com", autocomplete: "off" }),
+      field("save-phone", "Phone", "tel", [], { placeholder: "916-555-0142", autocomplete: "off" }),
+    ),
+  );
+  insertBeforeActions(incident, save);
+
+  const impactCore = get("care").closest(".split");
+  get("care").closest("label").after(field("first-care", "How soon after the incident was the first medical visit?", "select", ["Same day", "Next day", "Within 2–3 days", "Within a week", "More than a week later", "Not sure"]));
+  get("bills").closest("label").after(field("bills-exact", "Exact medical bill total (optional)", "number", [], { min: "0", step: "0.01", placeholder: "60000" }));
+  const work = get("work");
+  ["Missed several weeks", "Unable to return to work", "Self-employed income affected"].forEach((option) => work.add(new Option(option)));
+  const employment = group(
+    get("work-row"),
+    get("wage-row"),
+    field("out-of-pocket", "Approximate out-of-pocket expenses", "select", ["None", "Under $500", "$500 – $2,000", "$2,000 – $5,000", "Over $5,000", "Not sure"]),
+  );
+  const future = field("future-kind", "What future treatment has been recommended?", "select", ["None expected", "Not sure", "Physical therapy", "MRI or other imaging", "Injections", "Surgery", "Specialist consultation", "Additional testing", "Long-term treatment plan"]);
+  const clinical = details(
+    "Add treatment and recovery details",
+    "Optional. Details about timing, diagnoses, and future care help the reviewer understand what the bills represent.",
+    group(
+      field("ems", "Did an ambulance or emergency crew respond?", "select", yesNo),
+      field("body-location", "Main area injured", "select", ["Head", "Neck", "Back", "Shoulder", "Knee", "Hand or wrist", "Hip", "Other", "Not sure"]),
+      field("diagnosis", "What diagnosis were you given?", "select", ["Fracture", "Concussion", "Traumatic brain injury", "Disc herniation", "Tear", "Whiplash", "Other", "No diagnosis yet", "Not sure"]),
+      field("prior", "Prior injury or treatment in the same area?", "select", yesNo),
+      field("imaging", "Imaging received", "select", ["X-ray", "CT", "MRI", "Multiple types", "None", "Not sure"]),
+      field("followup", "Main follow-up treatment", "select", ["Physical therapy", "Chiropractic care", "Injections", "Surgery", "Specialist consultation", "Other", "None", "Not sure"]),
+      field("surgery", "Surgery status", "select", ["Recommended", "Scheduled", "Completed", "Not discussed", "Not sure"]),
+      field("recovery", "How is recovery going?", "select", ["Improving", "About the same", "Getting worse", "Fully recovered", "Not sure"]),
+      field("symptoms", "What symptoms are still present?", "textarea", [], { maxLength: 400 }),
+      field("daily-impact", "What daily activities have been affected?", "textarea", [], { maxLength: 400 }),
+      future,
+      get("future-row"),
+    ),
+  );
+  const vehicleCosts = get("vehicle");
+  const financial = details(
+    "Add work, expenses, and insurance details",
+    "Optional. An unknown amount or unknown policy is not the same as zero or no coverage.",
+    employment,
+    vehicleCosts,
+    group(
+      field("health-coverage", "Did health coverage help pay for care?", "select", yesNo),
+      field("payer", "What type of coverage?", "select", ["Private health insurance", "Medicare", "Medicaid", "Workers’ compensation", "Auto insurance", "Other", "Not sure"]),
+      field("medicare", "Which Medicare coverage?", "select", ["Original Medicare", "Medicare Advantage", "Not sure"]),
+      field("insured", "Was the other party insured?", "select", yesNo),
+      field("policy", "Known other-party policy limit", "select", ["State minimum", "$50,000", "$100,000", "Commercial policy", "Umbrella policy", "Not sure"]),
+      field("um-uim", "Uninsured or underinsured motorist coverage?", "select", yesNo),
+      field("pip", "Personal injury protection (PIP)?", "select", yesNo),
+      field("medpay", "Auto medical payments coverage (MedPay)?", "select", yesNo),
+    ),
+  );
+  impactCore.after(clinical, financial);
+
+  const settlement = get("settlement");
+  settlement.replaceChildren(new Option("Choose an answer (optional)", ""), new Option("No"), new Option("Yes, accepted"), new Option("Yes, received"), new Option("Not sure"));
+  const settlementNote = make("p", "note sub", "If a settlement was accepted or paid, a reviewer needs to know before you request attorney review.");
+  settlementNote.setAttribute("role", "status");
+  settlement.closest(".split").after(settlementNote);
+  const lawyerNote = make("p", "sub", "If you already have a lawyer, your case won’t be sent to another attorney through this flow.");
+  settlementNote.after(lawyerNote);
+  const contactHeading = get("email").closest(".group.rule");
+  contactHeading.querySelector("h3").textContent = "Review your contact details (optional)";
+  contactHeading.querySelector("p").textContent = "Skip this and still view Results. If you previously added a contact, it appears here. Requesting attorney review later is a separate choice.";
+  const contactFields = ["email", "phone"];
+  for (const name of contactFields) {
+    const control = get(name);
+    control.required = false;
+    control.defaultValue = "";
+    control.value = "";
+    control.placeholder = name === "email" ? "jordan@example.com" : "916-555-0142";
+    control.autocomplete = "off";
+    control.addEventListener("input", () => { input(`save-${name}`).value = control.value; });
+    input(`save-${name}`).addEventListener("input", () => { control.value = input(`save-${name}`).value; });
+  }
+  const addPhoneDisclosure = (phone) => {
+    const row = phone.closest("label");
+    const stack = make("div", "preview-phone-field");
+    const disclosure = make("div", "sub preview-phone-disclosure");
+    disclosure.id = `${phone.id}-disclosure`;
+    const link = (title, path) => {
+      const anchor = make("a", "", title);
+      anchor.href = `https://www.clearcaseiq.com/${path}`;
+      anchor.target = "_blank";
+      anchor.rel = "noopener noreferrer";
+      return anchor;
+    };
+    const instructions = make("p", "", "Reply STOP to opt out, HELP for help. Consent isn't required to use our service. See our ");
+    instructions.append(link("Terms of Service", "terms-of-service"), " & ", link("Privacy Policy", "privacy-policy"), ".");
+    const trust = make("ul", "preview-phone-trust");
+    trust.append(make("li", "", "Private & confidential"), make("li", "", "Never shared without permission"));
+    disclosure.append(
+      make("p", "", "By adding your phone, you agree to case-related SMS from ClearCaseIQ. Msg & data rates may apply; frequency varies."),
+      instructions,
+      trust,
+    );
+    row.before(stack);
+    stack.append(row, disclosure);
+    const describedBy = phone.getAttribute("aria-describedby");
+    phone.setAttribute("aria-describedby", [describedBy, disclosure.id].filter(Boolean).join(" "));
+  };
+  [input("save-phone"), get("phone")].forEach(addPhoneDisclosure);
+  const extraReview = ["incident", "impact"].map((section) => {
+    const list = make("dl", "preview-review-facts");
+    const fold = details("See additional answers", "Only answers that still apply are included.", list);
+    get(section === "incident" ? "incident-main" : "impact-text").parentElement.append(fold);
+    return { list, fold };
+  });
+  const reviewFacts = (target, pairs) => {
+    const answered = pairs.filter(([, answer]) => answer);
+    target.fold.hidden = !answered.length;
+    target.list.replaceChildren(...answered.map(([label, answer]) => {
+      const row = make("div");
+      row.append(make("dt", "", label), make("dd", "", answer));
+      return row;
+    }));
+  };
+  const entries = (names) => names.map((name) => [fields.get(name).title, value(name)]);
+  const reviewText = () => {
+    const approximate = input("date-precision").value === "Approximate month and year";
+    const date = get("date").valueAsDate;
+    const type = displayed("type");
+    const subtype = displayed("subtype") || displayed("description");
+    const location = [value("city"), `${displayed("county")} County`, displayed("state")].filter(Boolean).join(", ");
+    const incidentDate = approximate ? `${dateText(date, monthOptions)} (approximate)` : dateText(date, dateOptions);
+    get("incident-main").textContent = [`${type}: ${subtype}`, incidentDate, location].join(" · ");
+    const details = [
+      displayed("person") ? "Injured: " + displayed("person") : "Injured party not specified",
+      "Reported fault: " + displayed("fault"),
+    ];
+    for (const name of ["detail", "detail2"]) {
+      if (displayed(name)) details.push(`${get(`${name}-label`).textContent} ${displayed(name)}`);
+    }
+    get("incident-detail").textContent = details.join(" · ");
+    const basics = [
+      displayed("severity"), `Care: ${displayed("care")}`, `Reported medical bills: ${money("bills-exact") || displayed("bills")}`,
+      displayed("work"), displayed("wage") ? `Reported lost wages: ${displayed("wage")}` : "",
+      displayed("damage"), displayed("repair") ? `Repairs: ${displayed("repair")}` : "", displayed("rental") ? `Rental: ${displayed("rental")}` : "",
+    ];
+    get("impact-text").textContent = basics.filter(Boolean).join(" · ");
+    reviewFacts(extraReview[0], [...entries(["city", "zip", "story", ...branchSlots])]);
+    reviewFacts(extraReview[1], [
+      ...entries(["first-care", "ems", "body-location", "diagnosis", "prior", "imaging", "followup", "surgery", "recovery", "symptoms", "daily-impact", "future-kind"]),
+      ["Expected future costs", displayed("future")],
+      ...entries(["out-of-pocket", "health-coverage", "payer", "medicare", "insured", "policy", "um-uim", "pip", "medpay"]),
+    ]);
+  };
+
+  const resultsIntro = results.querySelector(":scope > p");
+  resultsIntro.textContent = "Your intake is complete. In the app, this is where you review your assessment, add evidence, and decide whether to request attorney review.";
+  const evidence = field("evidence-example", "Supporting documents", "select", ["Fictional medical bill", "Fictional wage statement", "Fictional police or incident report"]);
+  const evidenceState = make("p", "sub");
+  const share = make("input");
+  share.type = "checkbox";
+  const medical = make("input");
+  medical.type = "checkbox";
+  const choiceConsent = (label, checkbox) => {
+    const row = make("label", "check");
+    row.append(checkbox, make("span", "", label));
+    return row;
+  };
+  const consentExamples = details(
+    "See how evidence and attorney sharing work",
+    "These controls illustrate separate steps. They don’t upload files, authorize disclosure, or contact a firm.",
+    evidence,
+    evidenceState,
+    choiceConsent("Request attorney review and authorize case sharing", share),
+    choiceConsent("Authorize sharing of medical records separately", medical),
+  );
+  evidenceState.setAttribute("role", "status");
+  insertBeforeActions(results, consentExamples);
+
+  const applyDateMode = (changed = false) => {
+    const approximate = input("date-precision").value === "Approximate month and year";
+    if (changed) {
+      if (approximate) input("month").value = get("date").value.slice(0, 7);
+      else get("date").value = "";
+    }
+    dateRow.hidden = approximate;
+    fields.get("month").row.hidden = !approximate;
+    if (approximate) {
+      get("date").value = input("month").validity.valid && input("month").value ? `${input("month").value}-01` : "";
+    }
+    monthError.hidden = true;
+    input("month").removeAttribute("aria-invalid");
+    deadline.textContent = approximate
+      ? "Filing deadline: an approximate date can affect the estimate. Confirm the exact date if you know it. No deadline is calculated here."
+      : "Filing deadline: the actual assessment checks the incident date, venue, and case type. No deadline is calculated here.";
+  };
+  const syncApplicability = () => {
+    branchQuestions.hidden = get("detail").disabled && get("detail2").disabled;
+    const deceased = get("type").value === "wrongful_death" || get("person").value === "deceased";
+    const careReceived = get("care").selectedIndex !== 3;
+    const vehicle = get("type").value === "vehicle";
+    const hasWorkLoss = !work.disabled && Boolean(work.value) && !["No missed work", "Retired / Not working"].includes(work.value);
+    const hasDamage = vehicle && get("damage").selectedIndex !== 0;
+    get("wage-row").hidden = !hasWorkLoss;
+    get("wage").disabled = !hasWorkLoss;
+    if (!hasWorkLoss) get("wage").selectedIndex = -1;
+    else if (get("wage").selectedIndex === -1) get("wage").value = "Not sure";
+    for (const name of ["repair", "rental"]) {
+      if (!hasDamage) get(name).value = "";
+      else if (get(name).selectedIndex === -1) get(name).value = "Not sure";
+    }
+    showField("first-care", careReceived);
+    showField("bills-exact", get("bills").value === "Over $50,000");
+    for (const name of ["ems", "recovery", "symptoms", "daily-impact", "future-kind"]) showField(name, !deceased);
+    for (const name of ["imaging", "followup", "surgery"]) showField(name, careReceived);
+    const futureKind = value("future-kind");
+    const futureApplies = Boolean(futureKind) && !["None expected", "Not sure"].includes(futureKind);
+    get("future-row").hidden = !futureApplies;
+    get("future").disabled = !futureApplies;
+    if (!futureApplies) get("future").selectedIndex = -1;
+    else if (get("future").selectedIndex === -1) get("future").value = "Not sure";
+    showField("story", get("type").value !== "other");
+    showField("payer", value("health-coverage") === "Yes");
+    showField("medicare", value("payer") === "Medicare");
+    showField("policy", value("insured") === "Yes");
+    for (const name of ["um-uim", "pip", "medpay"]) showField(name, vehicle);
+    settlementNote.hidden = !["Yes, accepted", "Yes, received"].includes(settlement.value);
+    lawyerNote.hidden = get("lawyer").value !== "Yes";
+    evidenceState.textContent = value("evidence-example")
+      ? `${value("evidence-example")} · Sample on file, not reviewed.`
+      : "No documents on file. Reported bills and wages are not proof of an upload.";
+  };
+  const reset = () => {
+    for (const { input: control } of fields.values()) clear(control);
+    input("date-precision").value = "Exact date";
+    settlement.value = "";
+    share.checked = medical.checked = false;
+    root.querySelectorAll(".preview-fold").forEach((fold) => { fold.open = false; });
+    resetBranch();
+    applyDateMode();
+    syncApplicability();
+  };
+  get("type").addEventListener("change", reset);
+  input("date-precision").addEventListener("change", () => applyDateMode(true));
+  input("month").addEventListener("input", () => applyDateMode());
+  root.addEventListener("change", syncApplicability);
+  const incidentContinue = incident.querySelector(".actions .primary");
+  const impactContinue = impact.querySelector(".actions .primary");
+  const originalContinue = [incidentContinue.innerHTML, impactContinue.innerHTML];
+  let editedPanel = "";
+  const endReviewEdit = () => {
+    if (!editedPanel) return;
+    editedPanel = "";
+    incidentContinue.dataset.open = "2";
+    impactContinue.dataset.open = "3";
+    incidentContinue.innerHTML = originalContinue[0];
+    impactContinue.innerHTML = originalContinue[1];
+  };
+  document.getElementById("preview-reset").addEventListener("click", endReviewEdit);
+  review.addEventListener("click", (event) => {
+    const edit = event.target.closest("button.edit");
+    if (!edit) return;
+    editedPanel = edit.dataset.open;
+    const button = editedPanel === "1" ? incidentContinue : impactContinue;
+    button.dataset.open = "3";
+    button.textContent = "Save and review";
+  }, true);
+  incident.addEventListener("click", (event) => {
+    if (!event.target.closest(".actions .primary")) return;
+    applyDateMode();
+    const month = input("month");
+    if (input("date-precision").value === "Approximate month and year" && !get("date").value) {
+      event.stopPropagation();
+      monthError.hidden = false;
+      month.setAttribute("aria-invalid", "true");
+      month.focus();
+      return;
+    }
+    for (const name of ["zip", "save-email"]) {
+      const control = input(name);
+      if (!control.validity.valid) {
+        event.stopPropagation();
+        control.reportValidity();
+        return;
+      }
+    }
+  }, true);
+  impact.addEventListener("click", (event) => {
+    if (!event.target.closest('button[data-open="3"]')) return;
+    const exact = input("bills-exact");
+    if (!exact.disabled && !exact.validity.valid) {
+      event.stopPropagation();
+      exact.reportValidity();
+    }
+  }, true);
+
+  const originalGenerate = get("generate");
+  const generate = originalGenerate.cloneNode(true);
+  originalGenerate.replaceWith(generate);
+  generate.addEventListener("click", () => {
+    const exact = input("bills-exact");
+    if (!exact.disabled && !exact.validity.valid) {
+      review.querySelector('button[data-open="2"]').click();
+      exact.reportValidity();
+      return;
+    }
+    const blanks = contactFields.map(get).filter((control) => !control.value.trim());
+    // The original inline mock required both fields. Keep its validation for typed contact only.
+    blanks.forEach((control) => { control.disabled = true; });
+    try { originalGenerate.click(); } finally { blanks.forEach((control) => { control.disabled = false; }); }
+  });
+  const changedStep = new MutationObserver(() => {
+    if ((editedPanel === "1" && incident.hidden) || (editedPanel === "2" && impact.hidden)) {
+      endReviewEdit();
+    }
+    if (!review.hidden) reviewText();
+    if (!results.hidden) syncApplicability();
+  });
+  [incident, impact, review, results].forEach((panel) => changedStep.observe(panel, { attributes: true, attributeFilter: ["hidden"] }));
+  reset();
+})();
