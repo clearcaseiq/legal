@@ -3,6 +3,7 @@
     document.documentElement.dataset.previewTheme = "dark";
   }
   const root = document.getElementById("cciq-case-preview");
+  const scrollContainer = root.closest(".preview-main");
   const get = (name) => document.getElementById("cciq-all-" + name);
   const titles = {
     type: "What type of incident occurred?",
@@ -122,7 +123,7 @@
     document.getElementById("preview-progress").value = [null, 33, 66, 100, 100][Number(step)];
     if (visibleStage && visibleStage !== step) {
       get("title-" + step).focus({ preventScroll: true });
-      window.scrollTo(0, 0);
+      scrollContainer.scrollTop = 0;
     }
     visibleStage = step;
   };
