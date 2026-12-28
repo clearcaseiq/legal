@@ -279,6 +279,23 @@ body { margin: 0; }
 #cciq-all-review .preview-fold { padding: 7px 8px; margin-top: 9px; }
 #cciq-all-review .preview-fold summary { font: 640 13px/1.4 Inter, system-ui, sans-serif; }
 #cciq-all-review > .group.rule { gap: 10px; padding-top: 18px; margin-top: 18px; }
+#cciq-all-review > .preview-final-details { align-items: start; gap: 14px; }
+#cciq-all-review .preview-final-details > .group { align-content: start; gap: 6px; min-width: 0; margin: 0; }
+#cciq-all-review .preview-review-contact > .split { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+#cciq-all-review .preview-review-contact > div:first-child p { margin-top: 3px; }
+#cciq-all-review .preview-review-consent { padding-top: 12px; border-top: 1px solid var(--line); }
+#cciq-all-review .preview-review-consent .check { margin: 0; }
+#cciq-all-review .preview-review-consent .error { margin: -4px 0 2px 30px; }
+@media (min-width: 640px) and (max-width: 767px) {
+  #cciq-all-review .preview-review-contact > .split { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+}
+@media (min-width: 768px) {
+  #cciq-all-review > .preview-final-details {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: clamp(20px, 3vw, 36px);
+  }
+  #cciq-all-review .preview-review-consent { padding: 0 0 0 18px; border: 0; border-left: 1px solid var(--line); }
+}
 #cciq-all-review .question,
 #cciq-all-review .choice-set legend { font: 620 14px/1.4 Inter, system-ui, sans-serif; }
 #cciq-all-review :is(select, input[type="email"], input[type="tel"]) { border-radius: 999px; }

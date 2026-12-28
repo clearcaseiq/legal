@@ -304,7 +304,19 @@
   settlementNote.after(lawyerNote);
   const contactHeading = get("email").closest(".group.rule");
   contactHeading.querySelector("h3").textContent = "Your contact details (optional)";
-  contactHeading.querySelector("p").textContent = "You can get your report without contact details. If you request attorney review later, you’ll need both an email address and a phone number and must give permission to share your case.";
+  contactHeading.querySelector("p").textContent = "Skip this to see your report. Attorney review requires both email and phone, plus permission to share your case.";
+  const consent = get("terms").closest(".group.rule");
+  const finalDetails = make("div", "group rule preview-final-details");
+  for (const [section, name] of [[contactHeading, "contact"], [consent, "consent"]]) {
+    const heading = section.querySelector("h3");
+    heading.id = `preview-review-${name}`;
+    section.classList.remove("rule");
+    section.classList.add(`preview-review-${name}`);
+    section.setAttribute("role", "group");
+    section.setAttribute("aria-labelledby", heading.id);
+  }
+  contactHeading.before(finalDetails);
+  finalDetails.append(contactHeading, consent);
   const contactFields = ["email", "phone"];
   for (const name of contactFields) {
     const control = get(name);
