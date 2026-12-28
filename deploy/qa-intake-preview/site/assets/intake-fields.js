@@ -57,6 +57,29 @@
     node.append(make("summary", "", title), make("p", "sub preview-fold-hint", hint), body);
     return node;
   };
+  const previewIcon = (name, className) => {
+    const ns = "http://www.w3.org/2000/svg";
+    const icon = document.createElementNS(ns, "svg");
+    icon.classList.add(className);
+    for (const [attribute, value] of Object.entries({
+      viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor",
+      "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round",
+    })) icon.setAttribute(attribute, value);
+    const symbol = document.createElementNS(ns, "use");
+    symbol.setAttribute("href", `#preview-icon-${name}`);
+    icon.append(symbol);
+    return icon;
+  };
+  const decorateFold = (fold, name, title, hint, optional = false) => {
+    fold.classList.add("preview-card-fold");
+    fold.querySelector(".preview-fold-hint").remove();
+    const label = make("span", "preview-fold-label");
+    const description = make("span", "sub preview-fold-description", hint);
+    label.append(make("span", "preview-fold-title", title), description);
+    if (optional) label.append(make("span", "sub preview-fold-optional", "Optional"));
+    fold.querySelector("summary").replaceChildren(previewIcon(name, "preview-fold-icon"), label);
+    return description;
+  };
   const insertBeforeActions = (stage, ...nodes) => stage.querySelector(":scope > .actions").before(...nodes);
   const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 });
   const money = (name) => value(name) ? usd.format(Number(value(name))) : "";
@@ -71,12 +94,22 @@
   ].join("-");
 
   const core = get("date").closest(".split");
+  core.classList.add("preview-incident-subtypes");
+  const incidentSection = (title, fields) => {
+    const section = make("section", "group rule preview-incident-section");
+    const heading = make("h3", "", title);
+    heading.id = `preview-incident-${title.startsWith("When") ? "when" : "where"}`;
+    section.setAttribute("aria-labelledby", heading.id);
+    section.append(heading, fields);
+    return section;
+  };
   const dateRow = get("date").closest("label");
+  const personRow = get("person").closest("label");
+  personRow.classList.add("wide");
   const dateMode = field("date-precision", "How precisely do you remember the date?", "select", ["Exact date", "Approximate month and year"]);
   input("date-precision").remove(0);
   input("date-precision").value = "Exact date";
   get("date").max = today;
-  dateRow.before(dateMode);
   const monthRow = field("month", "Approximate month and year", "month", [], { max: today.slice(0, 7) });
   const monthError = make("small", "error", "Enter an approximate month and year to continue.");
   monthError.id = "preview-month-error";
@@ -84,16 +117,23 @@
   monthError.setAttribute("role", "alert");
   input("month").setAttribute("aria-describedby", monthError.id);
   monthRow.append(monthError);
-  dateRow.after(monthRow);
-  core.append(
-    field("city", "Incident city (optional)", "text", [], { maxLength: 80 }),
-    field("zip", "Incident ZIP code (optional)", "text", [], { inputMode: "numeric", maxLength: 5, pattern: "[0-9]{5}" }),
+  const dateFields = group(dateMode, dateRow, monthRow, personRow);
+  const locationFields = group(
+    get("state").closest("label"), get("county").closest("label"),
+    field("city", "City (optional)", "text", [], { maxLength: 80, placeholder: "Enter city" }),
+    field("zip", "ZIP code (optional)", "text", [], { inputMode: "numeric", maxLength: 5, pattern: "[0-9]{5}", placeholder: "Enter ZIP code" }),
   );
-  const deadline = make("p", "note sub preview-deadline");
+  const deadline = make("p", "sub preview-deadline");
+  const deadlineText = make("span");
+  deadline.append(previewIcon("info", "preview-inline-icon"), deadlineText);
   deadline.setAttribute("aria-live", "polite");
-  core.after(deadline);
+  const dateSection = incidentSection("When did it happen?", dateFields);
+  const locationSection = incidentSection("Where did it happen?", locationFields);
+  locationSection.append(deadline);
+  core.after(dateSection, locationSection);
   const faultBlock = get("fault").closest(".group.rule");
-  faultBlock.querySelector("h3").textContent = "Fault";
+  faultBlock.querySelector("h3").hidden = true;
+  faultBlock.classList.add("preview-incident-fault");
   const branchQuestions = make("div", "split");
   const extraBranchQuestions = make("div", "split");
   const branchSlots = [];
@@ -109,6 +149,8 @@
     branchQuestions,
     extraBranchQuestions,
   );
+  decorateFold(branch, "file", "Add incident details and evidence", "Describe what happened and provide additional context. Optional.");
+  branch.querySelector(".preview-fold-body").prepend(make("p", "sub", "Answers about evidence don’t mean a document is on file."));
   faultBlock.after(branch);
   const branchFields = {
     vehicle: [
@@ -157,8 +199,10 @@
     branchQuestions.hidden = get("detail").disabled && get("detail2").disabled;
     extraBranchQuestions.hidden = !definitions.length;
   };
-  const incidentNote = incident.querySelector(":scope > .note");
-  incidentNote.textContent = "You can get your case report without sharing contact details. If you request attorney review later, that’s a separate step.";
+  incident.querySelector(":scope > .note").hidden = true;
+  const trustNote = make("span", "preview-incident-trust sub");
+  trustNote.append(previewIcon("shield", "preview-inline-icon"), make("span", "", "Private and confidential"));
+  incident.querySelector(":scope > .actions").prepend(trustNote);
   const save = details(
     "Save your progress (optional)",
     "Add an email or phone if you want to use it with your report later. This preview does not save or send anything.",
@@ -167,6 +211,7 @@
       field("save-phone", "Phone", "tel", [], { placeholder: "916-555-0142", autocomplete: "off" }),
     ),
   );
+  save.classList.add("preview-incident-save");
   insertBeforeActions(incident, save);
 
   const impactCore = get("care").closest(".split");
@@ -183,29 +228,7 @@
   const impactFold = (name, title, hint, ...content) => {
     const fold = details(title, "", ...content);
     fold.classList.add("preview-impact-fold");
-    fold.querySelector(".preview-fold-hint").remove();
-    const summary = fold.querySelector("summary");
-    const label = make("span", "preview-impact-fold-label");
-    const description = make("span", "sub preview-impact-fold-description", hint);
-    label.append(
-      make("span", "preview-impact-fold-title", title),
-      description,
-      make("span", "sub preview-impact-fold-optional", "Optional"),
-    );
-    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    icon.classList.add("preview-impact-fold-icon");
-    icon.setAttribute("viewBox", "0 0 24 24");
-    icon.setAttribute("aria-hidden", "true");
-    icon.setAttribute("fill", "none");
-    icon.setAttribute("stroke", "currentColor");
-    icon.setAttribute("stroke-width", "2");
-    icon.setAttribute("stroke-linecap", "round");
-    icon.setAttribute("stroke-linejoin", "round");
-    const symbol = document.createElementNS("http://www.w3.org/2000/svg", "use");
-    symbol.setAttribute("href", `#preview-icon-${name}`);
-    icon.append(symbol);
-    summary.replaceChildren(icon, label);
-    return { fold, description };
+    return { fold, description: decorateFold(fold, name, title, hint, true) };
   };
   const work = get("work");
   ["Missed several weeks", "Unable to return to work", "Self-employed income affected"].forEach((option) => work.add(new Option(option)));
@@ -422,9 +445,9 @@
     }
     monthError.hidden = true;
     input("month").removeAttribute("aria-invalid");
-    deadline.textContent = approximate
-      ? "Filing deadline: an approximate date can affect the estimate. Confirm the exact date if you know it. No deadline is calculated here."
-      : "Filing deadline: the actual assessment checks the incident date, venue, and case type. No deadline is calculated here.";
+    deadlineText.textContent = approximate
+      ? "An approximate date can affect your filing deadline estimate. Confirm the exact date if you know it."
+      : "The date and location help us identify applicable filing deadlines.";
   };
   const syncApplicability = () => {
     branchQuestions.hidden = get("detail").disabled && get("detail2").disabled;

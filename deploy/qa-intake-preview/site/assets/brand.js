@@ -4,9 +4,8 @@
   }
   const root = document.getElementById("cciq-case-preview");
   const get = (name) => document.getElementById("cciq-all-" + name);
-  const openingHeadline = "Get a Personalized Case Assessment in Just a Few Minutes";
   const titles = {
-    type: "What type of incident caused your injury?",
+    type: "What type of incident occurred?",
     subtype: () => get("subtype-label").textContent,
     severity: "How serious were the injuries?",
     care: () => get("care-label").textContent,
@@ -52,7 +51,9 @@
     fieldset.append(legend);
     if (name === "type") {
       const help = node("p", "sub");
-      help.textContent = "This helps us ask the questions that apply to your case. Changing the incident type loads a different fictional example.";
+      help.id = "preview-case-type-help";
+      help.textContent = "Select the option that best describes your case.";
+      fieldset.setAttribute("aria-describedby", help.id);
       fieldset.append(help);
     }
     fieldset.append(choices);
@@ -96,6 +97,7 @@
   root.querySelector(".shell > nav").hidden = true;
   const panels = Array.from(root.querySelectorAll("[data-stage]"));
   const hero = document.getElementById("preview-hero");
+  get("title-1").textContent = "Tell us what happened";
   root.querySelector(".shell").prepend(hero);
   const updateChoices = Object.entries(titles).map(([name, title]) => picker(name, title));
   panels.forEach((panel) => {
@@ -112,14 +114,14 @@
     root.dataset.activeStep = step;
     hero.hidden = step === "4";
     const first = step === "1";
-    document.getElementById("preview-headline").textContent = first ? openingHeadline : get("title-" + step).textContent;
+    document.getElementById("preview-headline").textContent = get("title-" + step).textContent;
     document.getElementById("preview-promise").hidden = !first;
     document.getElementById("preview-helper").hidden = !first;
     document.getElementById("preview-count").textContent = `Step ${Math.min(Number(step), 3)} of 3`;
     const label = document.getElementById("preview-step-name");
-    label.textContent = step === "3" ? "Review & report" : "· What happened";
-    label.hidden = !first && step !== "3";
-    document.getElementById("preview-progress").value = [null, 8, 66, 100, 100][Number(step)];
+    label.textContent = "Review & report";
+    label.hidden = step !== "3";
+    document.getElementById("preview-progress").value = [null, 33, 66, 100, 100][Number(step)];
     if (visibleStage && visibleStage !== step) window.scrollTo(0, 0);
     visibleStage = step;
   };
