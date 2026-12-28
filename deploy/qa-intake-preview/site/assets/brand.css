@@ -177,20 +177,25 @@ body { margin: 0; }
 #cciq-case-preview .preview-deadline { margin: 0; }
 #cciq-case-preview .preview-phone-field { min-width: 0; }
 #cciq-case-preview .preview-phone-line {
-  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 44px;
-  align-items: end; gap: 4px;
+  position: relative; display: flex; align-items: center;
 }
 #cciq-case-preview .preview-phone-tip-button {
-  display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
+  display: grid; align-items: center; justify-items: start; width: 44px; height: 32px;
+  padding: 0 0 0 6px;
   border: 0; border-radius: 50%; background: transparent; color: var(--accent); cursor: pointer;
 }
 #cciq-case-preview .preview-phone-tip-button:focus-visible { outline: 2px solid var(--accent); }
 #cciq-case-preview .preview-phone-tip-icon { width: 18px; height: 18px; }
 #cciq-case-preview .preview-phone-tip {
-  position: absolute; z-index: 3; inset-inline-end: 0; inset-block-end: 44px;
+  position: absolute; z-index: 3; inset-inline-start: 0; inset-block-end: 100%;
   max-inline-size: 100%; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px;
   background: var(--surface); color: var(--ink); box-shadow: 0 4px 16px rgb(15 23 42 / .15);
   font: 500 12px/1.5 Inter, system-ui, sans-serif;
+}
+@media (min-width: 640px) {
+  #cciq-case-preview :is(.preview-incident-save, .preview-review-contact) label.question:has(> input[type="email"]) {
+    grid-template-rows: minmax(32px, auto) auto; align-items: center;
+  }
 }
 #cciq-case-preview .preview-phone-disclosure { display: grid; gap: 3px; margin-top: 8px; line-height: 1.5; }
 #cciq-case-preview .preview-phone-disclosure a { color: var(--accent); text-underline-offset: 2px; }

@@ -334,6 +334,8 @@
     const row = phone.closest("label");
     const stack = make("div", "preview-phone-field");
     const line = make("div", "preview-phone-line");
+    const label = make("label", "", "Phone number");
+    label.htmlFor = phone.id;
     const info = make("div", "preview-phone-info");
     const trigger = make("button", "preview-phone-tip-button");
     trigger.type = "button";
@@ -389,9 +391,12 @@
       make("p", "", "By adding your phone, you agree to case-related SMS from ClearCaseIQ. Msg & data rates may apply; frequency varies."),
       instructions,
     );
-    row.before(stack);
-    line.append(row, info);
-    stack.append(line, disclosure);
+    const question = make("div", "question");
+    row.firstChild.remove();
+    line.append(label, info);
+    question.append(line, ...row.childNodes);
+    stack.append(question, disclosure);
+    row.replaceWith(stack);
     const describedBy = phone.getAttribute("aria-describedby");
     phone.setAttribute("aria-describedby", [describedBy, disclosure.id].filter(Boolean).join(" "));
   };
