@@ -343,15 +343,18 @@
     };
     const instructions = make("p", "", "Reply STOP to opt out, HELP for help. Consent isn't required to use our service. See our ");
     instructions.append(link("Terms of Service", "terms-of-service"), " & ", link("Privacy Policy", "privacy-policy"), ".");
+    const privacyDetails = make("details", "sub preview-phone-privacy");
+    const privacyLabel = make("summary");
+    privacyLabel.append(previewIcon("info", "preview-phone-privacy-icon"), make("span", "", "Privacy details"));
     const trust = make("ul", "preview-phone-trust");
     trust.append(make("li", "", "Private & confidential"), make("li", "", "Never shared without permission"));
+    privacyDetails.append(privacyLabel, trust);
     disclosure.append(
       make("p", "", "By adding your phone, you agree to case-related SMS from ClearCaseIQ. Msg & data rates may apply; frequency varies."),
       instructions,
-      trust,
     );
     row.before(stack);
-    stack.append(row, disclosure);
+    stack.append(row, disclosure, privacyDetails);
     const describedBy = phone.getAttribute("aria-describedby");
     phone.setAttribute("aria-describedby", [describedBy, disclosure.id].filter(Boolean).join(" "));
   };
@@ -515,7 +518,7 @@
     input("date-precision").value = "Exact date";
     settlement.value = "";
     share.checked = medical.checked = false;
-    root.querySelectorAll(".preview-fold").forEach((fold) => { fold.open = false; });
+    root.querySelectorAll(".preview-fold, .preview-phone-privacy").forEach((fold) => { fold.open = false; });
     resetBranch();
     applyDateMode();
     syncApplicability();

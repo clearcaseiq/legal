@@ -176,9 +176,20 @@ body { margin: 0; }
 #cciq-case-preview .preview-fold-body .group { margin-top: 0; }
 #cciq-case-preview .preview-deadline { margin: 0; }
 #cciq-case-preview .preview-phone-field { min-width: 0; }
-#cciq-case-preview .preview-phone-disclosure { display: grid; gap: 5px; margin-top: 8px; line-height: 1.5; }
+#cciq-case-preview .preview-phone-disclosure { display: grid; gap: 3px; margin-top: 8px; line-height: 1.5; }
 #cciq-case-preview .preview-phone-disclosure a { color: var(--accent); text-underline-offset: 2px; }
-#cciq-case-preview .preview-phone-trust { margin: 2px 0 0; padding: 0; list-style: none; font-weight: 600; }
+#cciq-case-preview .preview-phone-privacy summary {
+  display: flex; align-items: center; gap: 6px; width: fit-content; min-height: 32px;
+  list-style: none; cursor: pointer; color: var(--accent); font-weight: 650;
+  text-decoration: underline; text-underline-offset: 2px;
+}
+#cciq-case-preview .preview-phone-privacy summary::-webkit-details-marker { display: none; }
+#cciq-case-preview .preview-phone-privacy summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#cciq-case-preview .preview-phone-privacy-icon { width: 15px; height: 15px; flex: 0 0 15px; }
+#cciq-case-preview .preview-phone-trust { margin: 0 0 4px; padding: 0 0 0 21px; list-style: none; font-weight: 600; }
+@media (pointer: coarse) {
+  #cciq-case-preview .preview-phone-privacy summary { min-height: 44px; }
+}
 #cciq-case-preview .preview-review-facts { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 #cciq-case-preview .preview-review-facts div { margin-bottom: 5px; }
 #cciq-case-preview .preview-review-facts dt { font-weight: 650; }
@@ -299,9 +310,6 @@ body { margin: 0; }
 #cciq-all-review .question,
 #cciq-all-review .choice-set legend { font: 620 14px/1.4 Inter, system-ui, sans-serif; }
 #cciq-all-review :is(select, input[type="email"], input[type="tel"]) { border-radius: 999px; }
-#cciq-all-review .preview-phone-trust {
-  display: flex; flex-wrap: wrap; column-gap: 12px; color: var(--accent);
-}
 #cciq-all-review .check {
   gap: 10px; align-items: center; min-height: 44px;
 }
@@ -342,7 +350,6 @@ body { margin: 0; }
   #cciq-case-preview .action.primary { flex: 1; }
   #cciq-case-preview .preview-step-frame .split, #cciq-all-review .review { grid-template-columns: minmax(0, 1fr); }
   #cciq-all-review .review-row .edit { min-height: 44px; }
-  #cciq-all-review .preview-phone-trust { display: grid; }
 }
 @media (max-width: 449px) {
   #cciq-case-preview .preview-hero h1 { display: grid; align-items: center; min-height: 2lh; }
