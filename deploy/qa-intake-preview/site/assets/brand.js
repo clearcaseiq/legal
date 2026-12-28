@@ -119,7 +119,7 @@
     const label = document.getElementById("preview-step-name");
     label.textContent = step === "3" ? "Review & report" : "· What happened";
     label.hidden = !first && step !== "3";
-    document.getElementById("preview-progress").value = [null, 8, 52, 94, 100][Number(step)];
+    document.getElementById("preview-progress").value = [null, 8, 66, 100, 100][Number(step)];
     if (visibleStage && visibleStage !== step) window.scrollTo(0, 0);
     visibleStage = step;
   };

@@ -170,8 +170,43 @@
   insertBeforeActions(incident, save);
 
   const impactCore = get("care").closest(".split");
-  get("care").closest("label").after(field("first-care", "How soon after the incident was the first medical visit?", "select", ["Same day", "Next day", "Within 2–3 days", "Within a week", "More than a week later", "Not sure"]));
-  get("bills").closest("label").after(field("bills-exact", "Exact medical bill total (optional)", "number", [], { min: "0", step: "0.01", placeholder: "60000" }));
+  impactCore.classList.add("preview-impact-core");
+  get("severity-row").classList.add("wide");
+  const impactSectionTitle = make("h3", "preview-impact-title");
+  impactCore.before(impactSectionTitle, make("p", "sub preview-impact-help", "Share what you know. Additional details can help us better assess the case."));
+  const firstCare = field("first-care", "How soon after the incident was the first medical visit?", "select", ["Same day", "Next day", "Within 2–3 days", "Within a week", "More than a week later", "Not sure"]);
+  const exactBill = field("bills-exact", "Exact medical bill total (optional)", "number", [], { min: "0", step: "0.01", placeholder: "60000" });
+  firstCare.classList.add("wide");
+  exactBill.classList.add("wide");
+  get("bills").closest("label").after(firstCare, exactBill);
+
+  const impactFold = (name, title, hint, ...content) => {
+    const fold = details(title, "", ...content);
+    fold.classList.add("preview-impact-fold");
+    fold.querySelector(".preview-fold-hint").remove();
+    const summary = fold.querySelector("summary");
+    const label = make("span", "preview-impact-fold-label");
+    const description = make("span", "sub preview-impact-fold-description", hint);
+    label.append(
+      make("span", "preview-impact-fold-title", title),
+      description,
+      make("span", "sub preview-impact-fold-optional", "Optional"),
+    );
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    icon.classList.add("preview-impact-fold-icon");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    icon.setAttribute("aria-hidden", "true");
+    icon.setAttribute("fill", "none");
+    icon.setAttribute("stroke", "currentColor");
+    icon.setAttribute("stroke-width", "2");
+    icon.setAttribute("stroke-linecap", "round");
+    icon.setAttribute("stroke-linejoin", "round");
+    const symbol = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    symbol.setAttribute("href", `#preview-icon-${name}`);
+    icon.append(symbol);
+    summary.replaceChildren(icon, label);
+    return { fold, description };
+  };
   const work = get("work");
   ["Missed several weeks", "Unable to return to work", "Self-employed income affected"].forEach((option) => work.add(new Option(option)));
   const employment = group(
@@ -180,9 +215,10 @@
     field("out-of-pocket", "Approximate out-of-pocket expenses", "select", ["None", "Under $500", "$500 – $2,000", "$2,000 – $5,000", "Over $5,000", "Not sure"]),
   );
   const future = field("future-kind", "What future treatment has been recommended?", "select", ["None expected", "Not sure", "Physical therapy", "MRI or other imaging", "Injections", "Surgery", "Specialist consultation", "Additional testing", "Long-term treatment plan"]);
-  const clinical = details(
-    "Add treatment and recovery details",
-    "Optional. Details about timing, diagnoses, and future care help the reviewer understand what the bills represent.",
+  const clinical = impactFold(
+    "medical",
+    "Add medical treatment details",
+    "Injuries, diagnoses, imaging, procedures and recovery.",
     group(
       field("ems", "Did an ambulance or emergency crew respond?", "select", yesNo),
       field("body-location", "Main area injured", "select", ["Head", "Neck", "Back", "Shoulder", "Knee", "Hand or wrist", "Hip", "Other", "Not sure"]),
@@ -199,9 +235,10 @@
     ),
   );
   const vehicleCosts = get("vehicle");
-  const financial = details(
-    "Add work, expenses, and insurance details",
-    "Optional. An unknown amount or unknown policy is not the same as zero or no coverage.",
+  const financial = impactFold(
+    "wallet",
+    "Add expenses and insurance details",
+    "Out-of-pocket costs, missed work, health coverage and the other party’s insurance.",
     employment,
     vehicleCosts,
     group(
@@ -215,7 +252,9 @@
       field("medpay", "Auto medical payments coverage (MedPay)?", "select", yesNo),
     ),
   );
-  impactCore.after(clinical, financial);
+  const impactExtras = make("div", "preview-impact-extras");
+  impactExtras.append(clinical.fold, financial.fold);
+  impactCore.after(impactExtras);
 
   const cards = review.querySelector(".review");
   const reviewTitle = make("h3", "preview-review-title", "Review your case");
@@ -389,7 +428,20 @@
   };
   const syncApplicability = () => {
     branchQuestions.hidden = get("detail").disabled && get("detail2").disabled;
-    const deceased = get("type").value === "wrongful_death" || get("person").value === "deceased";
+    const person = get("person").value;
+    const deceased = get("type").value === "wrongful_death" || person === "deceased";
+    impactSectionTitle.textContent = deceased ? "Medical care before passing away" : "Injuries, care and costs";
+    if (deceased) get("care-label").textContent = "What medical care did they receive?";
+    firstCare.firstElementChild.textContent = deceased || person === "child" || person === "dependent"
+      ? "How soon after the incident did they receive medical care?"
+      : "How soon after the incident did you receive medical care?";
+    fields.get("first-care").title = firstCare.firstElementChild.textContent;
+    clinical.description.textContent = deceased
+      ? "Injuries, diagnoses, imaging and procedures before passing away."
+      : "Injuries, diagnoses, imaging, procedures and recovery.";
+    financial.description.textContent = deceased || person === "child"
+      ? "Out-of-pocket costs, health coverage and the other party’s insurance."
+      : "Out-of-pocket costs, missed work, health coverage and the other party’s insurance.";
     const careReceived = get("care").selectedIndex !== 3;
     const vehicle = get("type").value === "vehicle";
     const hasWorkLoss = !work.disabled && Boolean(work.value) && !["No missed work", "Retired / Not working"].includes(work.value);
