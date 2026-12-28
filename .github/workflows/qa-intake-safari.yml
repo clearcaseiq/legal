@@ -1,0 +1,71 @@
+name: Verify QA intake in Apple WebKit
+
+on:
+  push:
+    branches: [qa-checks/intake-safari]
+permissions:
+  contents: read
+
+jobs:
+  safari:
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Install Playwright WebKit
+        run: |
+          cd "$RUNNER_TEMP"
+          npm install --no-audit --no-fund playwright@1.59.1
+          ./node_modules/.bin/playwright install webkit
+      - name: Verify the QA preview at iPhone widths
+        run: |
+          cd "$RUNNER_TEMP"
+          node - <<'JS'
+          const assert = require('node:assert/strict')
+          const { webkit, devices } = require('playwright')
+
+          async function main() {
+            const browser = await webkit.launch()
+            try {
+              for (const width of [320, 375, 393, 430]) {
+                const page = await browser.newPage({
+                  ...devices['iPhone 13'],
+                  viewport: { width, height: 800 },
+                })
+                page.setDefaultTimeout(10000)
+                const errors = []
+                page.on('pageerror', error => errors.push(error.message))
+                const response = await page.goto('https://qa.clearcaseiq.com/intake-preview/index.html')
+                assert.equal(response.status(), 200)
+                const panel = step => page.locator(`[data-stage="${step}"]`)
+                const fit = async step => {
+                  await panel(step).waitFor()
+                  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+                    `${width}px: screen ${step} should not scroll sideways`)
+                }
+                await fit(1)
+                await panel(1).locator('summary').filter({ hasText: 'Save your progress' }).tap()
+                await panel(1).getByText(/By adding your phone, you agree to case-related SMS/).waitFor()
+                await fit(1)
+                await panel(1).locator('.primary').tap()
+                await fit(2)
+                await panel(2).locator('.primary').tap()
+                await fit(3)
+                assert.equal(await panel(3).locator('input[type="tel"]').inputValue(), '')
+                assert.equal(await panel(3).locator('input[type="email"]').inputValue(), '')
+                for (const field of ['terms', 'privacy', 'ai']) await page.locator(`#cciq-all-${field}`).tap()
+                await page.locator('#cciq-all-generate').tap()
+                await fit(4)
+                await page.getByText('No assessment was run and nothing was submitted.').waitFor()
+                assert.deepEqual(errors, [])
+                console.log(`${width}px: HTTPS, touch navigation, SMS disclosure and simulated Results passed`)
+                await page.close()
+              }
+            } finally {
+              await browser.close()
+            }
+          }
+          main().catch(error => { console.error(error); process.exitCode = 1 })
+          JS
