@@ -57,7 +57,11 @@ jobs:
           container=$(docker run -d -p 127.0.0.1:4318:3000 "$web:$GITHUB_SHA")
           trap 'docker rm -f "$container" >/dev/null' EXIT
           root=http://127.0.0.1:4318
-          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$root/intake-preview/index.html" -o /tmp/intake-preview.html
+          if ! curl --retry 8 --retry-all-errors --retry-delay 1 --max-time 4 -fsS \
+              "$root/intake-preview/index.html" -o /tmp/intake-preview.html; then
+            docker logs "$container"
+            exit 1
+          fi
           grep -Fq 'Fictional data only' /tmp/intake-preview.html
           grep -Fq "connect-src 'none'; form-action 'none'" /tmp/intake-preview.html
           for asset in brand.css brand.js intake-fields.js mark.svg inter.woff2 fraunces.woff2; do
