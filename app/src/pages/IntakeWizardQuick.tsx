@@ -20,9 +20,10 @@ import {
   type IncidentExtraction,
   type PlaintiffDocumentRequest,
 } from '../lib/api'
-import { ChevronRight, ChevronLeft, ChevronDown, Car, Footprints, HardHat, Stethoscope, HelpCircle, Check, X, MapPin, Building2, Camera, Video, FileText, Shield, Mail, DollarSign, Dog, Package, AlertTriangle, Droplets, CalendarDays, Hospital, Scissors, Ambulance, PersonStanding, Scan, Syringe, Pill, Lock, MessageSquare, Info, CheckCircle2, Save, ShieldCheck, Users, HeartPulse, Activity, Bone, CalendarClock, Ban, BedDouble, Moon, Dumbbell, Bike, Truck, User, Briefcase, Landmark, CornerUpLeft, Receipt, Wine, RotateCw, XCircle, Clock, UserX, Lightbulb, ClipboardCheck, Umbrella, Pencil, FolderOpen, Scale, Star, Sparkles, TrendingUp, Brain, Upload, CalendarCheck, History, Hand, CircleDot, type LucideIcon } from 'lucide-react'
+import { ChevronRight, ChevronLeft, ChevronDown, Car, Footprints, HardHat, Stethoscope, HelpCircle, Check, X, MapPin, Building2, Camera, Video, FileText, Shield, Mail, DollarSign, Dog, Package, AlertTriangle, Droplets, CalendarDays, Hospital, Scissors, Ambulance, PersonStanding, Scan, Syringe, Pill, Lock, MessageSquare, Info, CheckCircle2, Save, ShieldCheck, Users, HeartPulse, Activity, Bone, CalendarClock, Ban, BedDouble, Moon, Dumbbell, Bike, Truck, User, Briefcase, Landmark, CornerUpLeft, Receipt, Wine, RotateCw, XCircle, Clock, UserX, Lightbulb, ClipboardCheck, Umbrella, Pencil, FolderOpen, Scale, Star, Sparkles, TrendingUp, Brain, Upload, Hand, CircleDot, type LucideIcon } from 'lucide-react'
 import InlineEvidenceUpload from '../components/InlineEvidenceUpload'
 import IntakePrivacyDetails from '../components/IntakePrivacyDetails'
+import layout from './IntakeWizardQuick.module.css'
 import TurnstileWidget, { useTurnstile } from '../components/TurnstileWidget'
 import SuggestedDocumentsSection from '../components/SuggestedDocumentsSection'
 import DynamicInjuryCards from '../components/DynamicInjuryCards'
@@ -917,33 +918,35 @@ function ChoiceTile({ selected, onClick, label, sub, ariaLabel }: {
  * estimate. Opens by itself when the claimant has already answered something in
  * it, so a resumed draft never hides their answers.
  */
-function OptionalSection({ title, hint, optionalLabel, defaultOpen = false, children }: {
+function OptionalSection({ title, hint, icon: Icon, optionalLabel, defaultOpen = false, children }: {
   title: string
   hint: string
+  icon: LucideIcon
   optionalLabel: string
   defaultOpen?: boolean
   children: ReactNode
 }) {
   const [open, setOpen] = useState(defaultOpen)
   return (
-    <section className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/60 dark:border-slate-600 dark:bg-slate-800/30">
+    <section className={layout.fold}>
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(value => !value)}
-        className="flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left transition-colors hover:bg-slate-100/70 dark:hover:bg-slate-800/60"
+        className={layout.foldButton}
       >
+        <Icon className="h-[19px] w-[19px] shrink-0 text-brand-700 dark:text-brand-300" aria-hidden />
         <span className="min-w-0">
-          <span className="flex flex-wrap items-center gap-2 font-display text-[15px] font-semibold leading-tight text-gray-900 dark:text-slate-100">
+          <span className="flex flex-wrap items-center gap-2 text-sm font-semibold leading-tight text-slate-900 dark:text-slate-100">
             {title}
-            <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold uppercase leading-none tracking-wide text-slate-600 dark:bg-slate-700 dark:text-slate-300">{optionalLabel}</span>
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{optionalLabel}</span>
           </span>
           <span className="mt-1 block text-xs leading-snug text-gray-500 dark:text-slate-400">{hint}</span>
         </span>
         <ChevronDown className={`h-5 w-5 shrink-0 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden />
       </button>
       {open && (
-        <div className="border-t border-dashed border-slate-300 px-4 pb-4 pt-4 dark:border-slate-600">
+        <div className="mx-3.5 border-t border-slate-200 py-3.5 dark:border-slate-700">
           {children}
         </div>
       )}
@@ -1298,7 +1301,6 @@ export default function IntakeWizardQuick() {
   // picking a type that has subtypes, and by re-picking one to change the answer.
   const [subtypePanelOpen, setSubtypePanelOpen] = useState(false)
   const isPhone = useIsPhone()
-  const [dateInputFocused, setDateInputFocused] = useState(false)
   // The option just picked, held for the moment between the click and the panel
   // collapsing so the choice can be confirmed on screen.
   const [subtypeConfirming, setSubtypeConfirming] = useState<string | null>(null)
@@ -1428,57 +1430,8 @@ export default function IntakeWizardQuick() {
   const hiddenSteps = HIDDEN_STEPS_BY_INJURY[formData.injuryType] || []
   const visibleSteps = activeSteps.filter(s => !hiddenSteps.includes(s.key))
   const currentStepIndex = visibleSteps.findIndex(s => s.key === currentStep)
-  // Fraction (0..1) of the gating fields answered on a given step. Drives a
-  // progress bar that fills as the claimant types/selects rather than only
-  // jumping when they advance. Steps the user has already passed count as fully
-  // complete (they cleared validation to get here); steps ahead count as 0.
-  const stepFieldFraction = (stepKey: Step): number => {
-    switch (stepKey) {
-      case 'injury_type': {
-        const needsSubtype = !!formData.injuryType && hasIncidentSubtypes(formData.injuryType)
-        const subtypeOk = needsSubtype
-          ? (INCIDENT_SUBTYPE_FREE_TEXT.has(formData.injuryType)
-              ? !!formData.otherInjuryDescription.trim()
-              : !!formData.incidentSubtype)
-          : true
-        const preset = formData.incidentDatePreset
-        const dateOk = !!preset && (preset === 'custom' ? !!customDate : preset === 'month_year' ? !!formData.incidentDate : true)
-        const checks = [
-          !!formData.injuryType,
-          ...(needsSubtype ? [subtypeOk] : []),
-          dateOk,
-          !!formData.venue.state && !!formData.venue.county?.trim(),
-        ]
-        return checks.filter(Boolean).length / checks.length
-      }
-      case 'injury_severity': {
-        const checks = [!!formData.injurySeverity, formData.medicalTreatment.length > 0, !!formData.insuranceCoverage.medicalBillRange, !!formData.casePosture.faultBelief, !!formData.casePosture.attorneyStatus]
-        return checks.filter(Boolean).length / checks.length
-      }
-      case 'consent': {
-        const c = formData.consents || {}
-        const checks = [!!c.tos, !!c.privacy, !!c.ml_use]
-        return checks.filter(Boolean).length / checks.length
-      }
-      default:
-        return 0
-    }
-  }
-  const completedFraction = visibleSteps.reduce((sum, step, index) => {
-    if (index < currentStepIndex) return sum + 1
-    if (index === currentStepIndex) return sum + stepFieldFraction(step.key)
-    return sum
-  }, 0)
-  const progressPercent = currentStepIndex === visibleSteps.length - 1
-    // On the final step the claimant has answered every question; the only thing
-    // left is ticking the consent gate, which isn't a "question". Show a full bar
-    // so "Step N of N" doesn't read as still-incomplete (CP-569).
-    ? 100
-    : Math.max(
-        // Keep a little bar showing on step 1 even before anything is filled.
-        Math.round((currentStepIndex / visibleSteps.length) * 100) + 2,
-        Math.round((completedFraction / visibleSteps.length) * 100),
-      )
+  // The bar marks the screen position, not whether required fields are filled.
+  const progressPercent = (currentStepIndex + 1) / Math.max(visibleSteps.length, 1) * 100
   const uploadedEvidenceCount = Object.values(pendingEvidenceFiles).reduce((total, files) => total + (Array.isArray(files) ? files.length : 0), 0)
 
   // --- Draft autosave: nothing used to be saved until final submit, so a refresh lost all 15 steps. ---
@@ -2168,12 +2121,18 @@ export default function IntakeWizardQuick() {
   // ZIP is the primary way to give a location; it resolves to the state and
   // county routing needs. A ZIP crossing a county line offers those counties.
   const [zipLookup, setZipLookup] = useState<{ status: 'idle' | 'loading' | 'found' | 'unknown'; counties: string[] }>({ status: 'idle', counties: [] })
-  const [manualLocation, setManualLocation] = useState(false)
-  const latestZipRef = useRef('')
+  const zipRequestRef = useRef(0)
   const zipFilledVenueRef = useRef(false)
+  const editVenue = (updates: Partial<typeof formData.venue>) => {
+    // Manual edits take precedence over a ZIP lookup still in flight.
+    zipRequestRef.current += 1
+    zipFilledVenueRef.current = false
+    setZipLookup({ status: 'idle', counties: [] })
+    updateVenue(updates)
+  }
   const changeZip = async (raw: string) => {
     const zip = raw.replace(/\D/g, '').slice(0, 5)
-    latestZipRef.current = zip
+    const request = ++zipRequestRef.current
     // State and county from an earlier ZIP no longer describe this one. Picks made
     // by hand in the dropdowns are the claimant's own and stay.
     if (zipFilledVenueRef.current) {
@@ -2193,10 +2152,9 @@ export default function IntakeWizardQuick() {
     } catch {
       result = null
     }
-    if (latestZipRef.current !== zip) return
+    if (zipRequestRef.current !== request || formDataRef.current.venue.zip !== zip) return
     if (!result) {
       setZipLookup({ status: 'unknown', counties: [] })
-      setManualLocation(true)
       return
     }
     const counties = Array.from(new Set(
@@ -2205,15 +2163,15 @@ export default function IntakeWizardQuick() {
         .map((c) => sanitizeDetectedCounty(result!.state, c.county))
         .filter(Boolean)
     ))
-    const stateChanged = formData.venue.state !== result.state
+    const currentVenue = formDataRef.current.venue
+    const stateChanged = currentVenue.state !== result.state
     updateVenue({
       state: result.state,
-      county: counties.length === 1 ? counties[0] : '',
+      county: counties.length === 1 ? counties[0] : counties.includes(currentVenue.county) ? currentVenue.county : '',
       ...(stateChanged ? { city: '' } : {}),
     })
     zipFilledVenueRef.current = true
     setZipLookup({ status: 'found', counties })
-    if (counties.length === 0) setManualLocation(true)
   }
 
   const setBranch = (key: string, value: any) => {
@@ -4338,7 +4296,7 @@ export default function IntakeWizardQuick() {
                     )}
                   </span>
                   {formData.injuryType === value && (
-                    <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-brand-600 text-white dark:bg-brand-400" aria-hidden>
+                    <span className={layout.categoryCheck} aria-hidden>
                       <Check className="h-2.5 w-2.5" strokeWidth={3.5} />
                     </span>
                   )}
@@ -4355,9 +4313,6 @@ export default function IntakeWizardQuick() {
       case 'when': {
         const detectedDisplay = detectedLocation ? [detectedLocation.city, detectedLocation.county, detectedLocation.state].filter(Boolean).join(', ') : ''
         const countyOptions = formData.venue.state ? getCountiesForState(formData.venue.state) : []
-        // A location that arrived without a ZIP (detected, restored, or filled from
-        // the narrative) is shown in the full fields so it can be checked.
-        const showManualLocation = manualLocation || (!formData.venue.zip && !!formData.venue.state)
         // For a wrongful-death claim the medical question is reframed to ask, in past
         // tense, about the care the decedent received before passing.
         const isDeceased = formData.injuredParty === 'deceased'
@@ -4400,241 +4355,103 @@ export default function IntakeWizardQuick() {
                       : isToxic
                         ? tx('narrative_ph_toxic')
                         : tx('narrative_placeholder')
-        const isoOffset = (opts: { days?: number; months?: number; years?: number }) => {
-          const d = new Date()
-          if (opts.days) d.setDate(d.getDate() - opts.days)
-          if (opts.months) d.setMonth(d.getMonth() - opts.months)
-          if (opts.years) d.setFullYear(d.getFullYear() - opts.years)
-          return toLocalIso(d)
-        }
-        const datePresets = [
-          { key: 'today', label: tx('datePreset_today'), iso: isoToday(), Icon: CalendarCheck },
-          { key: 'lastWeek', label: tx('datePreset_lastWeek'), iso: isoOffset({ days: 7 }), Icon: CalendarDays },
-          { key: 'lastMonth', label: tx('datePreset_lastMonth'), iso: isoOffset({ months: 1 }), Icon: CalendarClock },
-          { key: 'lastYear', label: tx('datePreset_lastYear'), iso: isoOffset({ years: 1 }), Icon: History },
-        ]
-        const applyPresetDate = (iso: string) => {
-          setCustomDate(iso)
-          updateForm({ incidentDatePreset: 'custom', incidentDate: iso })
-          setErrors(({ incidentDate: _cleared, ...rest }) => rest)
-        }
         const venueStateName = US_STATES.find(s => s.code === formData.venue.state)?.name
         const basics = (
-                <div id="intake-incident-basics" className="scroll-mt-24 space-y-5">
+                <div id="intake-incident-basics" className="scroll-mt-24 space-y-4">
                 {/* When */}
-                <div>
+                <section className={layout.ruledSection}>
                   <SectionHeader title={<>{tx('when_heading')}<RequiredTag label={tx('required_tag')} missing={missingRequired.incidentDate} /></>} helper={tx('when_helper')} />
-                  {/* When + Where now share a row, so the "When" column is only half-width.
-                      Stack the deadline card BELOW the date field/presets (rather than beside
-                      them) so the date box and preset buttons keep their full width. */}
-                  <div className="mt-2 space-y-3">
-                    <div>
-                      {/* Date box + presets span the full column width. The old 3/4 cap on
-                          sm+ left the 4-up presets too cramped on tablets (iPad), where the
-                          fixed-size labels spilled outside their buttons and overlapped
-                          neighbours — CP-577 (also CP-372/CP-369). Full width gives every
-                          preset room in every language. */}
-                      <div className="flex w-full flex-col gap-2">
-                      {/* Exact date drives the filing deadline, so lead with it. */}
-                      {/* Any click in the box opens the picker. showPicker() needs a user
-                          gesture, which this click is; iOS ignores it and opens the picker
-                          from the focused input / bound label instead. */}
-                      <div
-                        onClick={() => {
-                          const el = document.getElementById('incident-exact-date') as (HTMLInputElement & { showPicker?: () => void }) | null
-                          if (!el) return
-                          el.focus({ preventScroll: true })
-                          try {
-                            if (typeof el.showPicker === 'function') el.showPicker()
-                          } catch { /* already open, or not allowed in this browser */ }
+                  <div className={layout.fieldGrid}>
+                    <label className={layout.field}>
+                      {tx('approvedIncident_datePrecision')}
+                      <select id="incident-date-precision"
+                        value={incidentDateIsApproximate ? 'approximate' : 'exact'}
+                        onChange={event => {
+                          const approximate = event.target.value === 'approximate'
+                          const month = approximate && exactDateValue ? `${exactDateValue.slice(0, 7)}-01` : ''
+                          setCustomDate('')
+                          updateForm({ incidentDatePreset: approximate ? 'month_year' : '', incidentDate: month })
                         }}
-                        className={`group relative w-full cursor-pointer rounded-xl border bg-white py-1 pl-3.5 pr-2.5 shadow-sm transition-all focus-within:border-brand-500 focus-within:ring-2 focus-within:ring-brand-500/25 dark:bg-slate-900/40 ${errors.incidentDate ? 'border-red-400 ring-1 ring-red-400' : 'border-slate-300 hover:border-slate-400 dark:border-slate-600 dark:hover:border-slate-500'}`}>
-                        <div className="flex items-center gap-3">
-                          <div className="min-w-0 flex-1">
-                            <label htmlFor="incident-exact-date" className="block text-center !text-[13px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400">{tx('when_selectDate')}</label>
-                            <div className="relative">
-                            <input
-                              id="incident-exact-date"
-                              type="date"
-                              min={MIN_INCIDENT_DATE}
-                              max={isoToday()}
-                              data-empty={exactDateValue || dateInputFocused ? undefined : 'true'}
-                              value={exactDateValue}
-                              onFocus={() => setDateInputFocused(true)}
-                              onBlur={() => setDateInputFocused(false)}
-                              onChange={e => {
-                                const val = e.target.value
-                                // An incident can't happen in the future. `max` disables
-                                // future dates in the native picker, but a typed-in future
-                                // date can still slip through on some browsers — reject it
-                                // so it never sticks, and flag it inline.
-                                if (val && val > isoToday()) {
-                                  setErrors(prev => ({ ...prev, incidentDate: tx('error_futureDate') }))
-                                  return
-                                }
-                                setCustomDate(val)
-                                if (val) {
-                                  updateForm({ incidentDatePreset: 'custom', incidentDate: val })
-                                  setErrors(({ incidentDate: _cleared, ...rest }) => rest)
-                                } else {
-                                  updateForm({ incidentDatePreset: '', incidentDate: '' })
-                                }
-                              }}
-                              className="date-input-clean !min-h-0 w-full min-w-0 max-w-full !border-0 !bg-transparent !p-0 text-center !text-[17px] font-medium text-gray-900 focus:!ring-0 dark:text-slate-100"
-                            />
-                            {/* While focused the browser's own mm/dd/yyyy segments show instead:
-                                its highlighted segment bleeds through this overlay otherwise. */}
-                            {!exactDateValue && !dateInputFocused && (
-                              <span
-                                aria-hidden
-                                className="pointer-events-none absolute inset-0 flex items-center justify-center text-[17px] font-medium tracking-wide text-slate-400 dark:text-slate-500"
-                              >
-                                {tx('when_datePlaceholder')}
-                              </span>
-                            )}
-                            </div>
-                          </div>
-                          {/* A <label> bound to the input is the only reliable way to open
-                              the native date picker on iOS Safari, where showPicker() is
-                              gated behind user activation and a synthetic click is ignored,
-                              so tapping the button did nothing (CP-521). The box's click
-                              handler calls showPicker() for desktop. */}
-                          <label
-                            htmlFor="incident-exact-date"
-                            aria-label={tx('when_selectDate')}
-                            className="flex h-8 w-14 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-brand-50 text-brand-600 transition-colors hover:bg-brand-100 dark:bg-brand-500/15 dark:text-brand-300 dark:hover:bg-brand-500/25"
-                          >
-                            <CalendarDays className="h-5 w-5" aria-hidden />
-                          </label>
-                        </div>
-                      </div>
-                      {/* Quick date presets. Two columns on mobile so each label fits in
-                          full ("Last Week" was being truncated to "Last" and buttons
-                          overlapped in a cramped 4-up row — CP-369); single row on sm+. */}
-                      <div className="grid w-full grid-cols-2 gap-1.5 sm:grid-cols-4 sm:gap-1">
-                        {datePresets.map(p => {
-                          const active = formData.incidentDatePreset === 'custom' && customDate === p.iso
-                          return (
-                            <button
-                              key={p.key}
-                              type="button"
-                              onClick={() => applyPresetDate(p.iso)}
-                              className={`flex !min-h-0 w-full min-w-0 items-center justify-center gap-1.5 rounded-lg border px-1.5 py-1.5 text-center text-xs font-semibold leading-tight transition-colors sm:text-[11px] ${active ? 'border-brand-600 bg-brand-50 text-brand-800 dark:border-brand-400 dark:bg-brand-500/15 dark:text-brand-200' : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-300 dark:hover:bg-slate-800'}`}
-                            >
-                              {active && <Check className="h-3.5 w-3.5 shrink-0" aria-hidden />}
-                              {p.label}
-                            </button>
-                          )
-                        })}
-                      </div>
-                      </div>
-                      {!whenDateChosen && (
-                        <p className="mt-2 flex items-start gap-1.5 text-[10px] leading-tight text-gray-500">
-                          <ShieldCheck className="mt-0.5 h-3 w-3 shrink-0 text-brand-600" aria-hidden /> <span className="min-w-0">{tx('when_dateReassure')}</span>
-                        </p>
-                      )}
-                    </div>
+                      >
+                        <option value="exact">{tx('approvedIncident_exactDate')}</option>
+                        <option value="approximate">{tx('approvedIncident_approximateDate')}</option>
+                      </select>
+                    </label>
+                    {incidentDateIsApproximate ? (
+                      <label className={layout.field}>
+                        {tx('approvedIncident_approximateDate')}
+                        <input
+                          key="incident-month"
+                          id="incident-approximate-month"
+                          type="month"
+                          placeholder="YYYY-MM"
+                          min={MIN_INCIDENT_DATE.slice(0, 7)}
+                          max={isoToday().slice(0, 7)}
+                          defaultValue={formData.incidentDate.slice(0, 7)}
+                          aria-invalid={!!errors.incidentDate}
+                          onChange={event => {
+                            const month = event.target.value
+                            const valid = /^\d{4}-\d{2}$/.test(month) && isValidIncidentDate(`${month}-01`, isoToday())
+                            updateForm({ incidentDatePreset: 'month_year', incidentDate: valid ? `${month}-01` : '' })
+                          }}
+                        />
+                      </label>
+                    ) : (
+                      <label className={layout.field}>
+                        {tx('approvedIncident_exactDate')}
+                        <input
+                          key="incident-exact-date"
+                          id="incident-exact-date"
+                          type="date"
+                          min={MIN_INCIDENT_DATE}
+                          max={isoToday()}
+                          value={exactDateValue}
+                          aria-invalid={!!errors.incidentDate}
+                          onChange={event => {
+                            const date = event.target.value
+                            if (date && date > isoToday()) {
+                              setErrors(previous => ({ ...previous, incidentDate: tx('error_futureDate') }))
+                              return
+                            }
+                            setCustomDate(date)
+                            updateForm({ incidentDatePreset: date ? 'custom' : '', incidentDate: date })
+                            setErrors(({ incidentDate: _cleared, ...rest }) => rest)
+                          }}
+                        />
+                      </label>
+                    )}
                   </div>
-                </div>
+                </section>
 
                 {/* Where */}
-                <div id="intake-where" className="scroll-mt-24">
+                <section id="intake-where" className={`${layout.ruledSection} scroll-mt-24`}>
                   <SectionHeader title={<>{t('intake.where')}<RequiredTag label={tx('required_tag')} missing={missingRequired.location} /></>} helper={t('intake.whereHelp')} />
                   <div className="mt-2">
                     {detectedLocation && !locationAccepted && !formData.venue.state && (
-                      <div className="mb-3 flex w-fit max-w-full flex-wrap items-center gap-2.5 rounded-xl border border-brand-200 bg-gradient-to-br from-brand-50 to-white px-3 py-2 shadow-sm dark:border-brand-500/30 dark:from-brand-500/10 dark:to-slate-900/20">
-                        <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-brand-600 shadow-sm ring-1 ring-brand-100 dark:bg-slate-800 dark:text-brand-300 dark:ring-brand-500/30">
-                          <MapPin className="h-4 w-4" aria-hidden />
-                          <span className="absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-500 text-white ring-2 ring-white dark:ring-slate-900">
-                            <Check className="h-2 w-2" aria-hidden />
-                          </span>
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-[10px] font-semibold uppercase leading-none tracking-wide text-brand-600 dark:text-brand-300">{t('intake.weDetectedLocation').replace(/[:：]\s*$/, '')}</p>
-                          <p className="truncate font-display text-sm font-bold leading-tight text-slate-900 dark:text-slate-100">{detectedDisplay}</p>
-                        </div>
+                      <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                        <span>{t('intake.weDetectedLocation')} <strong>{detectedDisplay}</strong></span>
                         <button
                           type="button"
                           onClick={() => {
                             const county = sanitizeDetectedCounty(detectedLocation.state, detectedLocation.county)
-                            updateForm({ venue: { ...formData.venue, state: detectedLocation.state, county, city: detectedLocation.city } })
+                            editVenue({ state: detectedLocation.state, county, city: detectedLocation.city, zip: '' })
                             setLocationAccepted(true)
                             setDetectedLocation(null)
                             if (!county) {
                               setErrors((current) => ({ ...current, county: t('intake.enterCounty') }))
                             }
                           }}
-                          className="ml-1 inline-flex items-center gap-1 rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2"
+                          className="min-h-8 font-semibold text-brand-700 underline underline-offset-2 dark:text-brand-300"
                         >
-                          <Check className="h-3.5 w-3.5" aria-hidden /> {t('intake.useLocation')}
+                          {t('intake.useLocation')}
                         </button>
-                        <button type="button" onClick={() => setDetectedLocation(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700">{t('intake.change')}</button>
+                        <button type="button" onClick={() => setDetectedLocation(null)} className="min-h-8 underline underline-offset-2">{tx('draft_dismiss')}</button>
                       </div>
                     )}
-                    {(!detectedLocation || locationAccepted || formData.venue.state) && (
-                      <>
-                      <div className="flex flex-wrap items-end gap-x-3 gap-y-1.5">
-                        <div className="w-36">
-                          <label htmlFor="intake-zip" className="mb-1 flex items-center gap-1.5 whitespace-nowrap text-sm font-medium text-gray-700 md:text-xs"><MapPin className="h-3.5 w-3.5 shrink-0 text-brand-600" /> {tx('where_zipLabel')}</label>
-                          <input
-                            id="intake-zip"
-                            type="text"
-                            inputMode="numeric"
-                            autoComplete="postal-code"
-                            maxLength={5}
-                            value={formData.venue.zip || ''}
-                            onChange={(e) => void changeZip(e.target.value)}
-                            placeholder={tx('where_zipPlaceholder')}
-                            aria-invalid={!showManualLocation && !!(errors.state || errors.county)}
-                            className={`input w-full border-gray-300 text-base tracking-wider focus-visible:ring-inset focus-visible:ring-offset-0 md:text-sm ${!showManualLocation && (errors.state || errors.county) ? 'border-red-500' : ''}`}
-                          />
-                        </div>
-                        {zipLookup.status === 'loading' && (
-                          <p className="pb-2.5 text-xs text-gray-500">{tx('where_zipLookingUp')}</p>
-                        )}
-                        {!showManualLocation && formData.venue.state && formData.venue.county && (
-                          <p className="flex items-center gap-1.5 pb-2 text-sm font-medium text-gray-800 dark:text-slate-200">
-                            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden />
-                            {formData.venue.county}, {formData.venue.state}
-                            <button type="button" onClick={() => setManualLocation(true)} className="!min-h-0 text-xs font-semibold text-brand-700 underline underline-offset-2 hover:opacity-80">{t('intake.change')}</button>
-                          </p>
-                        )}
-                        {!showManualLocation && !formData.venue.zip && (
-                          <button type="button" onClick={() => setManualLocation(true)} className="!min-h-0 pb-2.5 text-xs font-semibold text-brand-700 underline underline-offset-2 hover:opacity-80">{tx('where_manualLink')}</button>
-                        )}
-                      </div>
-                      {zipLookup.status === 'unknown' && (
-                        <p className="mt-1.5 text-xs text-amber-700">{tx('where_zipUnknown')}</p>
-                      )}
-                      {!showManualLocation && zipLookup.status === 'found' && zipLookup.counties.length > 1 && (
-                        <div className="mt-2">
-                          <p className="text-xs font-semibold text-gray-700 dark:text-slate-300">{tx('where_zipWhichCounty')}</p>
-                          <div className="mt-1.5 flex flex-wrap gap-2">
-                            {zipLookup.counties.map((county) => {
-                              const selected = formData.venue.county === county
-                              return (
-                                <button
-                                  key={county}
-                                  type="button"
-                                  aria-pressed={selected}
-                                  onClick={() => updateVenue({ county })}
-                                  className={`rounded-lg border-[1.5px] px-3 py-1.5 text-xs font-semibold transition-colors ${selected ? 'border-brand-600 bg-brand-50 text-brand-900' : 'border-gray-300 bg-white text-gray-800 hover:border-brand-400'}`}
-                                >
-                                  {county}
-                                </button>
-                              )
-                            })}
-                          </div>
-                        </div>
-                      )}
-                      {showManualLocation && (
-                      // Keep State/County/City stacked through tablet widths so the
-                      // native dropdowns stay readable (CP-544). Side-by-side from md+.
-                      // text-base on mobile avoids iOS focus-zoom; md:text-sm restores denser desktop.
-                      <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1.3fr)_minmax(0,1.2fr)]">
-                        <div className="min-w-0">
-                          <label className="mb-1 flex items-center gap-1.5 whitespace-nowrap text-sm font-medium text-gray-700 md:text-xs"><MapPin className="h-3.5 w-3.5 shrink-0 text-brand-600" /> {t('intake.state')}<span className="ml-0.5 font-semibold text-red-500" aria-hidden>*</span></label>
-                          <select
+                      <div className={layout.venueGrid}>
+                        <label className={layout.field}>
+                          <span>{t('intake.state')} <span className="text-red-600" aria-hidden>*</span></span>
+                          <select id="intake-state"
                             value={formData.venue.state}
                             onChange={e => {
                               const state = e.target.value
@@ -4642,42 +4459,49 @@ export default function IntakeWizardQuick() {
                               // county AND city (both are state-specific). Clearing the city too
                               // prevents mismatches like "Palo Alto, Litchfield, CT".
                               const stateChanged = formData.venue.state !== state
-                              updateVenue({
+                              editVenue({
                                 state,
                                 county: stateChanged ? '' : formData.venue.county,
                                 city: stateChanged ? '' : formData.venue.city,
+                                zip: stateChanged ? '' : formData.venue.zip,
                               })
                             }}
-                            className={`input w-full border-gray-300 text-base focus-visible:ring-inset focus-visible:ring-offset-0 md:text-sm ${errors.state ? 'border-red-500' : ''}`}
+                            aria-invalid={!!errors.state}
                           >
                             <option value="">{t('intake.selectState')}</option>
                             {US_STATES.map(s => (<option key={s.code} value={s.code}>{s.name}</option>))}
                           </select>
-                        </div>
-                        <div className="min-w-0">
-                          <label className="mb-1 flex items-center gap-1.5 whitespace-nowrap text-sm font-medium text-gray-700 md:text-xs"><Building2 className="h-3.5 w-3.5 shrink-0 text-brand-600" /> {t('intake.county')}<span className="ml-0.5 font-semibold text-red-500" aria-hidden>*</span></label>
+                        </label>
+                        <label className={layout.field}>
+                          <span>{t('intake.county')} <span className="text-red-600" aria-hidden>*</span></span>
                           {countyOptions.length > 0 ? (
-                            <select value={formData.venue.county} onChange={e => updateVenue({ county: e.target.value })} className={`input w-full border-gray-300 text-base focus-visible:ring-inset focus-visible:ring-offset-0 md:text-sm ${errors.county ? 'border-red-500' : ''}`}>
+                            <select id="intake-county" value={formData.venue.county} onChange={e => editVenue({ county: e.target.value })} aria-invalid={!!errors.county}>
                               <option value="">{t('intake.searchCounty')}</option>
                               {(countyOptions ?? []).map(c => (<option key={c} value={c}>{c}</option>))}
                             </select>
                           ) : (
-                            <input type="text" maxLength={80} value={formData.venue.county} onChange={e => updateVenue({ county: e.target.value })} className={`input w-full border-gray-300 text-base focus-visible:ring-inset focus-visible:ring-offset-0 md:text-sm ${errors.county ? 'border-red-500' : ''}`} placeholder={tx('where_countyPlaceholder')} />
+                            <input id="intake-county" type="text" maxLength={80} value={formData.venue.county} onChange={e => editVenue({ county: e.target.value })} aria-invalid={!!errors.county} placeholder={tx('where_countyPlaceholder')} />
                           )}
-                        </div>
-                        <div className="min-w-0">
-                          <label className="mb-1 flex items-center gap-1.5 whitespace-nowrap text-sm font-medium text-gray-700 md:text-xs"><MapPin className="h-3.5 w-3.5 shrink-0 text-brand-600" /> {t('intake.city')}</label>
-                          <input type="text" maxLength={80} value={formData.venue.city} onChange={e => updateVenue({ city: e.target.value })} className="input w-full border-gray-300 text-base focus-visible:ring-inset focus-visible:ring-offset-0 md:text-sm" placeholder={tx('where_cityPlaceholder')} />
-                        </div>
+                        </label>
+                        <label className={layout.field}>
+                          {t('intake.city')}
+                          <input type="text" maxLength={80} value={formData.venue.city} onChange={e => editVenue({ city: e.target.value })} placeholder={tx('where_cityPlaceholder')} />
+                        </label>
+                        <label className={layout.field}>
+                          {tx('where_zipLabel')}
+                          <input id="intake-zip" type="text" inputMode="numeric" autoComplete="postal-code" maxLength={5} value={formData.venue.zip || ''} onChange={e => void changeZip(e.target.value)} placeholder={tx('where_zipPlaceholder')} />
+                        </label>
                       </div>
+                      {zipLookup.status === 'loading' && <p role="status" className="mt-1.5 text-xs text-slate-500">{tx('where_zipLookingUp')}</p>}
+                      {zipLookup.status === 'unknown' && <p role="status" className="mt-1.5 text-xs text-amber-700 dark:text-amber-300">{tx('where_zipUnknown')}</p>}
+                      {zipLookup.status === 'found' && zipLookup.counties.length > 1 && (
+                        <p role="status" className="mt-1.5 text-xs text-slate-500">{tx('where_zipWhichCounty')}</p>
                       )}
-                      </>
-                    )}
                     <p className="mt-2 flex items-start gap-1.5 text-[10px] leading-tight text-gray-400">
                       <Lock className="mt-0.5 h-3 w-3 shrink-0" aria-hidden /> <span className="min-w-0">{tx('where_reassure')}</span>
                     </p>
                   </div>
-                </div>
+                </section>
                 {/* Estimated filing deadline: full-width banner across the When + Where
                     columns, laid out on two lines (headline row + estimate note). */}
                 {hasFilingDeadline && (() => {
@@ -4699,7 +4523,7 @@ export default function IntakeWizardQuick() {
                         {isUrgent
                           ? <AlertTriangle className="h-3.5 w-3.5 shrink-0 self-center" aria-hidden />
                           : <CalendarClock className="h-3.5 w-3.5 shrink-0 self-center" aria-hidden />}
-                        {' '}{isExpired ? tx('sol_expired') : tx('sol_estimatedFilingDeadline')}
+                        {' '}{isExpired ? tx('sol_expired') : tx(incidentDateIsApproximate ? 'sol_approxDeadline' : 'sol_estimatedFilingDeadline')}
                       </span>
                       <span className={`font-display text-base font-bold leading-none ${dateColor}`}>{filingDeadlineLong}</span>
                       {filingDaysRemaining != null && (
@@ -4729,15 +4553,14 @@ export default function IntakeWizardQuick() {
                 </div>
         )
         const whoInjured = (
-                <div>
-                  <p className="flex items-center gap-1.5 font-display text-[15px] font-semibold leading-tight text-gray-900 dark:text-slate-100">{tx('injuredParty_heading')}</p>
+                <div className={layout.ruledSection}>
+                  <label htmlFor="injuredParty-when" className="font-display text-[15px] font-semibold leading-tight text-gray-900 dark:text-slate-100">{tx('injuredParty_heading')}</label>
                   <p className="mt-0.5 text-xs leading-snug text-gray-500 sm:text-sm">{tx('injuredParty_helper')}</p>
-                  <div className="mt-2">
+                  <div className={`${layout.field} mt-2 max-w-md`}>
                     <select
                       id="injuredParty-when"
                       value={formData.injuredParty}
                       onChange={(e) => updateForm({ injuredParty: e.target.value as typeof formData.injuredParty })}
-                      className="input w-full max-w-md border-gray-300 text-base focus-visible:ring-inset focus-visible:ring-offset-0 md:max-w-xs md:text-sm"
                     >
                       <option value="self">{tx('injuredParty_self')}</option>
                       <option value="child">{tx('injuredParty_child')}</option>
@@ -4898,32 +4721,20 @@ export default function IntakeWizardQuick() {
         )
         // How soon after the incident — only relevant once some care was received.
         const careTiming = formData.medicalTreatment.length > 0 && !formData.medicalTreatment.includes('none') && (
-                <div>
-                  <p className="flex items-center gap-1.5 font-display text-[15px] font-semibold leading-tight text-gray-900 dark:text-slate-100">{tx('careTiming_question')}</p>
-                  <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    {CARE_TIMING_OPTIONS.map(({ value, label }) => {
-                      const selected = formData.initialCareTiming === value
-                      return (
-                        <button
-                          key={value}
-                          type="button"
-                          aria-pressed={selected}
-                          onClick={() => updateForm({ initialCareTiming: formData.initialCareTiming === value ? '' : value })}
-                          className={`flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-center text-sm font-semibold transition-colors focus-visible:ring-inset focus-visible:ring-offset-0 ${selected ? 'border-brand-500 bg-brand-50/70 text-brand-800 dark:border-brand-500/50 dark:bg-brand-500/10 dark:text-brand-200' : 'border-slate-200 bg-white text-gray-800 hover:border-brand-300 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-200'}`}
-                        >
-                          {selected && <Check className="h-4 w-4 shrink-0 text-brand-600" aria-hidden />}
-                          {label}
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
+                <label className={`${layout.field} max-w-lg`}>
+                  <span>{tx('careTiming_question')} <span className="font-normal text-slate-500 dark:text-slate-400">· {tx('optional_tag')}</span></span>
+                  <select value={formData.initialCareTiming} onChange={event => updateForm({ initialCareTiming: event.target.value })}>
+                    <option value="">{tx('notAnsweredYet')}</option>
+                    {CARE_TIMING_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </label>
         )
         switch (part) {
           case 'whoInjured': return whoInjured
           case 'story': return story
           case 'treatment': return treatment
-          case 'careExtras': return (emsQuestion || careTiming) ? <div className="space-y-5">{emsQuestion}{careTiming}</div> : null
+          case 'careTiming': return careTiming
+          case 'ems': return emsQuestion
           default: return basics
         }
       }
@@ -6976,7 +6787,11 @@ export default function IntakeWizardQuick() {
           ].filter(Boolean) as { label: string; step: Step }[]).slice(0, 3)
 
           const incidentLines = [
-            getIncidentDate() || tx('notAnsweredYet'),
+            getIncidentDate()
+              ? incidentDateIsApproximate
+                ? `${getIncidentDate().slice(0, 7)} · ${tx('approvedIncident_approximateDate')}`
+                : getIncidentDate()
+              : tx('notAnsweredYet'),
             formatVenueLocation(formData.venue) || tx('notAnsweredYet'),
             getOptionLabel(INJURY_TYPES, formData.injuryType),
             formData.casePosture.faultBelief ? labelForValue(FAULT_BELIEF_OPTIONS, formData.casePosture.faultBelief) : null,
@@ -7099,7 +6914,7 @@ export default function IntakeWizardQuick() {
                     <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-600 dark:bg-brand-900/40"><Icon className="h-4 w-4" aria-hidden /></span>
                     <span className="break-words">{title}</span>
                   </h3>
-                  <button type="button" aria-label={`${tx('review_edit')}: ${title}`} onClick={() => editReviewStep(step, anchorId)} className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold text-brand-600 hover:text-brand-700"><Pencil className="h-3 w-3" aria-hidden />{tx('review_edit')}</button>
+                  <button type="button" aria-label={`${tx('review_edit')}: ${title}`} onClick={() => editReviewStep(step, anchorId)} className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-semibold text-brand-700 hover:bg-brand-50 dark:text-brand-300 dark:hover:bg-slate-800 sm:min-h-9"><Pencil className="h-3 w-3" aria-hidden />{tx('review_edit')}</button>
                 </div>
                 <div className="mt-2 space-y-1 text-[13px] leading-snug text-gray-600 dark:text-slate-300">{children}</div>
                 {count && <button type="button" onClick={() => editReviewStep(step, anchorId)} className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-brand-600 hover:text-brand-700">{count} <ChevronRight className="h-3 w-3" aria-hidden /></button>}
@@ -7157,7 +6972,7 @@ export default function IntakeWizardQuick() {
                 </div>
                 <div>
                   <dt>{tx('sum_acceptedSettlement')}</dt>
-                  <dd className="font-semibold">{reviewSettlement === 'yes' ? tx('optionYes') : reviewSettlement === 'no' ? tx('optionNo') : reviewSettlement ? tx('optionNotSure') : tx('notAnsweredYet')}</dd>
+                  <dd className="font-semibold">{reviewSettlement === 'yes' ? tx('settlement_accepted') : reviewSettlement === 'yes_received' ? tx('settlement_received') : reviewSettlement === 'no' ? tx('optionNo') : reviewSettlement ? tx('optionNotSure') : tx('notAnsweredYet')}</dd>
                 </div>
               </dl>
             ) })}
@@ -7236,28 +7051,26 @@ export default function IntakeWizardQuick() {
     }
   }
 
-  // Each screen shows its required questions first, marked, then one collapsed
-  // group for everything that only improves the estimate.
+  // Keep the required questions visible and group supporting details by topic.
   const renderStep = () => {
     if (currentStep === 'injury_type') {
       return (
         <div className="space-y-4" data-intake-panel="incident">
-          <RequiredSummary text={tx('required_summary').replace('{count}', '3')} />
           {renderStepContent('injury_type')}
           <div className="min-w-0 space-y-4">
               {renderStepContent('when', 'basics')}
+              {renderStepContent('when', 'whoInjured')}
               <OptionalSection
+                icon={FileText}
                 title={tx('optional_story_title')}
                 hint={tx('optional_story_hint')}
                 optionalLabel={tx('optional_tag')}
-                defaultOpen={!!formData.narrative.trim() || formData.injuredParty !== 'self'}
+                defaultOpen={!!formData.narrative.trim()}
               >
-                <div className="space-y-5">
-                  {renderStepContent('when', 'whoInjured')}
-                  {renderStepContent('when', 'story')}
-                </div>
+                {renderStepContent('when', 'story')}
               </OptionalSection>
               <OptionalSection
+                icon={Save}
                 title={tx('approvedContact_saveTitle')}
                 hint={tx('contact_optionalDesc')}
                 optionalLabel={tx('optional_tag')}
@@ -7273,35 +7086,66 @@ export default function IntakeWizardQuick() {
       const idd = formData.injuryDetails
       const ic = formData.insuranceCoverage
       const cp = formData.casePosture
-      const hasOptionalAnswers =
-        idd.bodyParts.length > 0 || idd.diagnoses.length > 0 || idd.currentSymptoms.length > 0 ||
-        !!idd.recoveryStatus || idd.futureTreatment.length > 0 || !!formData.emsResponded ||
-        !!ic.outOfPocketRange || !!cp.missedWork || !!cp.acceptedSettlement ||
+      const hasAnswer = (value: unknown) =>
+        value !== null && typeof value === 'object' ? Object.keys(value).length > 0 : value === 0 || !!value
+      const hasMedicalAnswers = Object.values(idd).some(hasAnswer) || !!formData.emsResponded
+      const hasFinancialAnswers = !!cp.missedWork || !!cp.acceptedSettlement ||
+        Object.entries(ic).some(([key, value]) => !['medicalBillRange', 'medicalBillExact'].includes(key) && hasAnswer(value))
+      const hasIncidentAnswers =
         // faultParty mirrors the required fault answer, so it says nothing about this group.
-        Object.entries(formData.branch).some(([key, value]) => key !== 'faultParty' && (Array.isArray(value) ? value.length > 0 : !!value))
+        Object.entries(formData.branch).some(([key, value]) => key !== 'faultParty' && hasAnswer(value))
+      const incidentDetails = renderIncidentDetails()
       return (
         <div className="space-y-4" data-intake-panel="impact">
           <RequiredSummary text={tx('required_summary').replace('{count}', '5')} />
-          <div className="min-w-0 space-y-4">
+          <div className={layout.impactCore}>
             {renderStepContent('injury_severity')}
-            {renderStepContent('when', 'treatment')}
-            {renderStepContent('financial_impact', 'bills')}
-            {renderInsuranceStatus('fault')}
-            {renderInsuranceStatus('attorney')}
+            <div className={layout.impactPair}>
+              {renderStepContent('when', 'treatment')}
+              {renderStepContent('financial_impact', 'bills')}
+            </div>
+            {renderStepContent('when', 'careTiming')}
+            <div className={layout.impactPair}>
+              {renderInsuranceStatus('fault')}
+              {renderInsuranceStatus('attorney')}
+            </div>
+          </div>
+          <div className={`${layout.ruledSection} grid gap-2.5`}>
             <OptionalSection
-              title={tx('optional_estimate_title')}
-              hint={tx('optional_estimate_hint')}
+              icon={Stethoscope}
+              title={tx('approvedImpact_medical')}
+              hint={tx('approvedImpact_medicalHint')}
               optionalLabel={tx('optional_tag')}
-              defaultOpen={hasOptionalAnswers}
+              defaultOpen={hasMedicalAnswers}
             >
               <div className="space-y-4">
-                {renderIncidentDetails()}
-                {renderStepContent('when', 'careExtras')}
+                {renderStepContent('when', 'ems')}
                 {renderStepContent('injury_severity', 'optional')}
+              </div>
+            </OptionalSection>
+            <OptionalSection
+              icon={Receipt}
+              title={tx('approvedImpact_costs')}
+              hint={tx('approvedImpact_costsHint')}
+              optionalLabel={tx('optional_tag')}
+              defaultOpen={hasFinancialAnswers}
+            >
+              <div className="space-y-4">
                 {renderStepContent('financial_impact')}
                 {renderInsuranceStatus()}
               </div>
             </OptionalSection>
+            {incidentDetails && (
+              <OptionalSection
+                icon={FileText}
+                title={tx('incidentDetails_title')}
+                hint={tx('approvedImpact_incidentHint')}
+                optionalLabel={tx('optional_tag')}
+                defaultOpen={hasIncidentAnswers}
+              >
+                {incidentDetails}
+              </OptionalSection>
+            )}
           </div>
         </div>
       )
@@ -7334,7 +7178,6 @@ export default function IntakeWizardQuick() {
   const injuryDetailsFit = currentStep === 'injury_details' || currentStep === 'injury_severity'
   const showReassurance = currentStep !== 'consent' && !casePostureFit && !injuryDetailsFit && !isFirstStep
   const evidenceFit = currentStep === 'evidence'
-  const denseStepFit = currentStep === 'consent'
   const savedAnswerHintExcludedSteps: Step[] = ['injury_type', 'when', 'evidence', 'consent']
   const showSavedAnswerHint =
     isRevisitingAnsweredStep &&
@@ -7371,12 +7214,9 @@ export default function IntakeWizardQuick() {
       : solPreview?.status === 'warning'
         ? 'bg-amber-500'
         : 'bg-emerald-500'
-  // A date has been provided (typed or month/year) but the deadline also needs venue.
-  const whenDateChosen =
-    (formData.incidentDatePreset === 'custom' && !!customDate) ||
-    (formData.incidentDatePreset === 'month_year' && !!formData.incidentDate)
   const promptForExactDate = () => {
-    updateForm({ incidentDatePreset: 'custom' })
+    setCustomDate('')
+    updateForm({ incidentDatePreset: '', incidentDate: '' })
     setCurrentStep('injury_type')
   }
   // A file the vision precheck flagged as the wrong type (status 'mismatch' or
@@ -7540,7 +7380,7 @@ export default function IntakeWizardQuick() {
   }
 
   return (
-    <div className={`mx-auto flex min-h-[calc(100dvh-4rem)] w-full max-w-[1600px] flex-col overflow-visible px-0 pb-[calc(6.75rem+env(safe-area-inset-bottom))] sm:px-4 sm:pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:min-h-[calc(100dvh-7.5rem)] md:overflow-visible md:px-8 md:py-3 ${isFirstStep ? 'py-1' : 'py-1.5 sm:py-2'}`}>
+    <div className={layout.shell} data-intake-shell>
       {generatingReport && createPortal(
         <ReportGeneratingOverlay
           title={tx('generatingTitle')}
@@ -7555,21 +7395,15 @@ export default function IntakeWizardQuick() {
         />,
         document.body
       )}
-      {/* Sticky so the step title and progress bar stay pinned to the top of the
-          intake scroll area as the claimant scrolls a long step. top-0 is
-          relative to <main> (the scroll container on intake routes), which sits
-          just below the site nav, so there is no overlap with the nav.
-          Full-bleed + border/shadow so scrolled step content does not show
-          through the sides of an inset rounded bar (CP-568). */}
-      <div className="sticky top-0 z-30 mx-4 mb-3 shrink-0 rounded-[14px] border border-slate-200/90 bg-white px-3 py-2 shadow-[0_4px_12px_rgba(15,23,42,0.06)] sm:mx-0 dark:border-slate-700 dark:bg-slate-900" aria-busy={loading}>
-        <p className={`mb-0.5 text-center text-[11px] font-semibold uppercase tracking-[0.08em] text-brand-700 dark:text-brand-300 md:text-sm ${isFirstStep ? 'hidden sm:block' : 'hidden'}`}>
-          {t('intake.timePromise')}
+      <div className={layout.hero} data-intake-hero aria-busy={loading}>
+        <p className={layout.promise}>
+          {tx('approvedIntake_promise')}
         </p>
-        <h1 className="grid min-h-[2.5em] place-items-center text-center text-xl font-bold leading-tight text-slate-900 sm:min-h-0 md:text-2xl dark:text-slate-50">
+        <h1 className={layout.headline}>
           {isFirstStep ? tx('approvedIncident_headline') : stepTitles[currentStep] || visibleSteps[currentStepIndex]?.title}
         </h1>
         {isFirstStep && (
-          <p className="mx-auto mt-0.5 hidden max-w-2xl text-center text-xs leading-5 text-slate-600 dark:text-slate-300 sm:block sm:text-sm sm:leading-6 md:text-base md:leading-6">
+          <p className="mx-auto mt-0.5 hidden max-w-[700px] text-center text-[13px] leading-5 text-slate-600 dark:text-slate-300 sm:block">
             {t('intake.startHelper')}
           </p>
         )}
@@ -7611,19 +7445,14 @@ export default function IntakeWizardQuick() {
           </span>
         </div>
         <div
-          className="mt-2"
+          className={layout.progress}
           role="progressbar"
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.round(progressPercent)}
           aria-label={tx('progress_ariaLabel')}
         >
-          <div className="cc-progress">
-            <div
-              className="cc-progress-bar motion-reduce:transition-none"
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
+          <div className={layout.progressFill} style={{ width: `${progressPercent}%` }} />
         </div>
         <p className="sr-only">{Math.round(progressPercent)} {tx('progress_percentComplete')}</p>
         {/* Step 1 shows the deadline in its own card; later steps repeat it only when it is close. */}
@@ -7719,28 +7548,14 @@ export default function IntakeWizardQuick() {
       )}
 
       <div
-        className={`mx-4 mb-1 flex flex-col overflow-visible rounded-xl border border-slate-200/90 bg-white shadow-card transition-shadow hover:shadow-card-hover dark:border-slate-700 dark:bg-slate-900/80 motion-reduce:hover:shadow-card sm:mx-0 sm:rounded-2xl md:overflow-visible md:rounded-3xl ${denseStepFit ? 'px-0 py-2.5 sm:p-2.5 md:p-4' : casePostureFit ? 'px-0 py-3 sm:p-4 md:p-5' : 'px-0 py-3 sm:p-4 md:p-6'} ${isFirstStep ? 'py-2 sm:py-2.5 md:py-3' : ''} ${denseStepFit ? 'text-sm md:text-base' : 'text-base'} ${
-          denseStepFit
-            ? "[&_button]:min-h-9 [&_button]:py-2 [&_button]:text-xs [&_button]:leading-tight md:[&_button]:min-h-10 md:[&_button]:text-sm [&_input:not([type='checkbox'])]:min-h-10 [&_input:not([type='checkbox'])]:text-sm [&_select]:min-h-10 [&_select]:text-sm [&_p.text-lg]:text-sm [&_p.text-sm]:text-xs [&_span.text-sm]:text-xs [&_textarea]:min-h-[3rem] [&_textarea]:py-2 [&_textarea]:text-sm"
-            : casePostureFit
-              ? "[&_button]:min-h-10 [&_button]:py-2 [&_button]:text-sm [&_button]:leading-snug md:[&_button]:min-h-11 [&_input:not([type='checkbox'])]:min-h-11 [&_input:not([type='checkbox'])]:text-base [&_label]:text-sm [&_p.text-sm]:text-[15px] [&_p.text-xs]:text-[13px] [&_select]:min-h-11 [&_select]:text-base [&_textarea]:min-h-[3.5rem] [&_textarea]:py-2 [&_textarea]:text-sm"
-              : "[&_input:not([type='checkbox'])]:min-h-11 [&_input:not([type='checkbox'])]:text-base [&_select]:min-h-11 [&_select]:text-base [&_textarea]:min-h-[4.75rem] [&_textarea]:py-2 [&_textarea]:text-base [&_textarea]:leading-snug"
-        } min-h-0`}
+        className={layout.panel}
+        data-intake-frame
       >
-        <div ref={stepScrollRef} className="px-4 pb-2 sm:px-2 sm:pb-0">
+        <div ref={stepScrollRef} className="min-w-0">
           {renderStep()}
         </div>
-      </div>
 
-      <p className={`mb-1 hidden shrink-0 text-center text-xs leading-relaxed text-slate-500 dark:text-slate-400 sm:block md:text-sm`}>
-        {t('intake.privacyNote')}
-      </p>
-
-      {/* Mobile: a fixed bottom bar so Back/Next stay reachable no matter how tall
-          the step grows (e.g. expanding "Additional information"). `sticky` on a
-          last child collapsed to the end of the scrolled content and vanished.
-          sm+: back to an in-flow card below the step. */}
-      <div ref={navBarRef} className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200/90 bg-white/95 px-4 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-4px_20px_rgba(15,23,42,0.10)] backdrop-blur transition-transform duration-150 ease-out dark:border-slate-700 dark:bg-slate-950/95 sm:static sm:inset-auto sm:z-20 sm:mx-0 sm:shrink-0 sm:transform-none sm:rounded-2xl sm:border sm:px-1.5 sm:py-1.5 sm:shadow-lg sm:shadow-slate-200/70 md:rounded-3xl">
+      <div ref={navBarRef} className={layout.actions} data-intake-actions>
       <div className="flex flex-row items-stretch gap-2 sm:items-center sm:justify-between">
         <button
           type="button"
@@ -7771,7 +7586,7 @@ export default function IntakeWizardQuick() {
             type="button"
             onClick={handleSubmit}
             disabled={loading || contactCheckPending}
-            className="min-h-11 flex-1 rounded-xl bg-accent-600 px-5 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-accent-700 disabled:opacity-50 sm:ml-auto sm:flex-none sm:px-6"
+            className={`${layout.primary} min-h-11 flex-1 rounded-xl px-5 py-2 text-sm font-semibold shadow-sm transition-colors disabled:opacity-50 sm:ml-auto sm:flex-none sm:px-6`}
           >
             {loading ? t('intake.submitting') : contactCheckPending ? tx('dupContact_checking') : tx('cta_generateReport')}
           </button>
@@ -7797,13 +7612,18 @@ export default function IntakeWizardQuick() {
             type="button"
             onClick={validateAndNext}
             disabled={contactCheckPending}
-            className="inline-flex min-h-11 flex-1 items-center justify-center rounded-xl bg-accent-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-accent-700 disabled:opacity-70 sm:ml-auto sm:flex-none"
+            className={`${layout.primary} inline-flex min-h-11 flex-1 items-center justify-center rounded-xl px-6 py-2.5 text-sm font-bold shadow-sm transition-colors disabled:opacity-70 sm:ml-auto sm:flex-none`}
           >
             {contactCheckPending ? tx('dupContact_checking') : currentStep === 'injury_severity' ? tx('cta_continueReview') : t('common.next')} <ChevronRight className="h-4 w-4 ml-1" aria-hidden />
           </button>
         )}
       </div>
       </div>
+      </div>
+
+      <p className="mt-1.5 hidden text-center text-xs leading-relaxed text-slate-500 dark:text-slate-400 sm:block">
+        {t('intake.privacyNote')}
+      </p>
 
       {contactDuplicate && createPortal(
         <div
