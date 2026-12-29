@@ -62,13 +62,28 @@ function readRun(scope: TourScope): ActiveRun | null {
   try {
     const raw = sessionStorage.getItem(RUN_KEY)
     if (!raw) return null
-    const saved = JSON.parse(raw) as { tourId: TourId; stepIds: string[]; index: number; leadId: string | null }
+    const saved = JSON.parse(raw) as {
+      tourId: TourId
+      stepIds: string[]
+      index: number
+      leadId: string | null
+      direction?: 1 | -1
+      skipped?: number[]
+    }
     const tour = TOURS[saved.tourId]
     if (!tour || tour.scope !== scope) return null
     const steps = saved.stepIds
       .map((id) => tour.steps.find((s) => s.id === id))
       .filter((s): s is TourStep => Boolean(s))
-    return steps.length ? { tourId: saved.tourId, steps, index: Math.min(saved.index, steps.length - 1), leadId: saved.leadId } : null
+    if (!steps.length) return null
+    return {
+      tourId: saved.tourId,
+      steps,
+      index: Math.min(saved.index, steps.length - 1),
+      leadId: saved.leadId,
+      direction: saved.direction,
+      skipped: Array.isArray(saved.skipped) ? saved.skipped : [],
+    }
   } catch {
     return null
   }
@@ -80,19 +95,29 @@ function writeRun(run: ActiveRun | null) {
     else
       sessionStorage.setItem(
         RUN_KEY,
-        JSON.stringify({ tourId: run.tourId, stepIds: run.steps.map((s) => s.id), index: run.index, leadId: run.leadId }),
+        JSON.stringify({
+          tourId: run.tourId,
+          stepIds: run.steps.map((s) => s.id),
+          index: run.index,
+          leadId: run.leadId,
+          // Kept with the run so Back still steps over skipped steps after a reload.
+          direction: run.direction,
+          skipped: run.skipped ?? [],
+        }),
       )
   } catch {
     /* private mode: the tour just won't survive a refresh */
   }
 }
 
+/** The visible `[data-tour=target]`, if any. The sidebar is in the DOM but display:none on small screens. */
+function findTarget(target: string): Element | null {
+  return Array.from(document.querySelectorAll(`[data-tour="${target}"]`)).find((el) => el.getClientRects().length > 0) ?? null
+}
+
 /** Resolves when `[data-tour=target]` is on the page, or null after the timeout. */
 function waitForTarget(target: string, signal: { cancelled: boolean }, timeoutMs = TARGET_WAIT_MS): Promise<Element | null> {
-  const selector = `[data-tour="${target}"]`
-  // Visible only: the sidebar is in the DOM but display:none on small screens.
-  const find = () =>
-    Array.from(document.querySelectorAll(selector)).find((el) => el.getClientRects().length > 0) ?? null
+  const find = () => findTarget(target)
   return new Promise((resolve) => {
     const found = find()
     if (found) return resolve(found)
@@ -220,7 +245,7 @@ export function TourProvider({
       setOfferOpen(false)
       setNoCaseOpen(false)
       const tour = TOURS[tourId]
-      const steps = stepsFor(tour, audience)
+      const steps = stepsFor(tour, audience).filter((step) => !step.requires || findTarget(step.requires))
       let leadId: string | null = null
       if (tour.needsCase) {
         leadId = leadIdFromPath(location.pathname)
