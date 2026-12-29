@@ -30,6 +30,7 @@ jobs:
             ':!.github/workflows/qa-approved-claimant-intake.yml' \
             ':!app/src/components/IntakePrivacyDetails.tsx' \
             ':!app/src/pages/IntakeWizardQuick.tsx' \
+            ':!app/src/pages/IntakeWizardQuick.module.css' \
             ':!app/src/pages/IntakeWizardQuick.repro.test.tsx' \
             ':!app/src/pages/IntakeWizardQuick.captcha.test.tsx' \
             ':!app/src/i18n/locales/en-app.json' \
