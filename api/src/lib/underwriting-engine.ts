@@ -1,6 +1,7 @@
 import { applyCoverageCeiling, resolveCoverageCeiling, type CoverageCeiling } from './coverage-ceiling'
 import { analyzeClinicalCodes, INJURY_TYPE_RANK, type ClinicalCodeAnalysis } from './clinical-codes'
 import { analyzeTreatmentChronology, type ChronologyAnalysis } from './treatment-chronology'
+import { careReceived, scoringMonths, treatmentDuration } from './treatment-episodes'
 import { getValuationCalibration, isIdentity, type ValuationCalibration } from './valuation-config'
 import { liabilityGrade, type LiabilityGrade } from './liability-grade'
 
@@ -636,8 +637,8 @@ export function calculateTreatmentQuality(input: UnderwritingInput): TreatmentRe
   const blob = textBlob(facts, input.evidenceFiles)
   const positives: string[] = []
   const negatives: string[] = []
-  const treatmentDurationMonths = Number(facts?.treatmentProfile?.durationMonths || facts?.treatmentDurationMonths || 0) ||
-    Math.min(12, treatment.length)
+  const duration = treatmentDuration(facts)
+  const treatmentDurationMonths = scoringMonths(duration)
   let score = treatmentDurationMonths >= 12 ? 90
     : treatmentDurationMonths >= 6 ? 70
       : treatmentDurationMonths >= 3 ? 50
@@ -645,8 +646,13 @@ export function calculateTreatmentQuality(input: UnderwritingInput): TreatmentRe
           : treatment.length > 0 ? 20
             : 10
 
-  if (treatmentDurationMonths > 0) positives.push(`${treatmentDurationMonths} month treatment profile`)
-  if (/pain management|epidural|injection|specialist|orthopedic|neurolog/.test(blob)) {
+  if (duration.basis === 'unknown') positives.push('Ongoing care reported; duration not recorded')
+  else if ((duration.months ?? 0) > 0) positives.push(`${duration.months} month treatment profile`)
+  else if (duration.ongoing) positives.push('Ongoing care under one month')
+  const specialistInTreatment = treatment.some((item: any) =>
+    /^(injection|specialist|pain_management|orthopedi(c|st)|neurolog(y|ist)|epidural)$/i.test(String(item?.type || '')),
+  )
+  if (specialistInTreatment || /pain management|epidural|injection|specialist|orthopedic|neurolog/.test(blob)) {
     score += 10
     positives.push('Specialist or pain-management care')
   }
@@ -703,7 +709,14 @@ export function calculateTreatmentQuality(input: UnderwritingInput): TreatmentRe
     score -= 10
     negatives.push('Possible treatment gap')
   }
-  if (treatment.length === 0) negatives.push('No treatment documented yet')
+  if (treatment.length === 0) {
+    const care = careReceived(facts)
+    negatives.push(
+      care === 'not_treated' ? 'Claimant reports no treatment yet'
+        : care === 'unknown' ? 'Treatment not reported'
+          : 'No treatment documented yet',
+    )
+  }
 
   const normalized = clamp(score)
   const grade = normalized >= 75 ? 'Strong' : normalized >= 50 ? 'Good' : normalized >= 25 ? 'Developing' : 'Weak'
