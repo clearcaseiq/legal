@@ -18,7 +18,8 @@ import {
 import { emailVerifiedByAttorneyId } from '../lib/attorney-email-verified'
 import { optionalAuthMiddleware, authMiddleware, AuthRequest } from '../lib/auth'
 import { canWriteClaimantIntake, enforceAssessmentAccess, enforceAssessmentReadAccess, withoutClaimantContact } from '../lib/assessment-access'
-import { serializeCaseFacts, updateCaseFacts, type CaseFacts } from '../lib/case-facts'
+import { parseCaseFacts, serializeCaseFacts, updateCaseFacts, type CaseFacts } from '../lib/case-facts'
+import { enforceIntakeApplicability, IntakeConsistencyError } from '../lib/intake-applicability'
 import { assignReferenceCode, ensureReferenceCode } from '../lib/case-reference'
 import { caseClaimHeader, createClaimToken, verifyClaimToken } from '../lib/claim-token'
 import { claimCaseWithToken } from '../lib/case-claim'
@@ -85,6 +86,19 @@ import { plaintiffSignatureDocList } from '../lib/esign/plaintiff-doc-list'
 
 const router = Router()
 
+/** Intake facts with inapplicable answers dropped, or null after sending a 400 for a contradictory request. */
+function applicableOr400<T extends Record<string, any>>(facts: T, res: ExpressResponse): T | null {
+  try {
+    return enforceIntakeApplicability(facts)
+  } catch (error) {
+    if (error instanceof IntakeConsistencyError) {
+      res.status(400).json({ error: error.message, code: error.code })
+      return null
+    }
+    throw error
+  }
+}
+
 /**
  * The signed-in user when they are a claimant. An admin or attorney testing the
  * claimant flow in the same browser must not become the owner of the case they
@@ -148,11 +162,13 @@ router.post('/preview', intakeLimiter, optionalAuthMiddleware, async (req: AuthR
     if (!parsed.success) {
       return res.status(400).json({ error: 'Invalid input', details: parsed.error.flatten() })
     }
+    const applicable = applicableOr400(parsed.data, res)
+    if (!applicable) return
 
     const enrichedFacts = {
-      ...parsed.data,
-      caseTypeValidation: validateCaseTypeFromFacts(parsed.data.claimType, parsed.data as Record<string, unknown>),
-      medicalProfile: buildMedicalProfile(parsed.data as Record<string, unknown>),
+      ...applicable,
+      caseTypeValidation: validateCaseTypeFromFacts(applicable.claimType, applicable as Record<string, unknown>),
+      medicalProfile: buildMedicalProfile(applicable as Record<string, unknown>),
     }
 
     const underwriting = underwriteCase({
@@ -198,18 +214,20 @@ router.post('/', optionalAuthMiddleware, async (req: AuthRequest, res) => {
         details: parsed.error.flatten() 
       })
     }
+    const applicable = applicableOr400(parsed.data, res)
+    if (!applicable) return
 
-    const intakeContact = plaintiffContextFromIntake(parsed.data.intakeData)
+    const intakeContact = plaintiffContextFromIntake(applicable.intakeData)
     const enrichedFacts = {
-      ...parsed.data,
+      ...applicable,
       ...(Object.keys(intakeContact).length
-        ? { plaintiffContext: { ...intakeContact, ...(parsed.data.plaintiffContext || {}) } }
+        ? { plaintiffContext: { ...intakeContact, ...(applicable.plaintiffContext || {}) } }
         : {}),
-      caseTypeValidation: validateCaseTypeFromFacts(parsed.data.claimType, parsed.data as Record<string, unknown>),
+      caseTypeValidation: validateCaseTypeFromFacts(applicable.claimType, applicable as Record<string, unknown>),
       // Canonical provenance-tagged medical profile from the structured intake.
       // Self-reported at creation; the document pipeline confirms/adds documented
       // findings during recalculation.
-      medicalProfile: buildMedicalProfile(parsed.data as Record<string, unknown>),
+      medicalProfile: buildMedicalProfile(applicable as Record<string, unknown>),
     }
 
     const claimant = claimantUser(req)
@@ -477,6 +495,10 @@ router.patch(
       return res.status(403).json({ error: 'Unauthorized to update this assessment' })
     }
 
+    // Reject a contradictory edit before writing; the mutate below re-applies
+    // the same rules to whatever facts are current at write time.
+    if (!applicableOr400({ ...parseCaseFacts(current.facts), ...parsed.data }, res)) return
+
     const written = await updateCaseFacts({
       assessmentId: id,
       source: 'web',
@@ -493,7 +515,7 @@ router.patch(
       mutate: (facts) => {
         // Shallow, top-level merge: a key present in the body replaces its whole
         // subtree rather than being deep-merged into it.
-        const next: CaseFacts = { ...facts, ...parsed.data }
+        const next: CaseFacts = enforceIntakeApplicability({ ...facts, ...parsed.data })
         next.caseTypeValidation = validateCaseTypeFromFacts(
           (next.claimType as string) || current.claimType,
           next as Record<string, unknown>,
