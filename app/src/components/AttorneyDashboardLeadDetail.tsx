@@ -347,8 +347,6 @@ export default function AttorneyDashboardLeadDetail({
               return 0
             }
             const liabilityForDisplay = firstPositiveScore(selectedLead.liabilityScore, viabilityObj.liability, overallViability)
-            const causationForDisplay = firstPositiveScore(selectedLead.causationScore, viabilityObj.causation, overallViability)
-            const damagesForDisplay = firstPositiveScore(selectedLead.damagesScore, viabilityObj.damages, overallViability)
             const explain = prediction?.explain || {}
             const comparable = analysis?.comparableCaseData || {}
             const normalizeSignal = (value: any) => {

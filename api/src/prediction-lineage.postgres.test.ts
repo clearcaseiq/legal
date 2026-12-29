@@ -133,6 +133,8 @@ describeQa('prediction lineage on dedicated QA PostgreSQL', () => {
         sourceType: 'plaintiff',
         assignedAttorneyId: attorneyId,
         assignmentType: 'direct',
+        // Reviewing a prediction is work on an accepted case; an unaccepted offer is refused.
+        routingLocked: true,
       },
     })
   }, 30_000)

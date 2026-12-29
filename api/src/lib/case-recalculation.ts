@@ -162,7 +162,7 @@ export function mergeEvidenceIntoFacts(
   const cptCodeSet = new Set<string>()
   // These categories are (re)derived from the current files below, gated on usable content,
   // so clear any stale presence-based credit from a previous run before re-evaluating.
-  for (const managed of ['police_report', 'medical_bills', 'medical_records', 'photos']) {
+  for (const managed of ['police_report', 'medical_bills', 'medical_records', 'photos', 'wage_proof']) {
     evidence.delete(managed)
   }
 
@@ -195,6 +195,7 @@ export function mergeEvidenceIntoFacts(
     const isBills = cat === 'bills' || file.category === 'bills'
     const isRecords = cat === 'medical_records' || file.category === 'medical_records'
     const isPhotos = cat === 'photos' || file.category === 'photos'
+    const isWageProof = [cat, file.category].some((c) => c === 'wage_verification' || c === 'wage_loss')
 
     if (isPhotos) {
       const photoKey = String(file.originalName || file.id || `photo-${photoCount}`).trim().toLowerCase()
@@ -203,12 +204,13 @@ export function mergeEvidenceIntoFacts(
         photoCount += 1
         evidence.add('photos')
       }
-    } else if (isPolice || isBills || isRecords) {
+    } else if (isPolice || isBills || isRecords || isWageProof) {
       // Document-type uploads only count toward strength once we can read usable content.
       if (fileHasUsableContent(file)) {
         if (isPolice) evidence.add('police_report')
         if (isBills) evidence.add('medical_bills')
         if (isRecords) evidence.add('medical_records')
+        if (isWageProof) evidence.add('wage_proof')
       } else {
         unverifiedUploads += 1
       }

@@ -70,7 +70,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 /** Pull a usable timestamp from a treatment entry, trying common date fields. */
-function entryDate(entry: any): number | null {
+export function entryDate(entry: any): number | null {
   return (
     parseDate(entry?.date) ??
     parseDate(entry?.startDate) ??

@@ -403,7 +403,7 @@ export default function AttorneyDashboardWorkstreamOverview({
           <div>Venue multiplier: {venueSignal}</div>
           <div>Adjuster posture: {adjuster.posture}</div>
           <div>Comparable cases: {comparableCount ?? '—'}</div>
-          <div>Severity scoring: {severity.label}</div>
+          <div>Medical bills (reported or documented): {severity.label}</div>
         </div>
       </details>
     </div>

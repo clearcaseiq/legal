@@ -200,3 +200,22 @@ describe('documentation checklist cross-off', () => {
     expect(openKeys(list)).not.toContain('medical_records')
   })
 })
+
+describe('injuries mentioned only in the narrative', () => {
+  const narrative = (text: string, diagnoses: string[] = []) =>
+    gaps({ facts: { incident: { narrative: text }, injuries: [{ diagnoses }] } })
+
+  it('opens a clarification gap for an injury the answers do not include', () => {
+    const gap = find(narrative('I fractured my wrist when I hit the wheel.'), 'narrative_injury_unconfirmed')
+    expect(gap?.resolved).toBe(false)
+    expect(gap?.rationale).toContain('broken bone')
+  })
+
+  it('does not open it when the answers already include the injury', () => {
+    expect(openKeys(narrative('I fractured my wrist.', ['fracture']))).not.toContain('narrative_injury_unconfirmed')
+  })
+
+  it('does not open it for car parts', () => {
+    expect(openKeys(narrative('Their car had a broken taillight.'))).not.toContain('narrative_injury_unconfirmed')
+  })
+})

@@ -234,9 +234,9 @@ describe('clinical codes reach the settlement figure', () => {
     expect(coded.settlement.expected).toBeGreaterThan(narrativeOnly.settlement.expected)
   })
 
-  it('never downgrades an injury the narrative documented', () => {
-    // A coded sprain does not disprove the herniation a treating physician
-    // described in a report nobody has coded yet.
+  it('never downgrades an injury the claimant reported', () => {
+    // A coded sprain does not disprove a herniation described in a report
+    // nobody has coded yet.
     const result = underwriteCase({
       ...softTissueCase({ clinical: { icdCodes: ['S33.5'] } }),
       facts: {
@@ -247,7 +247,7 @@ describe('clinical codes reach the settlement figure', () => {
     })
 
     expect(result.severity.primaryInjury).toBe('DISC_HERNIATION')
-    expect(result.severity.injurySource).toBe('narrative')
+    expect(result.severity.injurySource).toBe('claimant_reported')
   })
 
   it('separates a haemorrhage from a concussion in dollars', () => {

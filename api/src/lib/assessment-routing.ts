@@ -5,6 +5,7 @@ import { recordRoutingEvent, placeAssessmentInManualReview, proposeInitialBatchF
 import { isRoutingEnabled, getMatchingRules, getPreRoutingGateOptions } from './matching-rules-config'
 import { normalizeCaseForRouting } from './case-normalization'
 import { runPreRoutingGate } from './pre-routing-gate'
+import { runQualificationShadow } from './qualification-shadow'
 import { assertShareAuthorization } from './share-authorization'
 
 export const PLAINTIFF_SELECTION_REQUIRED =
@@ -49,7 +50,9 @@ async function enforcePreRoutingGate(
 
   const normalizedCase = await normalizeCaseForRouting(assessment)
   const matchingRules = await getMatchingRules()
-  const gateResult = await runPreRoutingGate(normalizedCase, getPreRoutingGateOptions(matchingRules))
+  const gateOptions = getPreRoutingGateOptions(matchingRules)
+  const gateResult = await runPreRoutingGate(normalizedCase, gateOptions)
+  void runQualificationShadow({ normalizedCase, gateResult, options: gateOptions })
   if (gateResult.pass) return null
 
   if (gateResult.status === 'manual_review') {

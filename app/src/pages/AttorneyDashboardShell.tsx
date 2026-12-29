@@ -2170,13 +2170,14 @@ export default function AttorneyDashboardShell({ chromeless = false, initialView
     return 'fragmented'
   }
 
+  // A band of the medical-bills figure (reported or documented), not a measure of injury.
   const getSeverityScore = (facts: any) => {
     const medCharges = Number(facts?.damages?.med_charges || 0)
-    if (medCharges >= 100000) return { level: 4, label: 'catastrophic' }
-    if (medCharges >= 50000) return { level: 3, label: 'severe' }
-    if (medCharges >= 10000) return { level: 2, label: 'moderate' }
-    if (medCharges > 0) return { level: 1, label: 'minor' }
-    return { level: 0, label: 'unknown' }
+    if (medCharges >= 100000) return { level: 4, label: '$100,000 or more' }
+    if (medCharges >= 50000) return { level: 3, label: '$50,000–$99,999' }
+    if (medCharges >= 10000) return { level: 2, label: '$10,000–$49,999' }
+    if (medCharges > 0) return { level: 1, label: 'Under $10,000' }
+    return { level: 0, label: 'None reported' }
   }
 
   const getAdjusterPrediction = (lead: Lead) => {

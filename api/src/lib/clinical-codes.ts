@@ -261,6 +261,8 @@ function classifyIcd(code: string): CodeSignal | null {
   if (root === 'M50' || root === 'M51') return classifyDisc(code, parts)
   // Fractures (S_2 pattern) and other fracture chapters
   if (/^S\d2/.test(code)) return classifyFracture(code, parts)
+  // M54.1x is radiculopathy; the rest of M54 is back and neck pain.
+  if (/^M54\.?1/.test(code)) return { code, system: 'ICD10', category: 'nerve_root', severityWeight: 1.4, injuryType: 'RADICULOPATHY', label: 'Radiculopathy (M54.1)' }
   // Sprains / strains (S_3 pattern) and dorsopathies (M54 e.g. low back pain)
   if (/^S\d3/.test(code) || /^M54/.test(code)) return { code, system: 'ICD10', category: 'sprain_strain', severityWeight: 0.4, injuryType: 'SOFT_TISSUE', label: 'Sprain / strain / dorsalgia' }
   // Any remaining S/T injury code
