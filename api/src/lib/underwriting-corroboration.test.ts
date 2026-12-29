@@ -1,30 +1,35 @@
 /**
- * An imaging diagnosis typed into a narrative is a claim, not a finding, and
- * until now it was priced as a finding. These cover the gate that separates the
- * two, and the cases it must not touch.
+ * A diagnosis the claimant reports is a claim, not a finding. These cover the
+ * rule that prices every diagnosis needing support at soft tissue until a
+ * diagnosis code backs it, and the narrative rule: prose never classifies.
  */
 import { describe, it, expect } from 'vitest'
 import { calculateSeverity, underwriteCase, type UnderwritingInput } from './underwriting-engine'
 
 /** A case with real billed treatment, so the multiplier is what moves the number. */
 function caseWith(overrides: {
-  narrative: string
+  narrative?: string
+  diagnoses?: string[]
   icdCodes?: string[]
   cptCodes?: string[]
   treatment?: unknown[]
+  claimType?: string
+  evidenceFiles?: UnderwritingInput['evidenceFiles']
 }): UnderwritingInput {
+  const claimType = overrides.claimType ?? 'auto'
   return {
     id: 'case-1',
-    claimType: 'auto',
+    claimType,
     venueState: 'CA',
     venueCounty: 'orange',
     facts: {
-      claimType: 'auto',
+      claimType,
       incident: {
-        narrative: overrides.narrative,
+        narrative: overrides.narrative ?? 'Rear-ended on the freeway. Neck and back have been sore since.',
         date: '2026-01-15',
         location: 'Orange County, CA',
       },
+      injuries: [{ description: 'serious', bodyParts: [], diagnoses: overrides.diagnoses ?? [] }],
       damages: { med_charges: 50000 },
       treatment: overrides.treatment ?? [],
       clinical: {
@@ -32,191 +37,217 @@ function caseWith(overrides: {
         cptCodes: overrides.cptCodes ?? [],
       },
     },
-    evidenceFiles: [],
+    evidenceFiles: overrides.evidenceFiles ?? [],
   }
 }
 
-const HERNIATION = 'Rear-ended on the freeway. MRI showed a herniated disc at L5-S1 and I have been in pain since.'
-const SOFT_TISSUE = 'Rear-ended on the freeway. Neck and back have been sore since.'
+const HERNIATION = ['herniation']
+const FRACTURE = ['fracture']
 
-describe('narrative-only imaging diagnoses', () => {
-  it('keeps the reported injury but prices it at soft tissue', () => {
-    const severity = calculateSeverity(caseWith({ narrative: HERNIATION }))
+describe('self-reported diagnoses are kept but valued at soft tissue', () => {
+  const cases: Array<[string, string[], string]> = [
+    ['fracture', FRACTURE, 'BROKEN_BONE'],
+    ['herniation', HERNIATION, 'DISC_HERNIATION'],
+    ['radiculopathy', ['radiculopathy'], 'RADICULOPATHY'],
+    ['concussion', ['concussion'], 'TBI_MILD'],
+    ['brain injury', ['tbi'], 'TBI_MILD'],
+  ]
+  for (const [name, diagnoses, injury] of cases) {
+    it(name, () => {
+      const severity = calculateSeverity(caseWith({ diagnoses }))
+      expect(severity.primaryInjury).toBe(injury)
+      expect(severity.injurySource).toBe('claimant_reported')
+      expect(severity.injuryCorroboration).toBe('none')
+      expect(severity.valuationInjury).toBe('SOFT_TISSUE')
+    })
+  }
 
-    // The attorney still sees what the claimant reported.
-    expect(severity.primaryInjury).toBe('DISC_HERNIATION')
-    expect(severity.injurySource).toBe('narrative')
-    // The money does not.
-    expect(severity.injuryCorroboration).toBe('none')
+  it('says why in the factors, so the breakdown explains the number', () => {
+    const severity = calculateSeverity(caseWith({ diagnoses: FRACTURE }))
+    expect(severity.factors.join(' ')).toContain('broken bone reported but not confirmed by diagnosis codes')
+  })
+
+  it('prices a self-reported fracture the same as soft tissue', () => {
+    const fracture = underwriteCase(caseWith({ diagnoses: FRACTURE }))
+    const soft = underwriteCase(caseWith({}))
+    expect(fracture.severity.valuationInjury).toBe(soft.severity.valuationInjury)
+    expect(fracture.settlement.expected).toBeLessThan(underwriteCase(caseWith({ diagnoses: FRACTURE, icdCodes: ['S52.501A'] })).settlement.expected)
+  })
+})
+
+describe('what does not confirm a diagnosis', () => {
+  it('a claimant-reported X-ray', () => {
+    const severity = calculateSeverity(caseWith({ diagnoses: FRACTURE, treatment: [{ type: 'imaging', imaging: 'xray' }] }))
     expect(severity.valuationInjury).toBe('SOFT_TISSUE')
   })
 
-  it('says why in the factors, so the breakdown explains the number', () => {
-    const severity = calculateSeverity(caseWith({ narrative: HERNIATION }))
-    expect(severity.factors.join(' ')).toContain('not confirmed by imaging or diagnosis codes')
+  it('an uploaded record nobody has read', () => {
+    const severity = calculateSeverity(caseWith({
+      diagnoses: FRACTURE,
+      evidenceFiles: [{ category: 'medical_records', originalName: 'er-visit.pdf' }],
+    }))
+    expect(severity.valuationInjury).toBe('SOFT_TISSUE')
   })
 
-  it('does not let the claimant corroborate themselves by naming the scan', () => {
-    // The narrative above says "MRI showed". That phrase is read elsewhere in
-    // the engine, but it is the same text that produced the diagnosis, so it
-    // cannot also be the proof of it.
-    expect(calculateSeverity(caseWith({ narrative: HERNIATION })).injuryCorroboration).toBe('none')
+  it('an imaging charge on the bills, which shows a scan happened, not what it found', () => {
+    for (const [diagnoses, cpt] of [[FRACTURE, '73090'], [HERNIATION, '72148']] as const) {
+      const severity = calculateSeverity(caseWith({ diagnoses: [...diagnoses], cptCodes: [cpt] }))
+      expect(severity.valuationInjury).toBe('SOFT_TISSUE')
+    }
+    expect(calculateSeverity(caseWith({ diagnoses: HERNIATION, cptCodes: ['72148'] })).injuryCorroboration).toBe('imaging')
   })
 
+  it('a coded diagnosis that ranks below the reported one', () => {
+    // S13.4: cervical sprain. The reported fracture survives; its valuation does not.
+    const severity = calculateSeverity(caseWith({ diagnoses: FRACTURE, icdCodes: ['S13.4'] }))
+    expect(severity.primaryInjury).toBe('BROKEN_BONE')
+    expect(severity.injuryCorroboration).toBe('none')
+    expect(severity.valuationInjury).toBe('SOFT_TISSUE')
+  })
 })
 
-describe('what corroborates a diagnosis', () => {
-  it('accepts a diagnosis code off the records', () => {
-    // M51.26 — lumbar disc displacement.
-    const severity = calculateSeverity(caseWith({ narrative: HERNIATION, icdCodes: ['M51.26'] }))
-
-    expect(severity.injuryCorroboration).toBe('coded')
-    expect(severity.valuationInjury).toBe('DISC_HERNIATION')
+describe('what confirms a diagnosis', () => {
+  it('a diagnosis code off the records', () => {
+    expect(calculateSeverity(caseWith({ diagnoses: FRACTURE, icdCodes: ['S52.501A'] }))).toMatchObject({
+      injuryCorroboration: 'coded', valuationInjury: 'BROKEN_BONE',
+    })
+    expect(calculateSeverity(caseWith({ diagnoses: HERNIATION, icdCodes: ['M51.26'] }))).toMatchObject({
+      injuryCorroboration: 'coded', valuationInjury: 'DISC_HERNIATION',
+    })
+    expect(calculateSeverity(caseWith({ diagnoses: ['concussion'], icdCodes: ['S06.0X0A'] }))).toMatchObject({
+      injuryCorroboration: 'coded', valuationInjury: 'TBI_MILD',
+    })
   })
 
-  it('accepts an advanced-imaging procedure code off the bills', () => {
-    // 72148 — MRI of the lumbar spine, billed. The scan happened.
-    const severity = calculateSeverity(caseWith({ narrative: HERNIATION, cptCodes: ['72148'] }))
-
-    expect(severity.injuryCorroboration).not.toBe('none')
-    expect(severity.valuationInjury).toBe('DISC_HERNIATION')
+  it('records with a code and no claimant answer at all', () => {
+    expect(calculateSeverity(caseWith({ icdCodes: ['S82.101A'] }))).toMatchObject({
+      primaryInjury: 'BROKEN_BONE', injurySource: 'clinical_codes', valuationInjury: 'BROKEN_BONE',
+    })
   })
 
   it('is worth real money on a case with real bills', () => {
-    // Identical narrative and identical $50k of treatment. The only difference
-    // is a diagnosis code, which is the whole point: the same claim is worth
-    // substantially more once something objective backs it.
-    const corroborated = underwriteCase(caseWith({ narrative: HERNIATION, icdCodes: ['M51.26'] }))
-    const bare = underwriteCase(caseWith({ narrative: HERNIATION }))
-
+    const corroborated = underwriteCase(caseWith({ diagnoses: HERNIATION, icdCodes: ['M51.26'] }))
+    const bare = underwriteCase(caseWith({ diagnoses: HERNIATION }))
     expect(corroborated.settlement.expected).toBeGreaterThan(bare.settlement.expected * 1.25)
   })
+})
 
-  it('does not treat a coded sprain as proof of a claimed herniation', () => {
-    // S13.4 — cervical sprain. It ranks below a herniation, so it corroborates
-    // nothing. Consistent with the engine's existing rule that codes upgrade an
-    // injury but never downgrade it: the claim survives, the valuation does not.
-    const severity = calculateSeverity(caseWith({ narrative: HERNIATION, icdCodes: ['S13.4'] }))
+describe('narrative text never classifies the injury', () => {
+  const narrativeOnly = (narrative: string) => calculateSeverity(caseWith({ narrative }))
+  const cases: Array<[string, string]> = [
+    ['broken taillight', 'Rear-ended at a light. Their car had a broken taillight.'],
+    ['broken windshield', 'A rock came through and broke my windshield; glass everywhere.'],
+    ['broken vehicle parts', 'The bumper was broken, the mirror broke off and the axle is fractured.'],
+    ['negated diagnosis', 'The ER said there was no fracture and no concussion.'],
+    ['another person', 'My passenger broke her arm and my son had a concussion.'],
+    ['prior injury', 'I broke my wrist years ago and had a herniated disc before the accident.'],
+    ['suspected diagnosis', 'I think I might have a fracture in my wrist.'],
+    ['stated diagnosis', 'I fractured my wrist and the doctor says I have a concussion.'],
+    ['death expression, no fatality', 'I thought I would die. It could have killed me. I was scared to death.'],
+    ['paralysis fear', 'For a moment I was afraid I was paralyzed.'],
+  ]
+  for (const [name, narrative] of cases) {
+    it(name, () => {
+      const severity = narrativeOnly(narrative)
+      expect(severity.primaryInjury).toBe('SOFT_TISSUE')
+      expect(severity.valuationInjury).toBe('SOFT_TISSUE')
+    })
+  }
 
-    expect(severity.primaryInjury).toBe('DISC_HERNIATION')
-    expect(severity.injuryCorroboration).toBe('none')
-    expect(severity.valuationInjury).toBe('SOFT_TISSUE')
+  it('prices each of those the same as the same crash described without them', () => {
+    const opening = 'Rear-ended on the freeway.'
+    const plain = underwriteCase(caseWith({ narrative: opening }))
+    for (const [, narrative] of cases) {
+      const described = underwriteCase(caseWith({ narrative: `${opening} ${narrative}` }))
+      expect(described.severity.score).toBe(plain.severity.score)
+      expect(described.settlement.expected).toBe(plain.settlement.expected)
+    }
+  })
+
+  it('reads surgery status from the answer, not from prose', () => {
+    const narrated = caseWith({ narrative: 'I had surgery in March.', diagnoses: HERNIATION, icdCodes: ['M51.26'] })
+    expect(calculateSeverity(narrated).proceduresPerformed.surgery).toBe(false)
+    expect(calculateSeverity(narrated).score).toBe(calculateSeverity(caseWith({ diagnoses: HERNIATION, icdCodes: ['M51.26'] })).score)
+  })
+
+  it('leaves wrongful death to the claim type', () => {
+    expect(calculateSeverity(caseWith({ claimType: 'wrongful_death' })).primaryInjury).toBe('WRONGFUL_DEATH')
+    expect(calculateSeverity(caseWith({ narrative: 'The other driver was killed in the crash.' })).primaryInjury).toBe('SOFT_TISSUE')
+  })
+})
+
+describe('narrative mentions become a question, not a value', () => {
+  const mentions = (narrative: string, diagnoses: string[] = []) =>
+    calculateSeverity(caseWith({ narrative, diagnoses })).narrativeMentions.map((m) => `${m.injury}:${m.certainty}`)
+
+  it('raises a stated injury the answers do not include', () => {
+    expect(mentions('I fractured my wrist and the doctor says I have a concussion.')).toEqual(['BROKEN_BONE:stated', 'TBI_MILD:stated'])
+  })
+
+  it('marks a suspected injury as suspected', () => {
+    expect(mentions('I think I might have a fracture in my wrist.')).toEqual(['BROKEN_BONE:suspected'])
+  })
+
+  it('ignores vehicles, negations, other people, prior injuries and figures of speech', () => {
+    for (const narrative of [
+      'Their car had a broken taillight and a broken windshield.',
+      'The ER said there was no fracture.',
+      'My passenger broke her arm.',
+      'I broke my wrist years ago.',
+      'I thought I would die. I was scared to death.',
+    ]) {
+      expect(mentions(narrative)).toEqual([])
+    }
+  })
+
+  it('still asks when someone died', () => {
+    expect(mentions('My husband died at the scene.')).toEqual(['DEATH:stated'])
+  })
+
+  it('does not ask about what the answers already say', () => {
+    expect(mentions('I fractured my wrist.', FRACTURE)).toEqual([])
+  })
+
+  it('ignores the structured answers the intake writes into the narrative', () => {
+    expect(mentions('Rear-ended. Diagnoses: Fracture, Concussion. Prior injuries: Broken arm in 2019.')).toEqual([])
   })
 })
 
 describe('the procedure premium', () => {
-  const CODED = ['M51.26']
   const surgery = (status: string) => [{ type: 'surgery_status', status }]
+  const coded = (extra: Parameters<typeof caseWith>[0] = {}) => caseWith({ diagnoses: HERNIATION, icdCodes: ['M51.26'], ...extra })
 
-  it('pays for a surgery the claimant says they had', () => {
-    const severity = calculateSeverity(
-      caseWith({ narrative: HERNIATION, icdCodes: CODED, treatment: surgery('completed') }),
-    )
-    expect(severity.proceduresPerformed.surgery).toBe(true)
-  })
-
-  it('pays for one that is scheduled, since they will still undergo it', () => {
-    const severity = calculateSeverity(
-      caseWith({ narrative: HERNIATION, icdCodes: CODED, treatment: surgery('scheduled') }),
-    )
-    expect(severity.proceduresPerformed.surgery).toBe(true)
+  it('pays for a surgery the claimant says they had or has scheduled', () => {
+    expect(calculateSeverity(coded({ treatment: surgery('completed') })).proceduresPerformed.surgery).toBe(true)
+    expect(calculateSeverity(coded({ treatment: surgery('scheduled') })).proceduresPerformed.surgery).toBe(true)
   })
 
   it('does not pay for a surgery that was only recommended', () => {
-    // A recommendation is not a procedure. This raised severity and the
-    // multiple identically to a completed surgery, because the premium was
-    // applied by substring-matching the factors list for "surgery".
-    const recommended = caseWith({
-      narrative: HERNIATION, icdCodes: CODED, treatment: surgery('recommended'),
-    })
-    const completed = caseWith({
-      narrative: HERNIATION, icdCodes: CODED, treatment: surgery('completed'),
-    })
-    const none = caseWith({ narrative: HERNIATION, icdCodes: CODED })
-
+    const recommended = coded({ treatment: surgery('recommended') })
+    const completed = coded({ treatment: surgery('completed') })
     expect(calculateSeverity(recommended).proceduresPerformed.surgery).toBe(false)
-    expect(calculateSeverity(completed).proceduresPerformed.surgery).toBe(true)
-
-    // A recommendation still says the injury is worse than one nobody proposed
-    // operating on, so severity and the value rise. What it no longer does is
-    // reach the value of having undergone the operation.
-    expect(calculateSeverity(recommended).score).toBeGreaterThan(calculateSeverity(none).score)
-    expect(underwriteCase(recommended).settlement.expected).toBeLessThan(
-      underwriteCase(completed).settlement.expected,
-    )
-  })
-
-  it('does not pay for a surgery only a regex found in the prose', () => {
-    const narrated = caseWith({
-      narrative: `${HERNIATION} I had surgery in March.`,
-      icdCodes: CODED,
-    })
-    expect(calculateSeverity(narrated).proceduresPerformed.surgery).toBe(false)
+    expect(calculateSeverity(recommended).score).toBeGreaterThan(calculateSeverity(coded()).score)
+    expect(underwriteCase(recommended).settlement.expected).toBeLessThan(underwriteCase(completed).settlement.expected)
   })
 
   it('pays when the bills carry a surgical procedure code', () => {
-    // 22558 — anterior lumbar interbody fusion.
-    const severity = calculateSeverity(
-      caseWith({ narrative: HERNIATION, icdCodes: CODED, cptCodes: ['22558'] }),
-    )
-    expect(severity.proceduresPerformed.surgery).toBe(true)
+    expect(calculateSeverity(coded({ cptCodes: ['22558'] })).proceduresPerformed.surgery).toBe(true)
   })
 
-  it('counts injections from the treatment record, not from keywords in prose', () => {
-    // Two mentions of a procedure the claimant is declining previously scored
-    // as two injections and took the premium with them.
-    const scared = caseWith({
-      narrative: `${HERNIATION} I am scared of getting an injection and my doctor keeps pushing an injection.`,
-      icdCodes: CODED,
-    })
-    const recorded = caseWith({
-      narrative: HERNIATION,
-      icdCodes: CODED,
-      treatment: [{ type: 'injection', notes: 'epidural steroid injection' }],
-    })
-
-    // No premium on the multiple for a procedure the prose only discusses.
+  it('counts injections from the treatment record, not from prose', () => {
+    const scared = coded({ narrative: 'I am scared of getting an injection and my doctor keeps pushing an injection.' })
+    const recorded = coded({ treatment: [{ type: 'injection', notes: 'epidural steroid injection' }] })
     expect(calculateSeverity(scared).proceduresPerformed.injections).toBe(0)
+    expect(calculateSeverity(scared).factors.join(' ')).not.toContain('injection')
     expect(calculateSeverity(recorded).proceduresPerformed.injections).toBe(1)
-    expect(underwriteCase(scared).settlement.expected).toBeLessThan(
-      underwriteCase(recorded).settlement.expected,
-    )
-  })
-
-  it('pays for injections that are on the treatment record', () => {
-    const severity = calculateSeverity(
-      caseWith({
-        narrative: HERNIATION,
-        icdCodes: CODED,
-        treatment: [{ type: 'injection', notes: 'epidural steroid injection' }],
-      }),
-    )
-    expect(severity.proceduresPerformed.injections).toBe(1)
-  })
-
-  it('caps what the narrative alone can add to severity at a single injection', () => {
-    const scared = caseWith({
-      narrative: `${HERNIATION} I am scared of getting an injection and my doctor keeps pushing an injection.`,
-      icdCodes: CODED,
-    })
-    expect(calculateSeverity(scared).factors.join(' ')).not.toContain('two injections')
+    expect(underwriteCase(scared).settlement.expected).toBeLessThan(underwriteCase(recorded).settlement.expected)
   })
 })
 
-describe('injuries the gate deliberately leaves alone', () => {
-  it('prices a reported fracture at a fracture', () => {
-    // A broken bone is not in doubt to the person who broke it.
-    const severity = calculateSeverity(
-      caseWith({ narrative: 'T-boned at the intersection and fractured my wrist.' }),
-    )
-
-    expect(severity.primaryInjury).toBe('BROKEN_BONE')
-    expect(severity.valuationInjury).toBe('BROKEN_BONE')
-  })
-
-  it('leaves a soft-tissue case exactly where it was', () => {
-    const severity = calculateSeverity(caseWith({ narrative: SOFT_TISSUE }))
-    expect(severity.valuationInjury).toBe(severity.primaryInjury)
+describe('cases the rule leaves alone', () => {
+  it('a soft-tissue case', () => {
+    const severity = calculateSeverity(caseWith({ diagnoses: ['whiplash'] }))
+    expect(severity.valuationInjury).toBe('SOFT_TISSUE')
     expect(severity.factors.join(' ')).not.toContain('not confirmed')
   })
 })

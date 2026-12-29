@@ -250,14 +250,14 @@ async function report(assessmentId: string) {
   console.log(`  injury source:     ${live.severity.injurySource}`)
   console.log(`  ICD codes:         ${icd.length ? icd.join(', ') : '(none)'}`)
   console.log(`  CPT codes:         ${cpt.length ? cpt.join(', ') : '(none)'}`)
-  if (live.severity.injurySource === 'narrative' && icd.length > 0) {
-    // Codes upgrade severity and never downgrade it, by design. So a narrative
-    // injury that outranks every coded one is carrying the valuation on the
-    // strength of wording alone, which is worth saying out loud.
+  if (live.severity.injurySource === 'claimant_reported' && icd.length > 0) {
+    // Codes upgrade severity and never downgrade it, by design. So a reported
+    // injury that outranks every coded one rests on the claimant's answer
+    // alone, which is worth saying out loud.
     console.log(
       `  NOTE: ${live.severity.primaryInjury} outranks every coded diagnosis, so it rests on`
     )
-    console.log('        narrative wording. Codes only upgrade severity, never downgrade it.')
+    console.log("        the claimant's answer. Codes only upgrade severity, never downgrade it.")
   }
   console.log(`  evidence on file:  ${assessment.evidenceFiles.map((f) => f.category).join(', ') || '(none)'}`)
 

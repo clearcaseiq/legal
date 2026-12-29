@@ -46,12 +46,13 @@ describe('calculateInjurySeverity', () => {
     expect(r.label).toBe('catastrophic')
   })
 
-  it('returns catastrophic when narrative contains death keyword', () => {
-    const r = calculateInjurySeverity({
+  it('returns catastrophic for a wrongful death claim, not for death words in the narrative', () => {
+    const narrated = calculateInjurySeverity({
       injuries: [{ description: 'x' }],
-      incident: { narrative: 'wrongful death of passenger' },
+      incident: { narrative: 'I thought I would die; the crash was nearly fatal.' },
     })
-    expect(r.level).toBe(4)
+    expect(narrated.level).toBeLessThan(4)
+    expect(calculateInjurySeverity({ claimType: 'wrongful_death', injuries: [{ description: 'x' }] }).level).toBe(4)
   })
 
   it('upgrades level for high med charges', () => {

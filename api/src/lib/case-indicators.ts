@@ -145,7 +145,7 @@ export function buildCaseIndicators(input: UnderwritingInput, options: CaseIndic
     out.push(indicator('treatment_span', 'Treatment span', 'No dated treatment', 'missing'))
   }
 
-  const corroborated = severity.injuryCorroboration !== 'none'
+  const corroborated = severity.injuryCorroboration === 'coded'
   const valuedAs = severity.valuationInjury !== severity.primaryInjury
     ? ` (valued as ${injuryLabel(severity.valuationInjury).toLowerCase()} until corroborated)`
     : ''

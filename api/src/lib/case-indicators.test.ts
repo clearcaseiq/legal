@@ -73,7 +73,11 @@ describe('case indicators', () => {
   it('flags a serious injury that rests on the claimant\'s word alone', () => {
     const facts = { ...BASE_FACTS, injuries: [{ description: 'severe', diagnoses: ['fracture'], fracture: true }] }
     const ind = byKey(buildCaseIndicators(input(facts), { medicalShareable: true }))
-    expect(ind.injury_classification).toMatchObject({ value: 'Fracture', source: 'self_reported', attention: true })
+    expect(ind.injury_classification).toMatchObject({
+      value: 'Fracture (valued as soft tissue until corroborated)',
+      source: 'self_reported',
+      attention: true,
+    })
     expect(ind.diagnosis).toMatchObject({ value: 'Named by claimant', source: 'self_reported' })
   })
 
