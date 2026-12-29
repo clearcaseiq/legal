@@ -4,6 +4,7 @@
   --intake-accent: #34547a;
   --intake-line: #e2e8f0;
   --intake-field-line: #cbd5e1;
+  --intake-selected: #f0f4f8;
   --intake-amber: #b45309;
   --intake-amber-hover: #92400e;
   --intake-on-amber: #fff;
@@ -21,6 +22,7 @@
   --intake-accent: #bfdbfe;
   --intake-line: #334155;
   --intake-field-line: #64748b;
+  --intake-selected: #1b2a40;
   --intake-amber: #f59e0b;
   --intake-amber-hover: #fbbf24;
   --intake-on-amber: #1e293b;
@@ -158,6 +160,44 @@
   border-radius: 50%;
   background: var(--intake-surface);
   color: var(--intake-accent);
+}
+
+.subtype {
+  min-width: 0;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--intake-line);
+  border-radius: 12px;
+  background: var(--intake-selected);
+}
+
+.subtypeChoice {
+  min-width: 0;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 5px 12px;
+  border: 1.5px solid var(--intake-line);
+  border-radius: 999px;
+  background: var(--intake-surface);
+  color: var(--intake-ink);
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.subtypeChoice:hover,
+.subtypeChoice[aria-pressed='true'] {
+  border-color: var(--intake-accent);
+}
+
+.subtypeChoice[aria-pressed='true'] {
+  background: var(--intake-selected);
+  color: var(--intake-accent);
+}
+
+.subtypeChoice:focus-visible {
+  outline: 2px solid var(--intake-accent);
+  outline-offset: 2px;
 }
 
 .fold {

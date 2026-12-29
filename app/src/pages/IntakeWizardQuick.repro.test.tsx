@@ -213,11 +213,24 @@ it('three screens: what happened -> injuries & costs -> review', async () => {
   expect(document.getElementById('contact-email')).toBeTruthy()
   await assertPhonePrivacy()
 
+  const categories = withinPanel('incident').querySelector('[data-intake-categories]')!
+  const categoryTiles = Array.from(categories.querySelectorAll('button'))
+  expect(categoryTiles).toHaveLength(11)
+  await click(buttonWithText(en.intake.injuryType_toxic))
+  const subtype = document.getElementById('intake-subtype')!
+  expect(subtype.previousElementSibling).toBe(categories)
+  expect(subtype.textContent).toContain(en.intake.subtype_prompt_toxic)
+  expect(categories.querySelectorAll('button')).toHaveLength(11)
+  expect(document.getElementById('incident-exact-date')).toBeTruthy()
+  await click(buttonWithText(en.intake.subtype_toxic_mold_short))
+  expect(buttonWithText(en.intake.subtype_toxic_mold_short).getAttribute('aria-pressed')).toBe('true')
+
   await click(buttonWithText('Animal bite / attack'))
-  await flush(50)
+  expect(document.getElementById('intake-subtype')?.textContent).not.toContain(en.intake.subtype_prompt_toxic)
+  expect(document.getElementById('intake-subtype')?.querySelector('[aria-pressed=true]')).toBeNull()
   await click(buttonWithText('Dog bite'))
-  // Choosing a subtype must not jump ahead now that the rest of the screen is required.
-  await flush(700)
+  // The chosen subtype remains editable, and must not hide the rest of Screen 1.
+  expect(buttonWithText('Dog bite').getAttribute('aria-pressed')).toBe('true')
   expect(document.body.textContent).toContain(en.intake.stepHeading_whatHappened)
   expect(document.body.textContent).not.toContain(en.intake.stepHeading_injuriesCosts)
 
@@ -334,6 +347,7 @@ it('three screens: what happened -> injuries & costs -> review', async () => {
   expect(vi.mocked(createAssessment).mock.calls[0][0]).toMatchObject({
     consents: { tos: true, privacy: true, ml_use: true },
     intakeData: {
+      incidentSubtype: 'dog_bite_attack',
       contact: { email: 'repro@example.com', phone: '(415) 555-0124' },
       incidentDateApproximate: true,
     },
