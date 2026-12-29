@@ -22,7 +22,12 @@ import {
   hasTreatmentCompletionSignal,
   reportedTreatmentGapDays,
 } from './demand-readiness'
-import { appendCitationsToWhy, searchSolCitations } from './legal-grounding'
+import {
+  appendSolAuthorityToWhy,
+  resolveSolAuthority,
+  solAuthorityInputFromFacts,
+  solAuthoritySummary,
+} from './legal-grounding'
 
 export type CoachPriority = 'critical' | 'high' | 'medium' | 'low'
 export type CoachCategory = GapCategory | 'deadline' | 'strategy'
@@ -33,6 +38,8 @@ export interface CoachCitation {
   excerpt: string
   url: string | null
   source: string
+  lastVerified?: string
+  attorneyReviewStatus?: 'pending' | 'approved' | 'rejected'
 }
 
 export interface CoachInsight {
@@ -52,6 +59,8 @@ export interface CoachInsight {
   actions: GapAction[]
   /** Primary-authority citations from the Legal Knowledge Engine (when available). */
   citations?: CoachCitation[]
+  /** Verification status of the SOL authority, including when none could be cited. */
+  authority?: ReturnType<typeof solAuthoritySummary>
   /** Set when the coach auto-generated (or found an existing) task for this action. */
   autoTaskId?: string
   autoTaskCreated?: boolean
@@ -176,7 +185,10 @@ export async function buildCaseCoach(assessmentId: string): Promise<CaseCoachRes
         priority: PRIORITY_FROM_SCORE(100),
         priorityScore: 100,
         why: `The statute of limitations ran ${elapsed} day${elapsed === 1 ? '' : 's'} ago${expiresOn ? ` (${expiresOn})` : ''}. Confirm whether suit was filed, or whether a tolling or delayed-discovery argument applies, before any further work or client communication.`,
-        impact: 'Claim is time-barred unless suit was already filed or the period is tolled',
+        impact:
+          s.sol.status === 'expired'
+            ? 'Claim may be time-barred unless suit was already filed or the period is tolled'
+            : 'A longer deadline may still apply. An attorney must confirm before the claim is treated as late',
         valueImpact: 'high',
         actions: ['schedule_followup', 'assign_paralegal'],
       })
@@ -367,30 +379,36 @@ export async function buildCaseCoach(assessmentId: string): Promise<CaseCoachRes
     ? ranked[0].title
     : 'No urgent actions. The file is on track.'
 
-  // Attach primary-authority SOL citations when the Legal Knowledge Engine is on.
-  // Fail-soft: coach still returns if retrieval is unavailable.
+  // Attach curated SOL authority, or flag that none is verified. Fail-soft: the
+  // coach still returns if the lookup fails, and the deadline itself is unchanged.
   const solInsight = ranked.find((i) => i.key === 'sol_urgency' || i.key === 'sol_expired')
   if (solInsight) {
     try {
       const assessment = await prisma.assessment.findUnique({
         where: { id: assessmentId },
-        select: { venueState: true, claimType: true },
+        select: { venueState: true, claimType: true, facts: true },
       })
-      const citations = await searchSolCitations({
-        state: assessment?.venueState || 'CA',
-        claimType: assessment?.claimType || intel.claimType,
-        topK: 3,
-      })
-      if (citations.length) {
-        solInsight.citations = citations.map((c) => ({
+      const facts = parseFacts(assessment?.facts)
+      const authority = resolveSolAuthority(
+        solAuthorityInputFromFacts({
+          facts,
+          state: assessment?.venueState,
+          claimType: assessment?.claimType || intel.claimType,
+        }),
+      )
+      if (authority.citations.length) {
+        solInsight.citations = authority.citations.map((c) => ({
           citation: c.citation,
           title: c.title,
           excerpt: c.excerpt,
           url: c.url,
           source: c.source,
+          lastVerified: c.lastVerified,
+          attorneyReviewStatus: c.attorneyReviewStatus,
         }))
-        solInsight.why = appendCitationsToWhy(solInsight.why, citations)
       }
+      solInsight.authority = solAuthoritySummary(authority)
+      solInsight.why = appendSolAuthorityToWhy(solInsight.why, authority)
     } catch (error: any) {
       logger.warn('SOL citation grounding skipped', {
         assessmentId,

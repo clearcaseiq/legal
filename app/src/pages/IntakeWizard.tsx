@@ -355,7 +355,7 @@ export default function IntakeWizard() {
         const uploaded = await uploadEvidenceFile(formData)
         if (uploaded?.id) {
           try {
-            await processEvidenceFile(uploaded.id)
+            await processEvidenceFile(uploaded.id, id)
           } catch {
             // Ignore processing errors for unauthenticated users
           }
@@ -383,7 +383,7 @@ export default function IntakeWizard() {
         setFormData({
           claimType: existingAssessment.claimType || 'auto',
           venue: {
-            state: existingAssessment.venueState || 'CA',
+            state: existingAssessment.venueState || '',
             county: existingAssessment.venueCounty || undefined
           },
           incident: facts.incident || {},

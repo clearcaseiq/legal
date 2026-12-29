@@ -15,7 +15,8 @@
 import { prisma } from './prisma'
 import { logger } from './logger'
 import { recordCaseChange } from './data-authority'
-import { calculateSOL, getSOLStatus } from './solRules'
+import { getSOLStatus } from './solRules'
+import { calculateSOL, deadlineInputFromFacts, solTaskFields } from './deadline-engine'
 import {
   applySoleAttorneyAssignee,
   findSoleAttorneyForAssessment,
@@ -274,8 +275,10 @@ export async function createCaseOpeningTasks(
     // Already calendared — nothing to create.
   } else if (incidentDate && assessment.venueState && assessment.claimType) {
     try {
-      const sol = calculateSOL(incidentDate, { state: assessment.venueState }, assessment.claimType)
-      const status = getSOLStatus(sol.daysRemaining)
+      const { venueState, claimType } = assessment
+      const sol = calculateSOL(incidentDate, { state: venueState }, claimType, deadlineInputFromFacts({ facts, claimType, venueState }))
+      const docket = solTaskFields(sol)
+      const status = getSOLStatus(docket.daysRemaining)
       const claimLabel = formatClaimType(assessment.claimType)
       const title = `Statute of limitations (${assessment.venueState} • ${claimLabel})`
       if (!existingTitles.has(title.trim().toLowerCase())) {
@@ -289,17 +292,15 @@ export async function createCaseOpeningTasks(
             title,
             taskType: 'statute',
             deadlineType: 'sol',
-            dueDate: sol.expiresAt,
-            reminderAt: addDays(sol.expiresAt, -30),
+            dueDate: docket.dueDate,
+            reminderAt: addDays(docket.dueDate, -30),
             priority: status === 'critical' ? 'high' : status === 'warning' ? 'medium' : 'low',
             escalationLevel: status === 'critical' ? 'critical' : status === 'warning' ? 'warning' : 'none',
             status: 'open',
             assignedRole: solAssignee.assignedRole || 'attorney',
             assignedTo: solAssignee.assignedTo,
             assignedUserId: solAssignee.assignedUserId,
-            notes:
-              sol.rule?.notes ||
-              'Auto-created statute-of-limitations deadline — calendared from incident date, venue, and claim type.',
+            notes: docket.notes,
             createdByName,
           },
         })

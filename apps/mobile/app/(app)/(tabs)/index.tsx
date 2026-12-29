@@ -1,3 +1,4 @@
+import { LegalVerificationNotice } from '../../../src/components/LegalVerificationNotice'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   View,
@@ -576,7 +577,8 @@ function PlaintiffHomeScreen() {
           ? await calculateCaseSOL(
               incidentDate,
               { state: assessment.venue.state, county: assessment.venue.county || undefined },
-              assessment.claimType
+              assessment.claimType,
+              facts,
             ).catch(() => null)
           : null
 
@@ -735,6 +737,7 @@ function PlaintiffHomeScreen() {
           detail={solDeadline ? solRemaining : 'Add your incident date on web to confirm this.'}
         />
       </View>
+      <LegalVerificationNotice verification={insights?.sol?.authority?.verification} audience="plaintiff" />
 
       <View style={styles.plaintiffCard}>
         <Text style={styles.sectionTitle}>Action Center</Text>

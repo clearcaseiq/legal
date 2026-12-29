@@ -121,7 +121,7 @@ import { opposingProvenance } from '../lib/opposing-upload-filing'
 import { lawFirmIdForLead, listLetterTemplates, parseLetterUse, renderLetterTemplate } from '../lib/letter-templates'
 import { syncPlaintiffDocumentRequestStatuses, computeRequestStatus, countUploadsForRequest, parseRequestedDocs, normalizeRequestedDocKeys, DOCUMENT_REQUEST_LABELS, requestItemStages, requestedDocLabel, parseClientNotes } from '../lib/document-request-status'
 import { countSupportingEvidence, SUPPORTING_EVIDENCE_WHERE } from '../lib/evidence-supporting'
-import { CONTACT_REVEALED_STATUSES, deidentifyAssessmentForOffer } from '../lib/offer-deidentify'
+import { CONTACT_REVEALED_STATUSES, deidentifyAssessmentForOffer, offerFileLabel } from '../lib/offer-deidentify'
 import { createAndNotifyPlaintiffDocumentRequest } from '../lib/document-request-create'
 import { claimantPortalUrl, sendDocumentRequestText } from '../lib/document-request-text'
 import { textClient } from '../lib/client-packet'
@@ -152,7 +152,9 @@ import {
 } from '../lib/matter-import-run'
 import PDFDocument from 'pdfkit'
 import crypto from 'crypto'
-import { calculateSOL, getSOLStatus, deriveSOLStatusFromFacts } from '../lib/solRules'
+import { getSOLStatus } from '../lib/solRules'
+import { calculateSOL, deadlineInputFromFacts, deriveSOLStatusFromFacts, solTaskFields } from '../lib/deadline-engine'
+import { legalVerificationForCase, type LegalVerification } from '../lib/legal-grounding'
 import { buildMedicalChronology, buildMedicalChronologySummary, computeCasePreparation, getSettlementBenchmarks } from '../lib/case-insights'
 import { buildMedicalOverview, findTestDocuments } from '../lib/medical-overview'
 import { recordCaseOutcome } from '../lib/case-outcomes'
@@ -694,7 +696,9 @@ function firmUnassignedCaseTerm(lawFirmId: string): any {
   return {
     status: { in: [...ENGAGED_LEAD_STATUSES] },
     assessment: { firmCaseAssignments: { none: { status: 'active' } } },
-    OR: [{ assignedAttorney: { lawFirmId } }, { assessment: { lawFirmId } }],
+    // Not the assessment's firm stamp: routing writes it at offer time and it
+    // outlives a rival firm's acceptance.
+    assignedAttorney: { lawFirmId },
   }
 }
 
@@ -763,21 +767,39 @@ function buildLeadVisibilityOr(attorneyId: string | null, firm: FirmVisibility, 
  * attorney who had accepted nothing was still offered other people's cases
  * (CP-481).
  */
+/**
+ * The leads among `leadIds` this caller holds as an accepted case. Identity is
+ * disclosed only for these: the lead's status is shared by every attorney who
+ * can see the row, so another firm moving it to `contacted` must not reveal the
+ * claimant to an attorney still looking at an offer.
+ */
+async function leadIdsInHand(attorneyId: string, firm: FirmVisibility, leadIds: string[]): Promise<Set<string>> {
+  if (leadIds.length === 0) return new Set()
+  const rows = await prisma.leadSubmission.findMany({
+    where: { id: { in: leadIds }, OR: buildEngagedLeadVisibilityOr(attorneyId, firm) },
+    select: { id: true },
+  })
+  return new Set(rows.map((row: { id: string }) => row.id))
+}
+
 function buildEngagedLeadVisibilityOr(attorneyId: string, firm: FirmVisibility): any[] {
+  // Routing assigns the lead and stamps the firm when it offers the case; only
+  // acceptance (or the attorney's own case) locks it. Assignment, team and firm
+  // terms count as "in hand" only on a locked case.
+  const held = { routingLocked: true }
   const or: any[] = [
-    { assignedAttorneyId: attorneyId },
+    { assignedAttorneyId: attorneyId, ...held },
     { assessment: { introductions: { some: { attorneyId, status: 'ACCEPTED' } } } },
   ]
   const team = firmCaseTeamTerm(attorneyId, firm)
-  if (team) or.push(team)
+  if (team) or.push({ ...team, ...held })
   if (firm.canViewAllCases && firm.lawFirmId) {
     or.push(
-      { assignedAttorney: { lawFirmId: firm.lawFirmId } },
-      { assessment: { lawFirmId: firm.lawFirmId } },
+      { assignedAttorney: { lawFirmId: firm.lawFirmId }, ...held },
       { assessment: { introductions: { some: { attorney: { lawFirmId: firm.lawFirmId }, status: 'ACCEPTED' } } } },
     )
   } else if (firm.lawFirmId && firm.canViewTeamCases !== false) {
-    or.push(firmUnassignedCaseTerm(firm.lawFirmId))
+    or.push({ ...firmUnassignedCaseTerm(firm.lawFirmId), ...held })
   }
   return or
 }
@@ -794,14 +816,24 @@ function buildEngagedLeadVisibilityOr(attorneyId: string, firm: FirmVisibility):
 async function firmHoldsLead(
   lead: { id: string },
   lawFirmId: string,
+  options: { caseInHand?: boolean } = {},
 ): Promise<boolean> {
+  // A colleague's open offer lets the firm act on the offer, not read or advance
+  // the identified case. A declined, expired or transferred offer grants nothing:
+  // a solo attorney is their own firm, so counting it would keep the case open
+  // to the attorney who turned it down.
+  // The assessment's firm stamp is written by routing at offer time and outlives
+  // a rival firm's acceptance, so it says nothing about who holds the case.
+  const introduction = options.caseInHand
+    ? { attorney: { lawFirmId }, status: 'ACCEPTED' }
+    : { attorney: { lawFirmId }, status: { notIn: [...TERMINAL_INTRO_STATUSES] } }
   const match = await prisma.leadSubmission.findFirst({
     where: {
       id: lead.id,
       OR: [
         { assignedAttorney: { lawFirmId } },
-        { assessment: { lawFirmId } },
-        { assessment: { introductions: { some: { attorney: { lawFirmId } } } } },
+        ...(options.caseInHand ? [] : [{ assessment: { lawFirmId } }]),
+        { assessment: { introductions: { some: introduction } } },
       ],
     },
     select: { id: true },
@@ -840,7 +872,7 @@ async function firmGrantsLeadRead(
   firm: FirmVisibility,
   options: { caseInHand?: boolean } = {},
 ): Promise<boolean> {
-  if (firm.lawFirmId && firm.canViewAllCases && (await firmHoldsLead(lead, firm.lawFirmId))) return true
+  if (firm.lawFirmId && firm.canViewAllCases && (await firmHoldsLead(lead, firm.lawFirmId, options))) return true
   if (
     !options.caseInHand &&
     firm.lawFirmId &&
@@ -850,7 +882,7 @@ async function firmGrantsLeadRead(
     return true
   }
   if (await onFirmCaseTeam(lead, attorneyId, firm)) return true
-  if (firm.lawFirmId && (await holdsOpenTaskOnLead(lead, firm.userId)) && (await firmHoldsLead(lead, firm.lawFirmId))) {
+  if (firm.lawFirmId && (await holdsOpenTaskOnLead(lead, firm.userId)) && (await firmHoldsLead(lead, firm.lawFirmId, options))) {
     return true
   }
   return !!firm.lawFirmId && firm.canViewTeamCases !== false && (await isUnassignedFirmCase(lead, firm.lawFirmId))
@@ -1065,6 +1097,11 @@ export async function getAuthorizedLead(
   if (options.staffCan) {
     options = { ...options, allowFirmMember: true, firmMemberWrite: true }
   }
+  // A pending offer is not yet bought: it opens only the explicitly de-identified
+  // offer views. Every other read treats the case as not in hand.
+  if (options.allowMarketplaceRead !== true) {
+    options = { ...options, caseInHand: true }
+  }
   if (!req.user?.email) {
     return { error: { status: 401, message: 'Authentication required' } }
   }
@@ -1090,6 +1127,9 @@ export async function getAuthorizedLead(
       const lead = await prisma.leadSubmission.findUnique({ where: { id: leadId } })
       if (!lead) {
         return { error: { status: 404, message: 'Lead not found' } }
+      }
+      if (options.caseInHand && !lead.routingLocked) {
+        return { error: { status: 403, message: 'Not authorized to view this lead' } }
       }
       const firmMember = await getFirmMemberLeadAccess(req, lead, {
         activeOnly: options.firmMemberWrite,
@@ -1190,6 +1230,14 @@ export async function getAuthorizedLead(
 
   if (ethicalWall) {
     return { error: { status: 403, message: 'Access restricted by ethical wall' } }
+  }
+
+  // Routing sets assignedAttorneyId and the firm stamp when it *offers* a case,
+  // and decline/expiry clear neither, so assignment, firm and share claims below
+  // all read as held before anyone has paid. Until acceptance locks the case,
+  // the identified case opens only to an accepted offer.
+  if (options.caseInHand && !lead.routingLocked && !currentIntro) {
+    return { error: { status: 403, message: isWrite ? 'Not authorized to modify this lead' : 'Not authorized to view this lead' } }
   }
 
   // The shared/marketplace pool exposes live claimant PII. Access to a lead that
@@ -2581,8 +2629,15 @@ function leadStatuteSummary(assessment: any) {
     venueState: assessment.venueState,
     venueCounty: assessment.venueCounty,
   })
-  if (sol.status === 'unknown' || !sol.expiresAt) return { status: 'unknown' as const }
+  const verification = legalVerificationForCase({ facts, state: assessment.venueState, claimType: assessment.claimType })
+  if (sol.status === 'unknown' || !sol.expiresAt) return { status: 'unknown' as const, verification, review: sol.review }
   return {
+    verification,
+    review: sol.review,
+    earliestAt: sol.earliestAt?.toISOString() ?? null,
+    governmentClaim: sol.governmentClaim
+      ? { ...sol.governmentClaim, dueAt: sol.governmentClaim.dueAt.toISOString() }
+      : null,
     status: sol.status,
     expiresAt: sol.expiresAt.toISOString(),
     daysRemaining: sol.daysRemaining ?? null,
@@ -2591,13 +2646,13 @@ function leadStatuteSummary(assessment: any) {
   }
 }
 
-function sanitizeLeadForAttorney(lead: any) {
+function sanitizeLeadForAttorney(lead: any, inHand: boolean) {
   if (!lead?.assessment) return lead
   const assessment = sanitizeAssessmentForAttorney(lead.assessment)
   return {
     ...lead,
     statuteOfLimitations: leadStatuteSummary(lead.assessment),
-    assessment: CONTACT_REVEALED_STATUSES.has(lead.status) ? assessment : deidentifyAssessmentForOffer(assessment),
+    assessment: inHand && CONTACT_REVEALED_STATUSES.has(lead.status) ? assessment : deidentifyAssessmentForOffer(assessment),
   }
 }
 
@@ -3490,11 +3545,16 @@ router.get('/dashboard', authMiddleware, async (req: any, res) => {
           const facts = typeof lead.assessment.facts === 'string' 
             ? JSON.parse(lead.assessment.facts) 
             : lead.assessment.facts
-          if (!facts || !facts.incident || !facts.incident.date) return false
-          const incidentDate = new Date(facts.incident.date)
-          if (isNaN(incidentDate.getTime())) return false
-          const daysSinceIncident = Math.floor((Date.now() - incidentDate.getTime()) / (1000 * 60 * 60 * 24))
-          return daysSinceIncident > 300 // Approaching 1 year SOL
+          if (!facts?.incident?.date) return false
+          const sol = deriveSOLStatusFromFacts({
+            facts,
+            claimType: lead.assessment.claimType || '',
+            venueState: lead.assessment.venueState,
+            venueCounty: lead.assessment.venueCounty,
+          })
+          // A deadline that cannot be worked out needs attention too.
+          if (sol.status !== 'ok' || !sol.earliestAt) return true
+          return getSOLStatus((sol.earliestAt.getTime() - Date.now()) / 86_400_000) !== 'safe'
         } catch (e) {
           logger.warn('Error parsing lead facts for SOL check', { error: e, leadId: lead.id })
           return false
@@ -3796,6 +3856,15 @@ router.get('/dashboard', authMiddleware, async (req: any, res) => {
     const responseDeadlineMinutes = getAttorneyResponseDeadlineMinutes(matchingRules)
     const responseDeadlineLabel = formatAttorneyResponseDeadline(responseDeadlineMinutes)
 
+    // Decided from the rows already loaded rather than another query: assigned
+    // to the caller, on its case team, or behind an accepted introduction.
+    // Assignment and team count on a locked case only; routing assigns at offer time.
+    const leadInHand = (l: any) =>
+      (l.routingLocked === true &&
+        (l.assignedAttorneyId === attorneyId ||
+          (l.assessment?.firmCaseAssignments || []).some((a: any) => a.assignedAttorneyId === attorneyId))) ||
+      l.assessment?.introductions?.[0]?.status === 'ACCEPTED'
+
     // Augment recentLeads with messaging and attorney offer deadline metadata
     const recentLeadsWithMessaging = (recentLeads || []).map((l: any) => {
       const msg = messagingByLead[l.assessmentId] || { unreadCount: 0, totalCount: 0, awaitingReply: false }
@@ -3834,7 +3903,7 @@ router.get('/dashboard', authMiddleware, async (req: any, res) => {
         offerRequestedAt: requestedAt?.toISOString?.() || null,
         offerExpiresAt: expiresAt?.toISOString?.() || null,
         offerStatus: intro?.status || null,
-      })
+      }, leadInHand(l))
     })
 
     // "New matches" and "top case today" render venue, value, score, and plaintiff, so
@@ -4634,8 +4703,8 @@ router.get('/profile/preferences', authMiddleware, async (req: any, res) => {
     const venueStates = extractAttorneyVenueStates(attorney)
     res.json({
       attorneyId: attorney.id,
-      defaultVenueState: venueStates[0] || 'CA',
-      venueStates: venueStates.length > 0 ? venueStates : ['CA']
+      defaultVenueState: venueStates[0] || '',
+      venueStates
     })
   } catch (error: any) {
     logger.error('Failed to load attorney profile preferences', { error: error.message, userId: req.user?.id })
@@ -5269,7 +5338,7 @@ router.get('/fees/ytd', authMiddleware, async (req: any, res) => {
       },
     } as const
     const assignedLeads = await prisma.leadSubmission.findMany({
-      where: { assignedAttorneyId: attorney.id },
+      where: { assignedAttorneyId: attorney.id, routingLocked: true },
       select: leadSelect,
     })
     const introAssessments = await prisma.introduction.findMany({
@@ -5370,7 +5439,7 @@ router.get('/tasks/summary', authMiddleware, async (req: any, res) => {
     } as const
     const assignedLeads = attorney
       ? await prisma.leadSubmission.findMany({
-          where: { assignedAttorneyId: attorney.id },
+          where: { assignedAttorneyId: attorney.id, routingLocked: true },
           select: taskSummaryLeadSelect,
         })
       : []
@@ -5613,7 +5682,7 @@ async function attorneyCaseloadByAssessment(attorneyId: string) {
     },
   } as const
   const assignedLeads = await prisma.leadSubmission.findMany({
-    where: { assignedAttorneyId: attorneyId },
+    where: { assignedAttorneyId: attorneyId, routingLocked: true },
     select,
   })
   const introAssessments = await prisma.introduction.findMany({
@@ -5814,12 +5883,14 @@ router.get('/deadlines', authMiddleware, async (req: any, res) => {
     if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
     const { attorney } = auth
 
+    // Cases in hand only: this view names the claimant, and an open offer (or the
+    // assignment routing writes with it) is not yet a case the attorney holds.
     const assignedLeads = await prisma.leadSubmission.findMany({
-      where: { assignedAttorneyId: attorney.id },
+      where: { assignedAttorneyId: attorney.id, routingLocked: true },
       select: { id: true, assessmentId: true },
     })
     const introAssessments = await prisma.introduction.findMany({
-      where: { attorneyId: attorney.id, status: { notIn: [...TERMINAL_INTRO_STATUSES] } },
+      where: { attorneyId: attorney.id, status: 'ACCEPTED' },
       select: { assessmentId: true },
     })
     const introAssessIds = [...new Set(introAssessments.map((i) => i.assessmentId))]
@@ -5878,6 +5949,8 @@ router.get('/deadlines', authMiddleware, async (req: any, res) => {
       daysRemaining: number
       severity: 'expired' | 'critical' | 'warning' | 'safe'
       note?: string | null
+      /** SOL rows only: why an attorney must verify the date. */
+      verification?: LegalVerification
     }
     const items: DeadlineItem[] = []
 
@@ -5930,8 +6003,12 @@ router.get('/deadlines', authMiddleware, async (req: any, res) => {
             title: 'Statute of limitations',
             dueDate: entry.dueDate.toISOString(),
             daysRemaining: entry.daysRemaining,
-            severity: severityFor(entry.daysRemaining),
+            // A rules date that has passed is only 'expired' once every plausible reading has;
+            // an attorney's own date means what it says.
+            severity:
+              !entry.attorneyDated && sol.status !== 'expired' && entry.daysRemaining < 0 ? 'critical' : severityFor(entry.daysRemaining),
             note: entry.note,
+            verification: legalVerificationForCase({ facts, state: a.venueState, claimType: a.claimType }),
           })
         }
       }
@@ -5990,10 +6067,11 @@ router.get('/search', authMiddleware, async (req: any, res) => {
       fields.some((f) => (f || '').toLowerCase().includes(q))
 
     // Leads power both the case results and the derived contacts (client +
-    // adjusters), so we fetch them once.
+    // adjusters), so we fetch them once. Locked only: routing assigns the lead
+    // when it offers the case.
     const REVEALED = new Set(['contacted', 'consulted', 'retained'])
     const leads = await prisma.leadSubmission.findMany({
-      where: { assignedAttorneyId: attorney.id },
+      where: { assignedAttorneyId: attorney.id, routingLocked: true },
       select: {
         id: true,
         status: true,
@@ -6746,12 +6824,25 @@ router.get('/leads/:leadId/quality', authMiddleware, async (req: any, res) => {
 
     // Get SOL information
     const facts = lead.assessment.facts ? JSON.parse(lead.assessment.facts) : {}
-    const incidentDate = new Date(facts.incident?.date)
-    const daysSinceIncident = Math.floor((Date.now() - incidentDate.getTime()) / (1000 * 60 * 60 * 24))
-    const daysUntilSOL = 365 - daysSinceIncident // Simplified SOL calculation
+    const sol = deriveSOLStatusFromFacts({
+      facts,
+      claimType: lead.assessment.claimType,
+      venueState: lead.assessment.venueState,
+      venueCounty: lead.assessment.venueCounty,
+    })
+
+    const revealIdentity =
+      CONTACT_REVEALED_STATUSES.has(lead.status) &&
+      !(await getAuthorizedLead(req, leadId, { allowFirmMember: true, caseInHand: true })).error
+    if (!revealIdentity) {
+      evidenceChecklist.uploaded = (evidenceChecklist.uploaded || []).map((file: any) => ({
+        ...file,
+        name: offerFileLabel({ originalName: file.name, category: file.category }),
+      }))
+    }
 
     res.json({
-      lead,
+      lead: revealIdentity ? lead : { ...lead, assessment: deidentifyAssessmentForOffer(lead.assessment) },
       qualityDetails: {
         viabilityBreakdown: {
           liability: lead.liabilityScore,
@@ -6771,9 +6862,17 @@ router.get('/leads/:leadId/quality', authMiddleware, async (req: any, res) => {
           lastContact: lead.lastContactAt
         },
         sol: {
-          daysUntilExpiration: daysUntilSOL,
-          isUrgent: daysUntilSOL < 90,
-          incidentDate: incidentDate
+          status: sol.status,
+          expiresAt: sol.expiresAt?.toISOString() ?? null,
+          daysUntilExpiration: sol.daysRemaining ?? null,
+          isUrgent: sol.daysRemaining !== undefined && sol.daysRemaining < 90,
+          incidentDate: facts.incident?.date ?? null,
+          review: sol.review,
+          verification: legalVerificationForCase({
+            facts,
+            state: lead.assessment.venueState,
+            claimType: lead.assessment.claimType,
+          })
         },
         conflicts: lead.conflictChecks,
         qualityReports: lead.qualityReports
@@ -6946,6 +7045,8 @@ router.get('/leads/filtered', authMiddleware, async (req: any, res) => {
       take: parseInt(limit as string)
     })
 
+    const inHand = await leadIdsInHand(attorneyId, firmVisibility, leads.map((lead) => lead.id))
+
     // Filter by damages if specified (this would require additional assessment parsing)
     let filteredLeads = leads
     if (minDamages || maxDamages) {
@@ -6962,11 +7063,10 @@ router.get('/leads/filtered', authMiddleware, async (req: any, res) => {
     }
 
     res.json({
-      leads: filteredLeads.map((lead) =>
-        CONTACT_REVEALED_STATUSES.has(lead.status) || !lead.assessment
-          ? lead
-          : { ...lead, assessment: deidentifyAssessmentForOffer(lead.assessment) },
-      ),
+      leads: filteredLeads.map((lead) => {
+        if (!lead.assessment || (inHand.has(lead.id) && CONTACT_REVEALED_STATUSES.has(lead.status))) return lead
+        return { ...lead, assessment: deidentifyAssessmentForOffer(lead.assessment) }
+      }),
       totalCount: filteredLeads.length,
       page: parseInt(page as string),
       limit: parseInt(limit as string)
@@ -8298,9 +8398,10 @@ router.get('/case-contacts', authMiddleware, async (req: any, res) => {
     // Auto-derive contacts already present elsewhere in the case file so the
     // directory isn't empty before anything is added by hand: the client comes
     // from the case's user, and adjusters come from recorded insurance details.
+    // Locked only: routing assigns the lead when it offers the case.
     const REVEALED = new Set(['contacted', 'consulted', 'retained'])
     const leads = await prisma.leadSubmission.findMany({
-      where: { assignedAttorneyId: attorney.id },
+      where: { assignedAttorneyId: attorney.id, routingLocked: true },
       select: {
         id: true,
         status: true,
@@ -17133,7 +17234,8 @@ router.post('/leads/:leadId/tasks/sol', authMiddleware, async (req: any, res) =>
       return res.json(already)
     }
 
-    const sol = calculateSOL(incidentDate, { state: venueState }, claimType)
+    const sol = calculateSOL(incidentDate, { state: venueState }, claimType, deadlineInputFromFacts({ facts, claimType, venueState }))
+    const docket = solTaskFields(sol)
     // Calendar the date in force: an attorney's verified or corrected date wins over the rules.
     const lifecycle = await syncSolCalculation(lead.assessmentId)
     if (lifecycle.filed || lifecycle.resolved) {
@@ -17142,8 +17244,9 @@ router.post('/leads/:leadId/tasks/sol', authMiddleware, async (req: any, res) =>
         code: 'SOL_RETIRED',
       })
     }
-    const dueDate = lifecycle.effectiveDate ?? sol.expiresAt
-    const status = getSOLStatus(Math.ceil((dueDate.getTime() - Date.now()) / 86_400_000))
+    const attorneyDate = lifecycle.dateSource === 'verified' || lifecycle.dateSource === 'corrected' ? lifecycle.effectiveDate : null
+    const dueDate = attorneyDate ?? docket.dueDate
+    const status = getSOLStatus(attorneyDate ? Math.ceil((attorneyDate.getTime() - Date.now()) / 86_400_000) : docket.daysRemaining)
     const { formatClaimType } = await import('../lib/claim-types')
     const title = `Statute of limitations (${venueState} • ${formatClaimType(claimType)})`
     const record = await prisma.caseTask.create({
@@ -17155,7 +17258,9 @@ router.post('/leads/:leadId/tasks/sol', authMiddleware, async (req: any, res) =>
         dueDate,
         priority: status === 'critical' ? 'high' : status === 'warning' ? 'medium' : 'low',
         escalationLevel: status === 'critical' ? 'critical' : status === 'warning' ? 'warning' : 'none',
-        notes: sol.rule?.notes || 'Calendared from incident date, venue, and claim type.',
+        notes: attorneyDate
+          ? `${lifecycle.dateSource === 'corrected' ? 'Corrected' : 'Verified'} by ${lifecycle.verified?.by || 'an attorney'}.`
+          : docket.notes,
       },
       select: caseTaskSelect
     })
@@ -19706,7 +19811,9 @@ router.get('/leads/:leadId', authMiddleware, async (req: any, res) => {
       ? await ensureReferenceCode(assessment.id, assessment.referenceCode)
       : null
 
-    const revealIdentity = CONTACT_REVEALED_STATUSES.has(lead.status)
+    const revealIdentity =
+      CONTACT_REVEALED_STATUSES.has(lead.status) &&
+      !(await getAuthorizedLead(req, req.params.leadId, { allowFirmMember: true, caseInHand: true })).error
     const assessmentView = (view: Record<string, any>) => (revealIdentity ? view : deidentifyAssessmentForOffer(view))
 
     res.json({
@@ -22048,7 +22155,7 @@ router.post('/leads/:leadId/status', authMiddleware, async (req: any, res) => {
     // the case without the accept, its fee or its agreement check.
     let authorized = isAssigned || intro?.status === 'ACCEPTED'
     if (!authorized && firmVisibility.canViewAllCases && firmVisibility.lawFirmId) {
-      authorized = await firmHoldsLead(existingLead, firmVisibility.lawFirmId)
+      authorized = await firmHoldsLead(existingLead, firmVisibility.lawFirmId, { caseInHand: true })
     }
     if (!authorized) {
       return res.status(403).json({ error: 'Not authorized to update this lead' })
@@ -23149,7 +23256,7 @@ router.get('/activity', authMiddleware, async (req: any, res) => {
     let assignedAssessmentIds: string[] = []
     if (attorney) {
       const myLeads = await prisma.leadSubmission.findMany({
-        where: { assignedAttorneyId: attorney.id },
+        where: { assignedAttorneyId: attorney.id, routingLocked: true },
         select: { assessmentId: true },
       })
       assignedAssessmentIds = Array.from(new Set(myLeads.map((l) => l.assessmentId).filter(Boolean))) as string[]

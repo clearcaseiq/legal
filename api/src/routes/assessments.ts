@@ -17,7 +17,7 @@ import {
 } from '../lib/suggested-documents'
 import { emailVerifiedByAttorneyId } from '../lib/attorney-email-verified'
 import { optionalAuthMiddleware, authMiddleware, AuthRequest } from '../lib/auth'
-import { enforceAssessmentReadAccess } from '../lib/assessment-access'
+import { canWriteClaimantIntake, enforceAssessmentAccess, enforceAssessmentReadAccess, withoutClaimantContact } from '../lib/assessment-access'
 import { serializeCaseFacts, updateCaseFacts, type CaseFacts } from '../lib/case-facts'
 import { assignReferenceCode, ensureReferenceCode } from '../lib/case-reference'
 import { caseClaimHeader, createClaimToken, verifyClaimToken } from '../lib/claim-token'
@@ -38,7 +38,8 @@ import {
 } from '../lib/client-consent-guard'
 import { assessmentContactEmails, isTransferableCaseOwner } from '../lib/guest-case-adoption'
 import { findOrCreateIntakeUser } from '../lib/intake-account'
-import { plaintiffContextFromIntake } from '../lib/claimant-contact'
+import { plaintiffContextFromIntake, updateClaimantContact } from '../lib/claimant-contact'
+import { normalizeSmsConsentLocale, recordSmsConsent } from '../lib/sms-consent'
 import { analyzeCaseWithChatGPT, CaseAnalysisRequest } from '../services/chatgpt'
 import { startAssessmentRouting } from '../lib/assessment-routing'
 import { generateSceneImageForAssessment } from '../services/incident-scene'
@@ -337,19 +338,8 @@ router.post('/:id/damage-estimates', optionalAuthMiddleware, async (req: AuthReq
       })
     }
 
-    const current = await prisma.assessment.findUnique({ where: { id } })
-    if (!current) {
-      return res.status(404).json({ error: 'Assessment not found' })
-    }
-    if (current.userId && current.userId !== req.user?.id) {
-      const owner = await prisma.user.findUnique({
-        where: { id: current.userId },
-        select: { email: true },
-      })
-      if (!owner || !isGuestCaseUserEmail(owner.email)) {
-        return res.status(403).json({ error: 'Unauthorized to update this assessment' })
-      }
-    }
+    const writable = await canWriteClaimantIntake(id, req.user, req.get('x-case-claim'))
+    if (!writable.allowed) return res.status(writable.status || 403).json({ error: writable.message })
 
     const estimates = parsed.data
     const written = await updateCaseFacts({
@@ -426,16 +416,8 @@ router.post('/:id/treatment-status', optionalAuthMiddleware, async (req: AuthReq
       return res.status(400).json({ error: 'Invalid treatment status', details: parsed.error.flatten() })
     }
 
-    const current = await prisma.assessment.findUnique({ where: { id }, select: { id: true, userId: true } })
-    if (!current) return res.status(404).json({ error: 'Assessment not found' })
-    // Same ownership rule as damage estimates, including the guest-case
-    // tolerance for a claimant who has not created an account yet.
-    if (current.userId && current.userId !== req.user?.id) {
-      const owner = await prisma.user.findUnique({ where: { id: current.userId }, select: { email: true } })
-      if (!owner || !isGuestCaseUserEmail(owner.email)) {
-        return res.status(403).json({ error: 'Unauthorized to update this assessment' })
-      }
-    }
+    const writable = await canWriteClaimantIntake(id, req.user, req.get('x-case-claim'))
+    if (!writable.allowed) return res.status(writable.status || 403).json({ error: writable.message })
 
     const { stillTreating } = parsed.data
     await upsertMedicalStatus(
@@ -586,14 +568,14 @@ router.patch(
 router.get('/:id', optionalAuthMiddleware, async (req: AuthRequest, res) => {
   try {
     const id = req.params.id
-    const permitted = await enforceAssessmentReadAccess({
+    const access = await enforceAssessmentAccess({
       assessmentId: id,
       user: req.user,
       res,
       route: 'GET /assessments/:id',
       claimToken: caseClaimHeader(req.get('x-case-claim')),
     })
-    if (!permitted) return
+    if (!access.allowed) return
 
     const assessment = await prisma.assessment.findUnique({ 
       where: { id },
@@ -695,7 +677,7 @@ router.get('/:id', optionalAuthMiddleware, async (req: AuthRequest, res) => {
       status: assessment.status,
       caseStage: assessment.caseStage ?? null,
       closedAt: assessment.closedAt ?? null,
-      facts: JSON.parse(assessment.facts),
+      facts: access.idOnly ? withoutClaimantContact(JSON.parse(assessment.facts)) : JSON.parse(assessment.facts),
       created_at: assessment.createdAt,
       submittedForReview: !!assessment.leadSubmission,
       // `submittedForReview` is true from the moment a lead exists and never
@@ -1230,14 +1212,8 @@ router.put('/:id/evidence-notes', optionalAuthMiddleware, async (req: AuthReques
       },
     })
     if (!current) return res.status(404).json({ error: 'Assessment not found' })
-    // Same ownership rule as the claimant's other intake writes, including the
-    // guest-case tolerance for a claimant who has not created an account yet.
-    if (current.userId && current.userId !== req.user?.id) {
-      const owner = await prisma.user.findUnique({ where: { id: current.userId }, select: { email: true } })
-      if (!owner || !isGuestCaseUserEmail(owner.email)) {
-        return res.status(403).json({ error: 'Unauthorized to update this assessment' })
-      }
-    }
+    const writable = await canWriteClaimantIntake(id, req.user, req.get('x-case-claim'))
+    if (!writable.allowed) return res.status(writable.status || 403).json({ error: writable.message })
 
     const notes = parseEvidenceNotes(current.evidenceNotes)
     const previous = notes[category]?.note ?? ''
@@ -1573,6 +1549,75 @@ router.get('/', optionalAuthMiddleware, async (req: AuthRequest, res) => {
     }))
   } catch (error) {
     logger.error('Failed to list assessments', { error })
+    res.status(500).json({ error: 'Internal server error' })
+  }
+})
+
+const ResultsContact = z.object({
+  email: z.string().trim().max(254).optional(),
+  phone: z.string().trim().max(32).optional(),
+  smsConsent: z.object({ version: z.string().max(16), locale: z.string().max(8).optional() }).optional(),
+})
+
+/**
+ * Contact details for a claimant who skipped them at intake, asked for on the
+ * results page. Fill-only: a case id travels in links, so this never replaces
+ * an email or phone already on the case, and it answers only to the owner or
+ * the browser holding the case's claim token.
+ */
+router.post('/:id/contact', intakeLimiter, optionalAuthMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const id = req.params.id
+    const parsed = ResultsContact.safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid input' })
+
+    const assessment = await prisma.assessment.findUnique({ where: { id }, select: { userId: true, facts: true } })
+    if (!assessment) return res.status(404).json({ error: 'Assessment not found' })
+    const claimToken = caseClaimHeader(req.get('x-case-claim'))
+    const isOwner = !!req.user?.id && assessment.userId === req.user.id
+    if (!isOwner && !(claimToken && verifyClaimToken(claimToken) === id)) {
+      return res.status(403).json({ error: 'Not authorized' })
+    }
+
+    let facts: Record<string, any> = {}
+    try {
+      facts = JSON.parse(assessment.facts || '{}')
+    } catch {
+      facts = {}
+    }
+    const onFile = { ...plaintiffContextFromIntake(facts.intakeData), ...(facts.plaintiffContext || {}) }
+    const email = parsed.data.email || undefined
+    const phone = parsed.data.phone || undefined
+    if (!email && !phone) return res.status(400).json({ error: 'Enter an email or phone number' })
+    const patch = {
+      ...(email && !onFile.email ? { email } : {}),
+      ...(phone && !onFile.phone ? { phone } : {}),
+    }
+    const alreadyOnFile = [email && onFile.email ? 'email' : null, phone && onFile.phone ? 'phone' : null].filter(Boolean)
+    if (!Object.keys(patch).length) return res.json({ saved: [], alreadyOnFile })
+
+    const result = await updateClaimantContact({
+      assessmentId: id,
+      patch,
+      audit: { source: 'web', actor: { type: 'user', id: req.user?.id ?? null, label: req.user?.email ?? 'claimant (results page)' } },
+    })
+    if (!result.ok) return res.status(result.status).json({ error: result.message })
+
+    if (patch.phone && result.contact.phone && parsed.data.smsConsent) {
+      await recordSmsConsent({
+        phone: result.contact.phone,
+        version: parsed.data.smsConsent.version,
+        locale: normalizeSmsConsentLocale(parsed.data.smsConsent.locale),
+        source: 'results_contact',
+        userId: req.user?.id ?? null,
+        ipAddress: req.ip || null,
+        userAgent: req.get('user-agent') || null,
+      })
+    }
+
+    res.json({ saved: Object.keys(patch), alreadyOnFile })
+  } catch (error: any) {
+    logger.error('Failed to save results-page contact', { assessmentId: req.params.id, error: error?.message })
     res.status(500).json({ error: 'Internal server error' })
   }
 })
@@ -2113,7 +2158,8 @@ router.post('/:id/submit-for-review', optionalAuthMiddleware, async (req: AuthRe
 async function resolveRoutingDecider(
   assessmentId: string,
   user: { id: string } | undefined,
-  res: ExpressResponse
+  res: ExpressResponse,
+  claimToken?: string | null
 ): Promise<boolean> {
   const assessment = await prisma.assessment.findUnique({
     where: { id: assessmentId },
@@ -2127,13 +2173,20 @@ async function resolveRoutingDecider(
     res.status(user ? 403 : 401).json({ error: 'Not authorized to make routing decisions on this case' })
     return false
   }
+  // A submitted case's id has been shown to attorneys, so with no owner the
+  // decision needs the token held by the claimant's browser.
+  const token = claimToken?.trim()
+  if (!assessment.userId && (!token || verifyClaimToken(token) !== assessmentId)) {
+    res.status(401).json({ error: 'Sign in, or continue from the browser that sent this case' })
+    return false
+  }
   return true
 }
 
 // The attorneys we would contact next, held until the plaintiff approves them.
 router.get('/:id/routing/pending-batch', optionalAuthMiddleware, async (req: AuthRequest, res) => {
   try {
-    if (!(await resolveRoutingDecider(req.params.id, req.user, res))) return
+    if (!(await resolveRoutingDecider(req.params.id, req.user, res, req.get('x-case-claim')))) return
     const pending = await getPendingRankedBatch(req.params.id)
     res.json({ pending })
   } catch (error: any) {
@@ -2144,7 +2197,7 @@ router.get('/:id/routing/pending-batch', optionalAuthMiddleware, async (req: Aut
 
 router.post('/:id/routing/pending-batch/approve', optionalAuthMiddleware, async (req: AuthRequest, res) => {
   try {
-    if (!(await resolveRoutingDecider(req.params.id, req.user, res))) return
+    if (!(await resolveRoutingDecider(req.params.id, req.user, res, req.get('x-case-claim')))) return
     const approvedAttorneyIds = Array.isArray(req.body?.approvedAttorneyIds)
       ? (req.body.approvedAttorneyIds as unknown[]).filter((v): v is string => typeof v === 'string' && v.length > 0)
       : []
@@ -2165,7 +2218,7 @@ router.post('/:id/routing/pending-batch/approve', optionalAuthMiddleware, async 
 
 router.post('/:id/routing/pending-batch/decline', optionalAuthMiddleware, async (req: AuthRequest, res) => {
   try {
-    if (!(await resolveRoutingDecider(req.params.id, req.user, res))) return
+    if (!(await resolveRoutingDecider(req.params.id, req.user, res, req.get('x-case-claim')))) return
     const result = await declinePendingRankedBatch(req.params.id)
     if (!result.success) {
       return res.status(400).json({ error: result.error || 'Nothing is awaiting approval' })
@@ -2188,7 +2241,7 @@ router.post('/:id/routing/pending-batch/decline', optionalAuthMiddleware, async 
  */
 router.post('/:id/routing/authorization/withdraw', optionalAuthMiddleware, async (req: AuthRequest, res) => {
   try {
-    if (!(await resolveRoutingDecider(req.params.id, req.user, res))) return
+    if (!(await resolveRoutingDecider(req.params.id, req.user, res, req.get('x-case-claim')))) return
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 500) : null
     const result = await withdrawShareAuthorization({
       assessmentId: req.params.id,

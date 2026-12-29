@@ -2,7 +2,11 @@ import { type FormEvent, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, CalendarClock, CheckCircle2, Loader2 } from 'lucide-react'
 import SeoCiteEmbed from '../components/SeoCiteEmbed'
-import SolAuthorityCitations from '../components/SolAuthorityCitations'
+import SolAuthorityCitations, {
+  SOL_AUTHORITY_UNAVAILABLE,
+  type SolAuthorityCite,
+  type SolAuthorityStatus,
+} from '../components/SolAuthorityCitations'
 import { START_ASSESSMENT_HREF } from '../data/appRoutes'
 import { US_STATES, getStateName } from '../lib/constants'
 import { calculateSOL } from '../lib/api-plaintiff'
@@ -10,13 +14,7 @@ import { CA_SOL_CLAIM_OPTIONS, formatDisplayDate, statusLabel, type CaSolClaimTy
 
 type Status = 'ok' | 'warning' | 'critical' | 'expired'
 
-type SolCitation = {
-  citation: string
-  title?: string | null
-  url?: string | null
-  excerpt?: string | null
-  source?: string | null
-}
+type SolCitation = SolAuthorityCite
 
 type StateSolResult = {
   state: string
@@ -27,6 +25,7 @@ type StateSolResult = {
   status: Status
   note?: string
   citations?: SolCitation[]
+  authority: SolAuthorityStatus
 }
 
 const statusStyles: Record<Status, string> = {
@@ -99,6 +98,7 @@ export default function StateSolChecker() {
         status: statusFromDays(daysRemaining),
         note: data.rule?.notes || undefined,
         citations,
+        authority: data.authority ?? SOL_AUTHORITY_UNAVAILABLE,
       })
     } catch (err: any) {
       setResult(null)
@@ -216,9 +216,7 @@ export default function StateSolChecker() {
             </div>
           </div>
 
-          {result.citations && result.citations.length > 0 ? (
-            <SolAuthorityCitations citations={result.citations} />
-          ) : null}
+          <SolAuthorityCitations citations={result.citations ?? []} authority={result.authority} />
 
           {result.state === 'CA' && !embed && (
             <p className="text-sm text-slate-700 dark:text-slate-300">

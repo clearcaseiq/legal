@@ -1,4 +1,4 @@
-import { calculateSOL } from './solRules'
+import { calculateSOL, deadlineState, type DeadlineInput } from './deadline-engine'
 
 export type CaseDeadline = {
   key: string
@@ -9,17 +9,21 @@ export type CaseDeadline = {
 
 /**
  * Deadline calculation from the incident date. This is not a court docket
- * and it does not file anything. California government-claim timing is included
- * only when the case is marked as involving a public entity.
+ * and it does not file anything. Government-claim timing is included only when
+ * the case is marked as involving a public entity.
  */
 export function buildCaseDeadlines(input: {
   incidentDate: string
   venueState: string
   claimType: string
   publicEntity?: boolean
-  now?: Date
+  /** Discovery, death, birth and defendant facts, when the case records them. */
+  facts?: DeadlineInput
 }): CaseDeadline[] {
-  const sol = calculateSOL(input.incidentDate, { state: input.venueState }, input.claimType)
+  const sol = calculateSOL(input.incidentDate, { state: input.venueState }, input.claimType, {
+    ...input.facts,
+    ...(input.publicEntity ? { defendantType: 'government' as const } : {}),
+  })
   const deadlines: CaseDeadline[] = [
     {
       key: 'sol',
@@ -28,15 +32,13 @@ export function buildCaseDeadlines(input: {
       basis: sol.rule.notes || `${sol.rule.years} year limitation for this state and claim type.`,
     },
   ]
-  if (String(input.venueState || '').toUpperCase() === 'CA' && input.publicEntity) {
-    const due = new Date(input.incidentDate)
-    if (Number.isNaN(due.getTime())) throw new Error('Incident date is not a valid date.')
-    due.setUTCMonth(due.getUTCMonth() + 6)
+  if (sol.governmentClaim) {
+    const california = deadlineState(input.venueState) === 'CA'
     deadlines.push({
-      key: 'ca_government_claim',
-      label: 'California government claim',
-      dueAt: due.toISOString(),
-      basis: 'Cal. Gov. Code § 911.2 generally requires a written claim within six months of accrual. Confirm the defendant is a public entity and whether a later discovery rule applies.',
+      key: california ? 'ca_government_claim' : 'government_claim',
+      label: california ? 'California government claim' : 'Government claim notice',
+      dueAt: sol.governmentClaim.dueAt.toISOString(),
+      basis: `${sol.governmentClaim.basis} Confirm the defendant is a public entity and when the claim accrued.`,
     })
   }
   return deadlines

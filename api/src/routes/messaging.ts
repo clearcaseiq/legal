@@ -617,7 +617,7 @@ router.post('/chatbot', authMiddleware, async (req: AuthRequest, res) => {
 
     // Simple AI responses based on keywords
     const responses = {
-      'statute of limitations': 'The statute of limitations varies by state and case type. In California, personal injury cases generally have a 2-year statute of limitations from the date of injury.',
+      'statute of limitations': 'The statute of limitations varies by state, case type and who is at fault, and some claims against public entities are due within months. Please ask an attorney to confirm the deadline for your case as soon as you can.',
       'how much is my case worth': 'Case value depends on many factors including medical bills, lost wages, pain and suffering, and liability. Our AI assessment can provide an estimate based on similar cases.',
       'do I need a lawyer': 'If you\'ve been injured due to someone else\'s negligence, consulting with an attorney can help protect your rights and maximize your recovery.',
       'what documents do I need': 'Important documents include medical records, police reports, insurance correspondence, photos of injuries/damage, and wage statements.',

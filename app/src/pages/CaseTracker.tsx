@@ -5,6 +5,8 @@ import { formatCurrency, formatDate } from '../lib/formatters'
 import { formatClaimType } from '../lib/claimTypes'
 import PlaintiffCaseCommandCenter from '../components/PlaintiffCaseCommandCenter'
 import InfoDisclosure from '../components/InfoDisclosure'
+import { formatCalendarDate } from '../lib/calendarDate'
+import { customerNarrative } from '../lib/customerNarrative'
 import { useLanguage } from '../contexts/LanguageContext'
 import { 
   Calendar,
@@ -525,7 +527,7 @@ export default function CaseTracker({ embedded = false, onOpenCase }: CaseTracke
                             {facts.incident.date && (
                               <div className="flex">
                                 <span className="font-medium text-gray-700 w-24">{t('caseTracker.dateLabel')}</span>
-                                <span className="text-gray-900">{new Date(facts.incident.date).toLocaleDateString()}</span>
+                                <span className="text-gray-900">{formatCalendarDate(facts.incident.date, { year: 'numeric', month: 'numeric', day: 'numeric' })}</span>
                               </div>
                             )}
                             {facts.incident.location && (
@@ -534,10 +536,10 @@ export default function CaseTracker({ embedded = false, onOpenCase }: CaseTracke
                                 <span className="text-gray-900">{facts.incident.location}</span>
                               </div>
                             )}
-                            {facts.incident.narrative && (
+                            {customerNarrative(facts) && (
                               <div>
                                 <span className="font-medium text-gray-700 block mb-1">{t('caseTracker.narrativeLabel')}</span>
-                                <p className="text-gray-900">{facts.incident.narrative}</p>
+                                <p className="text-gray-900">{customerNarrative(facts)}</p>
                               </div>
                             )}
                             {facts.incident.parties && facts.incident.parties.length > 0 && (

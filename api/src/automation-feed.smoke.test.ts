@@ -169,6 +169,7 @@ describe('Automation feed + audit (smoke / UX regression)', () => {
       assessmentId: 'asm-1',
       assignedAttorneyId: 'attorney-record-1',
       assignmentType: 'exclusive',
+      routingLocked: true,
     } as any)
     vi.mocked(prisma.introduction.findFirst).mockResolvedValue(null)
     vi.mocked(prisma.ethicalWall.findFirst).mockResolvedValue(null)
@@ -224,6 +225,7 @@ describe('Automation feed + audit (smoke / UX regression)', () => {
       assessmentId: 'asm-1',
       assignedAttorneyId: 'attorney-record-1',
       assignmentType: 'exclusive',
+      routingLocked: true,
     } as any)
     vi.mocked(prisma.introduction.findFirst).mockResolvedValue(null)
     vi.mocked(prisma.ethicalWall.findFirst).mockResolvedValue(null)

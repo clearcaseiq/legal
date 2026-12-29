@@ -2,27 +2,34 @@ import { type FormEvent, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, CalendarClock, CheckCircle2, ShieldAlert } from 'lucide-react'
 import SeoCiteEmbed from '../components/SeoCiteEmbed'
-import SolAuthorityCitations from '../components/SolAuthorityCitations'
+import SolAuthorityCitations, {
+  SOL_AUTHORITY_UNAVAILABLE,
+  type SolAuthorityCite,
+  type SolAuthorityStatus,
+} from '../components/SolAuthorityCitations'
 import { START_ASSESSMENT_HREF } from '../data/appRoutes'
 import { calculateSOL } from '../lib/api-plaintiff'
 import {
   CA_SOL_CLAIM_OPTIONS,
-  computeCaliforniaSol,
   formatDisplayDate,
   statusLabel,
+  windowStatus,
   type CaSolClaimType,
-  type PublicSolResult,
+  type SolWindowStatus,
 } from '../lib/publicCaSol'
 
-type SolCitation = {
-  citation: string
-  title?: string | null
-  url?: string | null
-  excerpt?: string | null
-  source?: string | null
+type SolCitation = SolAuthorityCite
+
+type CheckerResult = {
+  claimLabel: string
+  ruleNote?: string
+  years: number
+  filingDeadline: Date
+  daysRemaining: number
+  government: { deadline: Date; daysRemaining: number } | null
 }
 
-const statusStyles: Record<PublicSolResult['status'], string> = {
+const statusStyles: Record<SolWindowStatus, string> = {
   ok: 'border-emerald-200 bg-emerald-50 text-emerald-900',
   warning: 'border-amber-200 bg-amber-50 text-amber-950',
   critical: 'border-orange-200 bg-orange-50 text-orange-950',
@@ -36,31 +43,46 @@ export default function CaliforniaSolChecker() {
   const [incidentDate, setIncidentDate] = useState('')
   const [claimType, setClaimType] = useState<CaSolClaimType>('auto')
   const [againstGovernment, setAgainstGovernment] = useState(false)
-  const [result, setResult] = useState<PublicSolResult | null>(null)
+  const [result, setResult] = useState<CheckerResult | null>(null)
   const [citations, setCitations] = useState<SolCitation[]>([])
+  const [authority, setAuthority] = useState<SolAuthorityStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const maxDate = useMemo(() => new Date().toISOString().slice(0, 10), [])
 
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault()
-    const computed = computeCaliforniaSol({ incidentDate, claimType, againstGovernment })
-    if ('error' in computed) {
-      setResult(null)
-      setCitations([])
-      setError(computed.error)
-      return
-    }
     setError(null)
-    setResult(computed)
+    setResult(null)
     try {
-      const data = await calculateSOL(incidentDate, { state: 'CA' }, claimType)
+      const data = await calculateSOL(
+        incidentDate,
+        { state: 'CA' },
+        claimType,
+        againstGovernment ? { defendantType: 'government' } : {},
+      )
+      const option = CA_SOL_CLAIM_OPTIONS.find((row) => row.value === claimType)
+      setResult({
+        claimLabel: option?.label ?? 'Injury claim',
+        ruleNote: option?.note,
+        years: data.rule.years,
+        filingDeadline: new Date(data.expiresAt),
+        daysRemaining: data.daysRemaining,
+        government: data.governmentClaim
+          ? { deadline: new Date(data.governmentClaim.dueAt), daysRemaining: data.governmentClaim.daysRemaining }
+          : null,
+      })
       const cites = Array.isArray(data?.citations)
         ? (data.citations as SolCitation[]).filter((c) => c?.citation)
         : []
       setCitations(cites)
-    } catch {
+      setAuthority(data?.authority ?? SOL_AUTHORITY_UNAVAILABLE)
+    } catch (err: any) {
+      // No date is better than one the browser made up.
+      setResult(null)
       setCitations([])
+      setAuthority(null)
+      setError(err?.response?.data?.error || 'We could not calculate a deadline. Try again, and talk to an attorney promptly.')
     }
   }
 
@@ -155,7 +177,7 @@ export default function CaliforniaSolChecker() {
 
       {result && (
         <div className="space-y-4">
-          <div className={`rounded-2xl border p-5 ${statusStyles[result.status]}`}>
+          <div className={`rounded-2xl border p-5 ${statusStyles[windowStatus(result.daysRemaining)]}`}>
             <div className="flex items-start gap-3">
               <CalendarClock className="mt-0.5 h-5 w-5 shrink-0" aria-hidden />
               <div>
@@ -166,7 +188,7 @@ export default function CaliforniaSolChecker() {
                   the incident date → deadline around <strong>{formatDisplayDate(result.filingDeadline)}</strong>.
                 </p>
                 <p className="mt-1 text-sm font-medium">
-                  {statusLabel(result.status)}
+                  {statusLabel(windowStatus(result.daysRemaining))}
                   {result.daysRemaining >= 0
                     ? ` · ${result.daysRemaining.toLocaleString()} day${result.daysRemaining === 1 ? '' : 's'} remaining (estimate)`
                     : ` · ${Math.abs(result.daysRemaining).toLocaleString()} days past the general estimate`}
@@ -176,10 +198,10 @@ export default function CaliforniaSolChecker() {
             </div>
           </div>
 
-          {citations.length > 0 ? <SolAuthorityCitations citations={citations} /> : null}
+          <SolAuthorityCitations citations={citations} authority={authority} />
 
-          {result.governmentDeadline && result.governmentStatus && result.governmentDaysRemaining != null && (
-            <div className={`rounded-2xl border p-5 ${statusStyles[result.governmentStatus]}`}>
+          {result.government && (
+            <div className={`rounded-2xl border p-5 ${statusStyles[windowStatus(result.government.daysRemaining)]}`}>
               <div className="flex items-start gap-3">
                 <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0" aria-hidden />
                 <div>
@@ -187,13 +209,13 @@ export default function CaliforniaSolChecker() {
                   <h2 className="mt-1 text-lg font-semibold">Earlier government clock</h2>
                   <p className="mt-2 text-sm">
                     Educational estimate: about six months from the incident → around{' '}
-                    <strong>{formatDisplayDate(result.governmentDeadline)}</strong>.
+                    <strong>{formatDisplayDate(result.government.deadline)}</strong>.
                   </p>
                   <p className="mt-1 text-sm font-medium">
-                    {statusLabel(result.governmentStatus)}
-                    {result.governmentDaysRemaining >= 0
-                      ? ` · ${result.governmentDaysRemaining.toLocaleString()} days remaining (estimate)`
-                      : ` · ${Math.abs(result.governmentDaysRemaining).toLocaleString()} days past the estimate`}
+                    {statusLabel(windowStatus(result.government.daysRemaining))}
+                    {result.government.daysRemaining >= 0
+                      ? ` · ${result.government.daysRemaining.toLocaleString()} days remaining (estimate)`
+                      : ` · ${Math.abs(result.government.daysRemaining).toLocaleString()} days past the estimate`}
                   </p>
                 </div>
               </div>

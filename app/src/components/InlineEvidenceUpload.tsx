@@ -678,10 +678,10 @@ export default function InlineEvidenceUpload({
   // Process evidence file
   const processFile = async (fileId: string) => {
     try {
-      // Guests too: the endpoint accepts a guest-owned file without a token, and
-      // processing is where a document's text is checked against its section.
+      // Guests too, with the case's claim token: processing is where a
+      // document's text is checked against its section.
       setProcessingFiles(prev => new Set(prev).add(fileId))
-      await processEvidenceFile(fileId)
+      await processEvidenceFile(fileId, assessmentId)
       const refreshed = await loadFiles()
       const processed = refreshed?.find((f) => f.id === fileId)
       const mismatch = identityMismatch(processed)
@@ -989,7 +989,7 @@ export default function InlineEvidenceUpload({
 
     // Server files - call API then update state
     try {
-      await deleteEvidenceFile(fileId)
+      await deleteEvidenceFile(fileId, assessmentId)
       removeFromState()
     } catch (error) {
       console.error('Failed to delete file:', error)

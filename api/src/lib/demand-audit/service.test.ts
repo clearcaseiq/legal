@@ -85,7 +85,7 @@ vi.mock('../evidence-processing', () => ({ resolveEvidencePath: (p: string) => p
 vi.mock('../object-storage', () => ({ ensureLocalCopy: async () => false }))
 vi.mock('../ai-run', () => ({ recordAiRun: async () => null }))
 vi.mock('../llm-prompt-sanitize', () => ({ llmAllowPhi: () => true }))
-vi.mock('../solRules', () => ({ deriveSOLStatusFromFacts: () => ({ status: 'ok' }) }))
+vi.mock('../deadline-engine', () => ({ deriveSOLStatusFromFacts: () => ({ status: 'ok' }) }))
 vi.mock('../llm-client', () => ({
   LLM_CHAT_MODEL: 'test-model',
   getLlmChatClient: () => ({

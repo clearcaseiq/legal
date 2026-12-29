@@ -161,16 +161,24 @@ export function foldSolEvents(events: SolEvent[]): SolLifecycle {
  */
 export function solDeadlineEntry(
   life: SolLifecycle,
-  rules: { status: string; expiresAt?: Date | null; daysRemaining?: number | null; rule?: { notes?: string | null } | null },
+  rules: {
+    status: string
+    expiresAt?: Date | null
+    earliestAt?: Date | null
+    daysRemaining?: number | null
+    rule?: { notes?: string | null } | null
+  },
   now = new Date(),
-): { dueDate: Date; daysRemaining: number; note: string | null } | null {
+): { dueDate: Date; daysRemaining: number; note: string | null; attorneyDated: boolean } | null {
   if (life.stage === 'filed' || life.stage === 'resolved') return null
   const attorneyDate = life.dateSource === 'verified' || life.dateSource === 'corrected' ? life.effectiveDate : null
-  const dueDate = attorneyDate ?? (rules.status !== 'unknown' ? rules.expiresAt ?? null : null)
+  const rulesDate = rules.status !== 'unknown' ? docketDate(rules) : null
+  const dueDate = attorneyDate ?? rulesDate
   if (!dueDate) return null
-  const daysRemaining = attorneyDate
-    ? Math.ceil((attorneyDate.getTime() - now.getTime()) / 86_400_000)
-    : rules.daysRemaining ?? Math.ceil((dueDate.getTime() - now.getTime()) / 86_400_000)
+  const daysRemaining =
+    !attorneyDate && rules.expiresAt && dueDate.getTime() === rules.expiresAt.getTime() && rules.daysRemaining != null
+      ? rules.daysRemaining
+      : Math.ceil((dueDate.getTime() - now.getTime()) / 86_400_000)
   const note = life.reportedOutcome
     ? `${life.reportedOutcome.kind === 'filed' ? 'Suit filed' : 'Claim resolved'} reported by ${life.reportedOutcome.by || 'staff'}; an attorney must confirm before the deadline is retired.`
     : life.needsReverification
@@ -178,7 +186,14 @@ export function solDeadlineEntry(
       : attorneyDate
         ? `${life.dateSource === 'corrected' ? 'Corrected' : 'Verified'} by ${life.verified?.by || 'attorney'}`
         : rules.rule?.notes || null
-  return { dueDate, daysRemaining, note }
+  return { dueDate, daysRemaining, note, attorneyDated: Boolean(attorneyDate) }
+}
+
+/** The rules' date to docket: the earliest plausible reading, so an attorney only ever moves it later. */
+export function docketDate(rules: { expiresAt?: Date | null; earliestAt?: Date | null }): Date | null {
+  const { expiresAt, earliestAt } = rules
+  if (earliestAt && (!expiresAt || earliestAt < expiresAt)) return earliestAt
+  return expiresAt ?? null
 }
 
 /**
@@ -247,15 +262,17 @@ export async function syncSolCalculation(assessmentId: string): Promise<SolLifec
     venueState: assessment.venueState,
     venueCounty: (assessment as any).venueCounty,
   })
-  if (!derived.expiresAt || day(derived.expiresAt) === day(state.calculatedDate)) return state
+  const calculated = docketDate(derived)
+  if (!calculated || day(calculated) === day(state.calculatedDate)) return state
   const event = await recordSolEvent(assessmentId, {
     kind: 'calculated',
-    solDate: derived.expiresAt,
+    solDate: calculated,
     previousSolDate: state.calculatedDate,
     basis: JSON.stringify({
       state: assessment.venueState,
       claimType: assessment.claimType,
       years: derived.rule?.years ?? null,
+      latestReading: derived.expiresAt && derived.expiresAt.getTime() !== calculated.getTime() ? derived.expiresAt.toISOString() : null,
       appliedDateType: derived.appliedDateType ?? null,
       ruleNotes: derived.rule?.notes ?? null,
     }),

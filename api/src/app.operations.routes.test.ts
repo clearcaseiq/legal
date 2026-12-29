@@ -2963,7 +2963,8 @@ describe('HTTP operations regressions', () => {
         // no attorney, and "shared" is the default, so it matched every
         // un-accepted lead in the table for every caller.
         OR: [
-          { assignedAttorneyId: 'attorney-record-1' },
+          // Routing assigns the lead at offer time; assignment counts once the case is locked.
+          { assignedAttorneyId: 'attorney-record-1', routingLocked: true },
           {
             assessment: {
               introductions: { some: { attorneyId: 'attorney-record-1', status: { notIn: ['EXPIRED', 'DECLINED', 'TRANSFERRED'] } } },
@@ -3216,7 +3217,8 @@ describe('HTTP operations regressions', () => {
     expect(where.OR).toContainEqual({
       assessment: { introductions: { some: { attorneyId: 'attorney-record-1', status: 'ACCEPTED' } } },
     })
-    expect(where.OR).toContainEqual({ assignedAttorneyId: 'attorney-record-1' })
+    // Nor is the assignment routing writes with the offer, until acceptance locks the case.
+    expect(where.OR).toContainEqual({ assignedAttorneyId: 'attorney-record-1', routingLocked: true })
 
     // Status still narrows to the engaged caseload (CP-426).
     expect(where.status).toEqual({ in: ['accepted', 'contacted', 'consulted', 'retained'] })
@@ -4021,6 +4023,7 @@ describe('HTTP operations regressions', () => {
       assessmentId: 'asm-1',
       assignmentType: 'shared',
       assignedAttorneyId: null,
+      routingLocked: true,
     } as any)
     vi.mocked((prisma as any).firmMember.findFirst).mockResolvedValue({
       id: 'fm-1',

@@ -208,6 +208,8 @@ async function loadGroundedContext(assessmentId: string, caseData: CaseAnalysisR
 
   const { normalizeJurisdictionCode } = await import('../lib/legal-grounding')
   const jurisdiction = normalizeJurisdictionCode(caseData.venue.state)
+  // An unfiltered search would ground the analysis in another state's law.
+  if (!jurisdiction) return null
   const response = await searchGroundedLegalContext({
     query,
     filters: {

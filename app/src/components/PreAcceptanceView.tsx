@@ -3,6 +3,8 @@
  * Answers: Is this case worth my time? What's the likely value? What evidence exists?
  */
 
+import LegalVerificationNotice from './LegalVerificationNotice'
+import type { LegalVerification } from '../lib/legalVerification'
 import { useEffect, useRef, useState } from 'react'
 import { formatCurrency, formatPercentage } from '../lib/formatters'
 import { useLeadTimeline } from '../hooks/useLeadTimeline'
@@ -242,7 +244,12 @@ export default function PreAcceptanceView({
     .filter(Boolean)
     .slice(0, 6)
   const statute = selectedLead?.statuteOfLimitations as
-    | { status: 'ok' | 'expiring_soon' | 'expired' | 'unknown'; expiresAt?: string; daysRemaining?: number | null }
+    | {
+        status: 'ok' | 'expiring_soon' | 'expired' | 'unknown'
+        expiresAt?: string
+        daysRemaining?: number | null
+        verification?: LegalVerification
+      }
     | null
     | undefined
   const statuteDate = statute?.expiresAt
@@ -567,6 +574,12 @@ export default function PreAcceptanceView({
             <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Filing deadline</span>
             <p className={`font-semibold ${statuteTone}`}>{statuteLabel}</p>
           </div>
+          <LegalVerificationNotice
+            verification={statute?.verification}
+            audience="attorney"
+            compact
+            className="sm:col-span-2"
+          />
           <div className="sm:col-span-2">
             <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Reported injuries</span>
             <p className="font-semibold capitalize text-gray-900">
