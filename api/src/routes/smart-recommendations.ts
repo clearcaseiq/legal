@@ -4,6 +4,7 @@ import { logger } from '../lib/logger'
 import { z } from 'zod'
 import { authMiddleware, optionalAuthMiddleware, AuthRequest } from '../lib/auth'
 import { caseTypeMatches } from '../lib/case-type-match'
+import { caseSeverityLevel, meetsMinimumSeverity } from '../lib/case-severity-level'
 
 const router = Router()
 
@@ -252,12 +253,10 @@ async function generateSmartRecommendations(facts: any, preferences?: any) {
     }
     
     // 2. Check minimum injury severity
-    if (attorneyProfile?.minInjurySeverity !== null && attorneyProfile?.minInjurySeverity !== undefined) {
-      const caseSeverity = facts.severity || 0 // Get from facts if available
-      if (caseSeverity < attorneyProfile.minInjurySeverity) {
-        rejectReasons.push(`Case severity ${caseSeverity} below minimum ${attorneyProfile.minInjurySeverity}`)
-        return { attorney, score: -1000, reasons: [], rejectReasons }
-      }
+    const severityCheck = meetsMinimumSeverity(caseSeverityLevel(facts), attorneyProfile?.minInjurySeverity)
+    if (!severityCheck.eligible) {
+      rejectReasons.push(severityCheck.reason!)
+      return { attorney, score: -1000, reasons: [], rejectReasons }
     }
     
     // 3. Check damages range

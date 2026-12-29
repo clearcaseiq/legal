@@ -145,9 +145,51 @@ describe('checkAttorneyEligibility', () => {
     )
     expect(r.eligible).toBe(false)
   })
+
+  describe('minimum injury severity, on the facts the intake actually writes', () => {
+    const withMinimum = (min: number) => attorney({ attorneyProfile: { ...profile([{ state: 'CA' }]), minInjurySeverity: min } })
+    const intakeCase = (injuries: unknown[], extra: Record<string, unknown> = {}): CaseForRouting => ({
+      ...caAutoCase,
+      facts: { claimType: 'auto', injuries, ...extra },
+    })
+
+    it('keeps an attorney with minimum 3 on a claimant-reported serious injury', async () => {
+      const r = await checkAttorneyEligibility(withMinimum(3), intakeCase([{ description: 'serious', diagnoses: [] }]))
+      expect(r.eligible).toBe(true)
+    })
+
+    it('excludes below the minimum and says why', async () => {
+      const r = await checkAttorneyEligibility(withMinimum(3), intakeCase([{ description: 'minor', diagnoses: [] }]))
+      expect(r).toEqual({ eligible: false, reason: 'Case severity 1 (self reported) below minimum 3' })
+    })
+
+    it('does not exclude on unknown severity', async () => {
+      const r = await checkAttorneyEligibility(withMinimum(4), intakeCase([]))
+      expect(r.eligible).toBe(true)
+    })
+
+    it('uses record codes over the claimant answer', async () => {
+      const r = await checkAttorneyEligibility(
+        withMinimum(3),
+        intakeCase([{ description: 'minor', diagnoses: [] }], { clinical: { icdCodes: ['S52.501A'], cptCodes: [] } }),
+      )
+      expect(r.eligible).toBe(true)
+    })
+  })
 })
 
 describe('calculateMatchScore', () => {
+  it('gives unknown severity half credit against a minimum, not zero', () => {
+    const min3 = attorney({ attorneyProfile: { ...profile([{ state: 'CA' }]), minInjurySeverity: 3 } })
+    const fit = (injuries: unknown[]) =>
+      calculateMatchScore(min3, { ...caAutoCase, facts: { claimType: 'auto', injuries } }).fitScore
+    const known = fit([{ description: 'serious' }])
+    const unknown = fit([])
+    const below = fit([{ description: 'minor' }])
+    expect(known).toBeGreaterThan(unknown)
+    expect(unknown).toBeGreaterThan(below)
+  })
+
   it('returns bounded overall score', () => {
     const s = calculateMatchScore(attorney(), caAutoCase)
     expect(s.overall).toBeGreaterThanOrEqual(0)

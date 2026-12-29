@@ -1,6 +1,7 @@
 import { prisma } from './prisma'
 import { logger } from './logger'
 import { caseTypeMatches, coversClaimType, toClaimType } from './case-type-match'
+import { caseSeverityLevel, meetsMinimumSeverity } from './case-severity-level'
 
 /**
  * Step 0: Hard Eligibility Filter
@@ -177,19 +178,9 @@ export async function checkAttorneyEligibility(
 
   // 5. Must not exclude based on severity/tier
   // Check minimum injury severity if set
-  if (attorney.attorneyProfile.minInjurySeverity !== null && 
-      attorney.attorneyProfile.minInjurySeverity !== undefined) {
-    // Try to get severity from case facts
-    const caseSeverity = caseData.facts?.severity || 
-                         caseData.facts?.injuries?.[0]?.severity || 
-                         0
-
-    if (caseSeverity < attorney.attorneyProfile.minInjurySeverity) {
-      return { 
-        eligible: false, 
-        reason: `Case severity ${caseSeverity} below minimum ${attorney.attorneyProfile.minInjurySeverity}` 
-      }
-    }
+  const severityCheck = meetsMinimumSeverity(caseSeverityLevel(caseData.facts), attorney.attorneyProfile.minInjurySeverity)
+  if (!severityCheck.eligible) {
+    return { eligible: false, reason: severityCheck.reason }
   }
 
   // Check damages range if set
@@ -781,9 +772,7 @@ function calculateFitScore(
                         caseData.facts?.damages?.med_charges ||
                         0
 
-  const caseSeverity = caseData.facts?.severity ||
-                      caseData.facts?.injuries?.[0]?.severity ||
-                      0
+  const caseSeverity = caseSeverityLevel(caseData.facts).level
 
   // Determine case tier based on value (simplified - could use full classifier)
   let caseTier = 1
@@ -830,8 +819,11 @@ function calculateFitScore(
 
     // Severity fit
     let severityFit = 1.0
-    if (minInjurySeverity !== null) {
-      if (caseSeverity >= minInjurySeverity) {
+    if (minInjurySeverity !== null && minInjurySeverity !== undefined && minInjurySeverity > 0) {
+      if (caseSeverity === null) {
+        // Unknown is not the same as below the minimum: half credit, not zero.
+        severityFit = 0.5
+      } else if (caseSeverity >= minInjurySeverity) {
         severityFit = 1.0
       } else {
         // Severity too low
