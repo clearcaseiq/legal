@@ -2,7 +2,7 @@
  * ClearCaseIQ three-screen claimant intake with conditional incident questions.
  */
 import LegalVerificationNotice from '../components/LegalVerificationNotice'
-import { Fragment, useCallback, useMemo, useState, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { nameTokens, storedPlaintiffName } from '../lib/documentNameCheck'
@@ -858,22 +858,6 @@ function SectionHeader({ title, helper }: {
   )
 }
 
-const PHONE_QUERY = '(max-width: 639px)'
-
-/** True below Tailwind's `sm` breakpoint; tracks resizes and rotation. */
-function useIsPhone(): boolean {
-  const [isPhone, setIsPhone] = useState(() => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(PHONE_QUERY).matches)
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-    const query = window.matchMedia(PHONE_QUERY)
-    const update = () => setIsPhone(query.matches)
-    update()
-    query.addEventListener?.('change', update)
-    return () => query.removeEventListener?.('change', update)
-  }, [])
-  return isPhone
-}
-
 /** Marks a question the claimant must answer to continue. */
 function RequiredTag({ label, missing = false }: { label: string; missing?: boolean }) {
   return (
@@ -1297,18 +1281,9 @@ export default function IntakeWizardQuick() {
   // question rather than on a screen of its own. Kept outside the draft so
   // "Start over" and ?fresh=1 do not nag a returning claimant, and so no answer
   // can be given before it is ticked.
-  // Whether the "what kind of incident was it?" panel is showing. Opened by
-  // picking a type that has subtypes, and by re-picking one to change the answer.
-  const [subtypePanelOpen, setSubtypePanelOpen] = useState(false)
-  const isPhone = useIsPhone()
-  // The option just picked, held for the moment between the click and the panel
-  // collapsing so the choice can be confirmed on screen.
-  const [subtypeConfirming, setSubtypeConfirming] = useState<string | null>(null)
-  const collapseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const validateAndNextRef = useRef<() => void>(() => {})
   const submitReportRef = useRef<() => Promise<void>>(async () => {})
   const resumeContactActionRef = useRef<() => void>(() => {})
-  useEffect(() => () => { if (collapseTimerRef.current) clearTimeout(collapseTimerRef.current) }, [])
   const [returnToReviewFromStep, setReturnToReviewFromStep] = useState<Step | null>(null)
   const [customDate, setCustomDate] = useState('')
   const [detectedLocation, setDetectedLocation] = useState<{ city: string; county: string; state: string } | null>(null)
@@ -1542,7 +1517,6 @@ export default function IntakeWizardQuick() {
           incidentSubtype: preset.incidentSubtype,
           branch: {},
         }))
-        setSubtypePanelOpen(!preset.incidentSubtype && hasIncidentSubtypes(preset.injuryType))
       }
       // Drop the one-shot ?fresh flag so a later refresh mid-assessment doesn't
       // wipe the in-progress draft we start saving below.
@@ -1908,8 +1882,6 @@ export default function IntakeWizardQuick() {
     const t1 = setTimeout(scrollTop, 80)
     const t2 = setTimeout(scrollTop, 300)
     const t3 = setTimeout(scrollTop, 650)
-    setSubtypePanelOpen(false)
-    setSubtypeConfirming(null)
     return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3) }
   }, [currentStep])
 
@@ -2744,11 +2716,9 @@ export default function IntakeWizardQuick() {
       if (INCIDENT_SUBTYPE_FREE_TEXT.has(formData.injuryType)) {
         if (!formData.otherInjuryDescription.trim()) {
           err.incidentSubtype = tx('subtype_required_describe')
-          setSubtypePanelOpen(true)
         }
       } else if (!formData.incidentSubtype) {
         err.incidentSubtype = tx('subtype_required')
-        setSubtypePanelOpen(true)
       }
     }
     if (currentStep === 'injury_type') {
@@ -4074,138 +4044,19 @@ export default function IntakeWizardQuick() {
 
   const subtypeOptions = getIncidentSubtypes(formData.injuryType)
   const isFreeTextSubtype = INCIDENT_SUBTYPE_FREE_TEXT.has(formData.injuryType)
-  const selectedSubtype = subtypeOptions.find((option) => option.value === formData.incidentSubtype)
-  const selectedSubtypeLabel = selectedSubtype
-    ? tx(selectedSubtype.labelKey)
-    : isFreeTextSubtype && formData.otherInjuryDescription.trim()
-      ? formData.otherInjuryDescription.trim()
-      : ''
 
-  const chooseSubtype = (value: string) => {
-    updateForm({ incidentSubtype: value })
-    setErrors(({ incidentSubtype: _cleared, ...rest }) => rest)
-    setSubtypeConfirming(value)
-    if (collapseTimerRef.current) clearTimeout(collapseTimerRef.current)
-    collapseTimerRef.current = setTimeout(() => {
-      setSubtypePanelOpen(false)
-      setSubtypeConfirming(null)
-      // The rest of step 1's required questions sit below, so carry the claimant to
-      // the first one still empty rather than advancing.
-      const fd = formDataRef.current
-      const targetId = !fd.incidentDate
-        ? 'intake-incident-basics'
-        : !(fd.venue.state && fd.venue.county?.trim())
-          ? 'intake-where'
-          : null
-      if (!targetId) return
-      // Closing the panel brings the other case-type cards back above the target;
-      // scrolling before that layout lands far past it on phones.
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      }))
-    }, 400)
-  }
-
-  /**
-   * The "what kind" question, opened in place under the row holding the type it
-   * belongs to so the eye never has to leave the card that was just picked.
-   *
-   * One layout at every width. It began as an inline panel on desktop and a
-   * bottom sheet on mobile, but once the options became chips the sheet was
-   * carrying no weight the inline panel could not — and a sheet reads as a modal
-   * interruption, which is the opposite of what a follow-up question is.
-   */
+  // Keep the follow-up in the form, including when revisiting a saved answer.
   const renderSubtypePicker = () => {
-    if (!subtypePanelOpen) return null
     if (subtypeOptions.length === 0 && !isFreeTextSubtype) return null
     const prompt = tx(INCIDENT_SUBTYPE_PROMPTS[formData.injuryType] || 'subtype_prompt_generic')
-    const selectedType = INJURY_TYPES.find((entry) => entry.value === formData.injuryType)
-    const primary = subtypeOptions.filter((option) => !option.secondary)
-
-    // Subtype options render as compact cards (icon inside a soft circle, label
-    // beneath, ring + check badge when chosen) so they read as a smaller echo of
-    // the primary incident tiles above rather than as a separate pill toolbar.
-    const chip = (option: (typeof subtypeOptions)[number], index: number, _muted = false) => {
-      const { value, labelKey, chipLabelKey, icon: OptionIcon } = option
-      const isChosen = formData.incidentSubtype === value
-      const isConfirming = subtypeConfirming === value
-      return (
-        <button
-          key={value}
-          type="button"
-          aria-pressed={isChosen}
-          onClick={() => chooseSubtype(value)}
-          style={{ animationDelay: `${Math.min(index, 8) * 25}ms` }}
-          className={`cc-option-rise relative flex w-[96px] shrink-0 flex-col items-center justify-start gap-2.5 rounded-2xl px-3 py-4 text-center transition-all duration-150 active:scale-[0.99] motion-reduce:transition-none sm:w-28 ${
-            isChosen
-              ? 'bg-brand-50 shadow-md ring-2 ring-brand-500 dark:bg-brand-950/40 dark:ring-brand-400'
-              : 'bg-white ring-1 ring-slate-200 hover:bg-slate-50 hover:ring-brand-300 dark:bg-slate-900/50 dark:ring-slate-700 dark:hover:bg-slate-900'
-          }`}
-        >
-          {isChosen && (
-            <span className="absolute -right-2 -top-2 flex h-6 w-6 items-center justify-center rounded-full bg-brand-600 shadow-sm ring-2 ring-white dark:ring-slate-900" aria-hidden>
-              <Check className="h-3.5 w-3.5 text-white" strokeWidth={3} />
-            </span>
-          )}
-          <span
-            className={`flex h-12 w-12 items-center justify-center rounded-full sm:h-14 sm:w-14 ${
-              isChosen ? 'bg-brand-100 dark:bg-brand-900/50' : 'bg-slate-100 dark:bg-slate-800'
-            }`}
-          >
-            {isConfirming ? (
-              <Check className="h-6 w-6 text-brand-600 dark:text-brand-300" strokeWidth={3} aria-hidden />
-            ) : (
-              <OptionIcon
-                className={`h-6 w-6 ${isChosen ? 'text-brand-600 dark:text-brand-300' : 'text-slate-500 dark:text-slate-400'}`}
-                strokeWidth={1.9}
-                aria-hidden
-              />
-            )}
-          </span>
-          <span
-            className={`text-[13px] font-medium leading-tight sm:text-sm ${
-              isChosen ? 'text-brand-900 dark:text-brand-100' : 'text-slate-700 dark:text-slate-200'
-            }`}
-          >
-            {tx(chipLabelKey || labelKey)}
-          </span>
-        </button>
-      )
-    }
-
     return (
-      <div className="cc-panel-drop col-span-3 mt-5 rounded-2xl bg-slate-50/80 px-4 py-5 dark:bg-slate-800/40">
-        {/* Reads as a second question rather than a stray box: the answered part
-            is stated, ruled off, and the new question sits underneath it. */}
-        {/* Stack + center on narrow screens so "Choose another incident" isn't
-            pinned to the right edge (CP-543). Keep the side-by-side chip/button
-            layout from sm and up. */}
-        <div className="flex flex-col items-center gap-3 pb-4 sm:flex-row sm:items-center sm:justify-between">
-          <span className="inline-flex min-w-0 items-center gap-2 rounded-full border border-brand-100 bg-white py-1 pl-1 pr-3.5 shadow-sm dark:border-brand-800/60 dark:bg-slate-800/80">
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand-600 text-white shadow-sm">
-              <Check className="h-3.5 w-3.5" strokeWidth={3} aria-hidden />
-            </span>
-            <span className="truncate text-[13px] font-semibold text-slate-800 dark:text-slate-100">
-              {selectedType ? t(`intake.${selectedType.labelKey}`) : ''}
-            </span>
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setSubtypePanelOpen(false)
-              updateForm({ injuryType: '', claimType: '', incidentSubtype: '', otherInjuryDescription: '', branch: {} })
-            }}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-[11px] font-semibold text-slate-600 shadow-sm transition-all hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 hover:shadow sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-brand-200"
-          >
-            <CornerUpLeft className="h-3.5 w-3.5" aria-hidden />
-            {tx('subtype_chooseAnother')}
-          </button>
-        </div>
-        <div className="border-t border-slate-200/80 pt-5 dark:border-slate-700/70">
-          <p className="font-display text-[15px] font-semibold text-slate-900 dark:text-slate-100 sm:text-base">{prompt}</p>
-          <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">{tx('subtype_helper')}</p>
+      <div id="intake-subtype" className={layout.subtype} role="group" aria-labelledby="intake-subtype-label">
+          <h3 id="intake-subtype-label" className="text-[15px] font-semibold text-slate-900 dark:text-slate-100">{prompt}</h3>
+          <p id="intake-subtype-help" className="mt-0.5 text-xs leading-5 text-slate-500 dark:text-slate-400">{tx('subtype_helper')}</p>
           {isFreeTextSubtype ? (
             <textarea
+              aria-labelledby="intake-subtype-label"
+              aria-describedby="intake-subtype-help"
               value={formData.otherInjuryDescription}
               onChange={(e) => {
                 updateForm({ otherInjuryDescription: e.target.value })
@@ -4213,14 +4064,22 @@ export default function IntakeWizardQuick() {
               }}
               placeholder={tx('subtype_other_placeholder')}
               rows={3}
-              className="mt-4 w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-200 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-brand-500 dark:focus:ring-brand-800"
+              className="mt-2 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-200 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-brand-500 dark:focus:ring-brand-800"
             />
           ) : (
-            <div className="mt-5 flex flex-wrap justify-center gap-3 sm:gap-4">
-              {primary.map((option, index) => chip(option, index))}
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {subtypeOptions.filter(option => !option.secondary).map(({ value, chipLabelKey, labelKey }) => (
+                <button key={value} type="button" className={layout.subtypeChoice}
+                  aria-pressed={formData.incidentSubtype === value}
+                  onClick={() => {
+                    updateForm({ incidentSubtype: value })
+                    setErrors(({ incidentSubtype: _cleared, ...rest }) => rest)
+                  }}>
+                  {tx(chipLabelKey || labelKey)}
+                </button>
+              ))}
             </div>
           )}
-        </div>
       </div>
     )
   }
@@ -4232,47 +4091,28 @@ export default function IntakeWizardQuick() {
   const renderStepContent = (step: Step, part?: string): ReactNode => {
     switch (step) {
       case 'injury_type': {
-        const selectedIndex = INJURY_TYPES.findIndex((entry) => entry.value === formData.injuryType)
-        const columns = isPhone ? 2 : 3
-        // The follow-up question opens under the row holding the chosen tile
-        // rather than under the whole grid, so the answer and the question it
-        // raised stay next to each other. A tile in the last, short row puts the
-        // panel after the final tile.
-        const panelAfterIndex =
-          selectedIndex < 0
-            ? -1
-            : subtypePanelOpen
-              ? selectedIndex
-              : Math.min(Math.floor(selectedIndex / columns) * columns + columns - 1, INJURY_TYPES.length - 1)
         return (
           <div>
             <SectionHeader title={<>{t('intake.injuryType')}<RequiredTag label={tx('required_tag')} missing={missingRequired.incidentType} /></>} helper={t('intake.injuryTypeHelp')} />
-            <div className={`mt-3 grid gap-2 ${subtypePanelOpen && formData.injuryType ? 'grid-cols-1' : 'grid-cols-2 sm:grid-cols-3'}`}>
-              {INJURY_TYPES.map(({ value, labelKey, icon: Icon }, index) => {
-                if (subtypePanelOpen && formData.injuryType && value !== formData.injuryType) return null
-                return (
-                <Fragment key={value}>
+            <div data-intake-categories className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {INJURY_TYPES.map(({ value, labelKey, icon: Icon }) => (
                 <button
+                  key={value}
                   type="button"
                   aria-pressed={formData.injuryType === value}
+                  aria-controls={formData.injuryType === value && hasIncidentSubtypes(value) ? 'intake-subtype' : undefined}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={(e) => {
                     e.currentTarget.focus({ preventScroll: true })
-                    if (formData.injuryType === value) {
-                      if (hasIncidentSubtypes(value)) {
-                        setSubtypePanelOpen(true)
-                        return
-                      }
-                      updateForm({ injuryType: '', claimType: '', incidentSubtype: '', otherInjuryDescription: '', branch: {} })
-                      return
-                    }
+                    if (formData.injuryType === value) return
                     updateForm({
                       injuryType: value,
                       claimType: injuryTypeToClaimType(value),
                       incidentSubtype: '',
+                      otherInjuryDescription: '',
                       branch: {},
                     })
-                    setSubtypePanelOpen(hasIncidentSubtypes(value))
+                    setErrors(({ injuryType: _type, incidentSubtype: _subtype, ...rest }) => rest)
                   }}
                   className={`relative flex min-h-[3.25rem] min-w-0 items-center gap-2.5 rounded-xl border-[1.5px] px-3 py-2 text-left transition-colors focus-visible:ring-inset focus-visible:ring-offset-0 motion-reduce:transition-none ${
                     formData.injuryType === value
@@ -4289,11 +4129,6 @@ export default function IntakeWizardQuick() {
                     <span className="block text-[13px] font-semibold leading-tight text-gray-900 [overflow-wrap:anywhere] sm:text-sm dark:text-slate-100">
                       {t(`intake.${labelKey}`)}
                     </span>
-                    {formData.injuryType === value && selectedSubtypeLabel && (
-                      <span className="mt-0.5 block truncate text-[11px] font-medium leading-tight text-brand-700 dark:text-brand-300">
-                        {selectedSubtypeLabel}
-                      </span>
-                    )}
                   </span>
                   {formData.injuryType === value && (
                     <span className={layout.categoryCheck} aria-hidden>
@@ -4301,11 +4136,9 @@ export default function IntakeWizardQuick() {
                     </span>
                   )}
                 </button>
-                {index === panelAfterIndex && renderSubtypePicker()}
-                </Fragment>
-                )
-              })}
+              ))}
             </div>
+            {renderSubtypePicker()}
           </div>
         )
       }
@@ -7562,12 +7395,7 @@ export default function IntakeWizardQuick() {
           onClick={() => {
             setErrors({})
             if (currentStepIndex === 0) {
-              if (subtypePanelOpen) {
-                setSubtypePanelOpen(false)
-                updateForm({ injuryType: '', claimType: '', incidentSubtype: '', otherInjuryDescription: '', branch: {} })
-              } else {
-                navigate('/')
-              }
+              navigate('/')
               return
             }
             if (returnToReviewFromStep === currentStep) {
@@ -7577,7 +7405,7 @@ export default function IntakeWizardQuick() {
             }
             setCurrentStep(visibleSteps[currentStepIndex - 1].key)
           }}
-          className={`${currentStepIndex === 0 && !subtypePanelOpen ? 'hidden' : 'inline-flex'} min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition-colors hover:border-slate-400 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:px-5`}
+          className={`${currentStepIndex === 0 ? 'hidden' : 'inline-flex'} min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition-colors hover:border-slate-400 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:px-5`}
         >
           <ChevronLeft className="h-4 w-4" aria-hidden /> {t('common.back')}
         </button>
