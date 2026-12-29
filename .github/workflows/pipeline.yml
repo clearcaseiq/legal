@@ -98,6 +98,13 @@ jobs:
           src/lib/tagManager.test.ts
           src/lib/screenView.test.ts
 
+      - name: Claimant intake and contact consent (web)
+        run: >-
+          pnpm --filter caseiq-web exec vitest run
+          src/pages/IntakeWizardQuick.repro.test.tsx
+          src/pages/IntakeWizardQuick.captcha.test.tsx
+          src/lib/intakeQuickHelpers.test.ts
+
       # The mobile app is not covered by `pnpm build`, which skips it for having
       # no build script, so nothing else in this pipeline would notice it break.
       # It is the one client we cannot fix with a deploy - a broken build sits in

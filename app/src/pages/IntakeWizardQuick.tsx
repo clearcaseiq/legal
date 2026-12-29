@@ -1,8 +1,8 @@
 /**
- * ClearCaseIQ Universal + Branching 12-Screen Intake Flow
+ * ClearCaseIQ three-screen claimant intake with conditional incident questions.
  */
 import LegalVerificationNotice from '../components/LegalVerificationNotice'
-import { Fragment, useCallback, useMemo, useState, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { nameTokens, storedPlaintiffName } from '../lib/documentNameCheck'
@@ -20,8 +20,10 @@ import {
   type IncidentExtraction,
   type PlaintiffDocumentRequest,
 } from '../lib/api'
-import { ChevronRight, ChevronLeft, ChevronDown, Car, Footprints, HardHat, Stethoscope, HelpCircle, Check, X, MapPin, Building2, Camera, Video, FileText, Shield, Mail, Phone, DollarSign, Dog, Package, AlertTriangle, Droplets, CalendarDays, Hospital, Scissors, Ambulance, PersonStanding, Scan, Syringe, Pill, Lock, MessageSquare, Info, CheckCircle2, Save, ShieldCheck, Users, HeartPulse, Activity, Bone, CalendarClock, Ban, BedDouble, Moon, Dumbbell, Bike, Truck, User, Briefcase, Landmark, CornerUpLeft, Receipt, Wine, RotateCw, XCircle, Clock, UserX, Lightbulb, ClipboardCheck, Umbrella, Pencil, FolderOpen, Scale, Star, Sparkles, TrendingUp, Brain, Upload, CalendarCheck, History, Hand, CircleDot, type LucideIcon } from 'lucide-react'
+import { ChevronRight, ChevronLeft, ChevronDown, Car, Footprints, HardHat, Stethoscope, HelpCircle, Check, X, MapPin, Building2, Camera, Video, FileText, Shield, Mail, DollarSign, Dog, Package, AlertTriangle, Droplets, CalendarDays, Hospital, Scissors, Ambulance, PersonStanding, Scan, Syringe, Pill, Lock, MessageSquare, Info, CheckCircle2, Save, ShieldCheck, Users, HeartPulse, Activity, Bone, CalendarClock, Ban, BedDouble, Moon, Dumbbell, Bike, Truck, User, Briefcase, Landmark, CornerUpLeft, Receipt, Wine, RotateCw, XCircle, Clock, UserX, Lightbulb, ClipboardCheck, Umbrella, Pencil, FolderOpen, Scale, Star, Sparkles, TrendingUp, Brain, Upload, Hand, CircleDot, type LucideIcon } from 'lucide-react'
 import InlineEvidenceUpload from '../components/InlineEvidenceUpload'
+import IntakePrivacyDetails from '../components/IntakePrivacyDetails'
+import layout from './IntakeWizardQuick.module.css'
 import TurnstileWidget, { useTurnstile } from '../components/TurnstileWidget'
 import SuggestedDocumentsSection from '../components/SuggestedDocumentsSection'
 import DynamicInjuryCards from '../components/DynamicInjuryCards'
@@ -856,22 +858,6 @@ function SectionHeader({ title, helper }: {
   )
 }
 
-const PHONE_QUERY = '(max-width: 639px)'
-
-/** True below Tailwind's `sm` breakpoint; tracks resizes and rotation. */
-function useIsPhone(): boolean {
-  const [isPhone, setIsPhone] = useState(() => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(PHONE_QUERY).matches)
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-    const query = window.matchMedia(PHONE_QUERY)
-    const update = () => setIsPhone(query.matches)
-    update()
-    query.addEventListener?.('change', update)
-    return () => query.removeEventListener?.('change', update)
-  }, [])
-  return isPhone
-}
-
 /** Marks a question the claimant must answer to continue. */
 function RequiredTag({ label, missing = false }: { label: string; missing?: boolean }) {
   return (
@@ -916,33 +902,35 @@ function ChoiceTile({ selected, onClick, label, sub, ariaLabel }: {
  * estimate. Opens by itself when the claimant has already answered something in
  * it, so a resumed draft never hides their answers.
  */
-function OptionalSection({ title, hint, optionalLabel, defaultOpen = false, children }: {
+function OptionalSection({ title, hint, icon: Icon, optionalLabel, defaultOpen = false, children }: {
   title: string
   hint: string
+  icon: LucideIcon
   optionalLabel: string
   defaultOpen?: boolean
   children: ReactNode
 }) {
   const [open, setOpen] = useState(defaultOpen)
   return (
-    <section className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/60 dark:border-slate-600 dark:bg-slate-800/30">
+    <section className={layout.fold}>
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(value => !value)}
-        className="flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left transition-colors hover:bg-slate-100/70 dark:hover:bg-slate-800/60"
+        className={layout.foldButton}
       >
+        <Icon className="h-[19px] w-[19px] shrink-0 text-brand-700 dark:text-brand-300" aria-hidden />
         <span className="min-w-0">
-          <span className="flex flex-wrap items-center gap-2 font-display text-[15px] font-semibold leading-tight text-gray-900 dark:text-slate-100">
+          <span className="flex flex-wrap items-center gap-2 text-sm font-semibold leading-tight text-slate-900 dark:text-slate-100">
             {title}
-            <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold uppercase leading-none tracking-wide text-slate-600 dark:bg-slate-700 dark:text-slate-300">{optionalLabel}</span>
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{optionalLabel}</span>
           </span>
           <span className="mt-1 block text-xs leading-snug text-gray-500 dark:text-slate-400">{hint}</span>
         </span>
         <ChevronDown className={`h-5 w-5 shrink-0 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden />
       </button>
       {open && (
-        <div className="border-t border-dashed border-slate-300 px-4 pb-4 pt-4 dark:border-slate-600">
+        <div className="mx-3.5 border-t border-slate-200 py-3.5 dark:border-slate-700">
           {children}
         </div>
       )}
@@ -1135,7 +1123,6 @@ export default function IntakeWizardQuick() {
   const [contactDuplicate, setContactDuplicate] = useState<ContactDuplicateCheck | null>(null)
   const [contactCheckPending, setContactCheckPending] = useState(false)
   const confirmedIntakeContactRef = useRef<string | null>(null)
-  const [contactMethod, setContactMethod] = useState<'email' | 'phone'>('email')
   const [pendingEvidenceFiles, setPendingEvidenceFiles] = useState<Record<string, any[]>>({})
   const [evidenceReloadToken, setEvidenceReloadToken] = useState(0)
   // "Send documents" flow for the plaintiff document-upload page (CP-499).
@@ -1294,19 +1281,12 @@ export default function IntakeWizardQuick() {
   // question rather than on a screen of its own. Kept outside the draft so
   // "Start over" and ?fresh=1 do not nag a returning claimant, and so no answer
   // can be given before it is ticked.
-  // Whether the "what kind of incident was it?" panel is showing. Opened by
-  // picking a type that has subtypes, and by re-picking one to change the answer.
-  const [subtypePanelOpen, setSubtypePanelOpen] = useState(false)
-  const isPhone = useIsPhone()
-  const [dateInputFocused, setDateInputFocused] = useState(false)
-  // The option just picked, held for the moment between the click and the panel
-  // collapsing so the choice can be confirmed on screen.
-  const [subtypeConfirming, setSubtypeConfirming] = useState<string | null>(null)
-  const collapseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const validateAndNextRef = useRef<() => void>(() => {})
-  useEffect(() => () => { if (collapseTimerRef.current) clearTimeout(collapseTimerRef.current) }, [])
+  const submitReportRef = useRef<() => Promise<void>>(async () => {})
+  const resumeContactActionRef = useRef<() => void>(() => {})
   const [returnToReviewFromStep, setReturnToReviewFromStep] = useState<Step | null>(null)
   const [customDate, setCustomDate] = useState('')
+  const [partialIncidentMonth, setPartialIncidentMonth] = useState({ month: '', year: '' })
   const [detectedLocation, setDetectedLocation] = useState<{ city: string; county: string; state: string } | null>(null)
   const [locationAccepted, setLocationAccepted] = useState(false)
   // AI narrative extraction: status and last result.
@@ -1415,63 +1395,19 @@ export default function IntakeWizardQuick() {
   // still typing and overwrite that answer; this always holds the current one.
   const formDataRef = useRef(formData)
   formDataRef.current = formData
+  const activeIntakeStep = useRef<Step | null>(currentStep)
+  useEffect(() => {
+    activeIntakeStep.current = currentStep
+    return () => { activeIntakeStep.current = null }
+  }, [currentStep])
 
   const activeSteps = STEPS_V2
   const draftKey = 'intake_quick_draft_v2'
   const hiddenSteps = HIDDEN_STEPS_BY_INJURY[formData.injuryType] || []
   const visibleSteps = activeSteps.filter(s => !hiddenSteps.includes(s.key))
   const currentStepIndex = visibleSteps.findIndex(s => s.key === currentStep)
-  // Fraction (0..1) of the gating fields answered on a given step. Drives a
-  // progress bar that fills as the claimant types/selects rather than only
-  // jumping when they advance. Steps the user has already passed count as fully
-  // complete (they cleared validation to get here); steps ahead count as 0.
-  const stepFieldFraction = (stepKey: Step): number => {
-    switch (stepKey) {
-      case 'injury_type': {
-        const needsSubtype = !!formData.injuryType && hasIncidentSubtypes(formData.injuryType)
-        const subtypeOk = needsSubtype
-          ? (INCIDENT_SUBTYPE_FREE_TEXT.has(formData.injuryType)
-              ? !!formData.otherInjuryDescription.trim()
-              : !!formData.incidentSubtype)
-          : true
-        const preset = formData.incidentDatePreset
-        const dateOk = !!preset && (preset === 'custom' ? !!customDate : preset === 'month_year' ? !!formData.incidentDate : true)
-        const checks = [
-          !!formData.injuryType,
-          ...(needsSubtype ? [subtypeOk] : []),
-          dateOk,
-          !!formData.venue.state && !!formData.venue.county?.trim(),
-        ]
-        return checks.filter(Boolean).length / checks.length
-      }
-      case 'injury_severity': {
-        const checks = [!!formData.injurySeverity, formData.medicalTreatment.length > 0, !!formData.insuranceCoverage.medicalBillRange, !!formData.casePosture.faultBelief, !!formData.casePosture.attorneyStatus]
-        return checks.filter(Boolean).length / checks.length
-      }
-      case 'consent': {
-        const c = formData.consents || {}
-        const checks = [!!c.tos, !!c.privacy, !!c.ml_use]
-        return checks.filter(Boolean).length / checks.length
-      }
-      default:
-        return 0
-    }
-  }
-  const completedFraction = visibleSteps.reduce((sum, step, index) => {
-    if (index < currentStepIndex) return sum + 1
-    if (index === currentStepIndex) return sum + stepFieldFraction(step.key)
-    return sum
-  }, 0)
-  const progressPercent = currentStepIndex === visibleSteps.length - 1
-    // On the final step the claimant has answered every question; the only thing
-    // left is ticking the consent gate, which isn't a "question". Show a full bar
-    // so "Step N of N" doesn't read as still-incomplete (CP-569).
-    ? 100
-    : Math.max(
-        // Keep a little bar showing on step 1 even before anything is filled.
-        Math.round((currentStepIndex / visibleSteps.length) * 100) + 2,
-        Math.round((completedFraction / visibleSteps.length) * 100),
-      )
+  // The bar marks the screen position, not whether required fields are filled.
+  const progressPercent = (currentStepIndex + 1) / Math.max(visibleSteps.length, 1) * 100
   const uploadedEvidenceCount = Object.values(pendingEvidenceFiles).reduce((total, files) => total + (Array.isArray(files) ? files.length : 0), 0)
 
   // --- Draft autosave: nothing used to be saved until final submit, so a refresh lost all 15 steps. ---
@@ -1582,7 +1518,6 @@ export default function IntakeWizardQuick() {
           incidentSubtype: preset.incidentSubtype,
           branch: {},
         }))
-        setSubtypePanelOpen(!preset.incidentSubtype && hasIncidentSubtypes(preset.injuryType))
       }
       // Drop the one-shot ?fresh flag so a later refresh mid-assessment doesn't
       // wipe the in-progress draft we start saving below.
@@ -1948,8 +1883,6 @@ export default function IntakeWizardQuick() {
     const t1 = setTimeout(scrollTop, 80)
     const t2 = setTimeout(scrollTop, 300)
     const t3 = setTimeout(scrollTop, 650)
-    setSubtypePanelOpen(false)
-    setSubtypeConfirming(null)
     return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3) }
   }, [currentStep])
 
@@ -2161,12 +2094,18 @@ export default function IntakeWizardQuick() {
   // ZIP is the primary way to give a location; it resolves to the state and
   // county routing needs. A ZIP crossing a county line offers those counties.
   const [zipLookup, setZipLookup] = useState<{ status: 'idle' | 'loading' | 'found' | 'unknown'; counties: string[] }>({ status: 'idle', counties: [] })
-  const [manualLocation, setManualLocation] = useState(false)
-  const latestZipRef = useRef('')
+  const zipRequestRef = useRef(0)
   const zipFilledVenueRef = useRef(false)
+  const editVenue = (updates: Partial<typeof formData.venue>) => {
+    // Manual edits take precedence over a ZIP lookup still in flight.
+    zipRequestRef.current += 1
+    zipFilledVenueRef.current = false
+    setZipLookup({ status: 'idle', counties: [] })
+    updateVenue(updates)
+  }
   const changeZip = async (raw: string) => {
     const zip = raw.replace(/\D/g, '').slice(0, 5)
-    latestZipRef.current = zip
+    const request = ++zipRequestRef.current
     // State and county from an earlier ZIP no longer describe this one. Picks made
     // by hand in the dropdowns are the claimant's own and stay.
     if (zipFilledVenueRef.current) {
@@ -2186,10 +2125,9 @@ export default function IntakeWizardQuick() {
     } catch {
       result = null
     }
-    if (latestZipRef.current !== zip) return
+    if (zipRequestRef.current !== request || formDataRef.current.venue.zip !== zip) return
     if (!result) {
       setZipLookup({ status: 'unknown', counties: [] })
-      setManualLocation(true)
       return
     }
     const counties = Array.from(new Set(
@@ -2198,15 +2136,15 @@ export default function IntakeWizardQuick() {
         .map((c) => sanitizeDetectedCounty(result!.state, c.county))
         .filter(Boolean)
     ))
-    const stateChanged = formData.venue.state !== result.state
+    const currentVenue = formDataRef.current.venue
+    const stateChanged = currentVenue.state !== result.state
     updateVenue({
       state: result.state,
-      county: counties.length === 1 ? counties[0] : '',
+      county: counties.length === 1 ? counties[0] : counties.includes(currentVenue.county) ? currentVenue.county : '',
       ...(stateChanged ? { city: '' } : {}),
     })
     zipFilledVenueRef.current = true
     setZipLookup({ status: 'found', counties })
-    if (counties.length === 0) setManualLocation(true)
   }
 
   const setBranch = (key: string, value: any) => {
@@ -2721,12 +2659,53 @@ export default function IntakeWizardQuick() {
       (!!errors.incidentSubtype && !formData.incidentSubtype && !formData.otherInjuryDescription.trim()),
     incidentDate: !!errors.incidentDate && !formData.incidentDate,
     location: (!!errors.state && !formData.venue.state) || (!!errors.county && !formData.venue.county?.trim()),
-    contact: !!errors.contactEmail || !!errors.contactPhone,
     severity: !!errors.injurySeverity && !formData.injurySeverity,
     treatment: !!errors.medicalTreatment && formData.medicalTreatment.length === 0,
     bills: !!errors.medicalBillRange && !formData.insuranceCoverage.medicalBillRange,
     fault: !!errors.faultBelief && !formData.casePosture?.faultBelief,
     attorney: !!errors.attorneyStatus && !formData.casePosture?.attorneyStatus,
+  }
+
+  const validateContact = () => {
+    const errors: Record<string, string> = {}
+    const email = formData.contact.email.trim()
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.contactEmail = tx('contact_emailError')
+    else if (email && emailDeliverable === 'bad') errors.contactEmail = tx('contact_emailUndeliverable')
+    if (validatePhoneField(formData.contact.phone)) errors.contactPhone = tx('contact_phoneError')
+    return errors
+  }
+
+  // Both places that collect contact use the existing duplicate confirmation.
+  const waitForContactCheck = (resume: () => void) => {
+    const email = formData.contact.email.trim().toLowerCase()
+    const phone = formData.contact.phone.trim()
+    if (!email && !phone) return false
+    const key = `${email}|${phone.replace(/\D/g, '').slice(-10)}`
+    if (confirmedIntakeContactRef.current === key) return false
+    if (contactCheckPending) return true
+    setContactCheckPending(true)
+    resumeContactActionRef.current = resume
+    const stillCurrent = () => {
+      const { email, phone } = formDataRef.current.contact
+      return activeIntakeStep.current === currentStep &&
+        `${email.trim().toLowerCase()}|${phone.replace(/\D/g, '').slice(-10)}` === key
+    }
+    const continueIntake = () => {
+      if (!stillCurrent()) return
+      confirmedIntakeContactRef.current = key
+      resume()
+    }
+    checkContactDuplicates({ email: email || undefined, phone: phone || undefined })
+      .then(duplicate => {
+        if (!stillCurrent()) return
+        if (duplicate.email?.exists || (duplicate.phone?.exists && !duplicate.phone.sameAccountAsEmail)) {
+          setContactDuplicate(duplicate)
+          return
+        }
+        continueIntake()
+      }, continueIntake)
+      .finally(() => setContactCheckPending(false))
+    return true
   }
 
   const validateAndNext = () => {
@@ -2738,11 +2717,9 @@ export default function IntakeWizardQuick() {
       if (INCIDENT_SUBTYPE_FREE_TEXT.has(formData.injuryType)) {
         if (!formData.otherInjuryDescription.trim()) {
           err.incidentSubtype = tx('subtype_required_describe')
-          setSubtypePanelOpen(true)
         }
       } else if (!formData.incidentSubtype) {
         err.incidentSubtype = tx('subtype_required')
-        setSubtypePanelOpen(true)
       }
     }
     if (currentStep === 'injury_type') {
@@ -2765,11 +2742,7 @@ export default function IntakeWizardQuick() {
       if (!formData.venue.county?.trim()) err.county = t('intake.enterCounty')
       // Contact is optional here: it saves progress, and the results page asks
       // again for anyone who skipped it. What is typed must still be valid.
-      const email = formData.contact.email.trim()
-      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) err.contactEmail = tx('contact_emailError')
-      else if (email && emailDeliverable === 'bad') err.contactEmail = tx('contact_emailUndeliverable')
-      const phoneError = validatePhoneField(formData.contact.phone)
-      if (phoneError) err.contactPhone = tx('contact_phoneError')
+      Object.assign(err, validateContact())
     }
     if (currentStep === 'injury_severity') {
       if (!formData.injurySeverity) err.injurySeverity = t('intake.selectSeverity')
@@ -2789,31 +2762,7 @@ export default function IntakeWizardQuick() {
     setErrors(err)
     if (Object.keys(err).length > 0) return
     if (currentStep === 'injury_type' && (formData.contact.email.trim() || formData.contact.phone.trim())) {
-      const email = formData.contact.email.trim().toLowerCase()
-      const phone = formData.contact.phone.trim()
-      const key = `${email}|${phone.replace(/\D/g, '').slice(-10)}`
-      if (confirmedIntakeContactRef.current !== key) {
-        if (contactCheckPending) return
-        setContactCheckPending(true)
-        checkContactDuplicates({ email: email || undefined, phone: phone || undefined })
-          .then((duplicate) => {
-            const emailTaken = Boolean(duplicate.email?.exists)
-            const phoneTaken = Boolean(duplicate.phone?.exists && !duplicate.phone.sameAccountAsEmail)
-            if (emailTaken || phoneTaken) {
-              setContactDuplicate(duplicate)
-              return
-            }
-            confirmedIntakeContactRef.current = key
-            validateAndNextRef.current()
-          })
-          .catch(() => {
-            // A failed lookup never blocks intake.
-            confirmedIntakeContactRef.current = key
-            validateAndNextRef.current()
-          })
-          .finally(() => setContactCheckPending(false))
-        return
-      }
+      if (waitForContactCheck(() => validateAndNextRef.current())) return
       void syncLead()
     }
     if (returnToReviewFromStep === currentStep) {
@@ -3102,7 +3051,7 @@ export default function IntakeWizardQuick() {
       return
     }
     const consents = formData.consents || { tos: false, privacy: false, ml_use: false }
-    const err: Record<string, string> = {}
+    const err = validateContact()
     if (!formData.venue.state) err.state = t('intake.selectStateError')
     if (!formData.venue.county?.trim()) err.county = t('intake.enterCounty')
     if (!consents.tos) err.tos = t('intake.acceptTos')
@@ -3110,6 +3059,7 @@ export default function IntakeWizardQuick() {
     if (!consents.ml_use) err.ml_use = t('intake.consentAi')
     setErrors(err)
     if (Object.keys(err).length > 0) return
+    if (waitForContactCheck(() => { void submitReportRef.current() })) return
     setLoading(true)
     setGeneratingReport(true)
     // Keep the "AI is working" overlay up for at least this long so a fast submit
@@ -3164,6 +3114,7 @@ export default function IntakeWizardQuick() {
       setGeneratingReport(false)
     }
   }
+  submitReportRef.current = handleSubmit
 
   // Turn the free-text narrative into structured incident facts and fold them
   // straight into the form. Best-effort: any failure leaves the manual flow
@@ -3668,10 +3619,7 @@ export default function IntakeWizardQuick() {
     }
   }
 
-  // Save-progress (email/phone) block. In v1 it renders at the bottom of the
-  // When step; in v2 it is re-ordered below the folded-in case details so it
-  // stays the last thing before the Next action.
-  const renderSaveProgress = () => {
+  const renderContact = (review = false) => {
     const emailSuggestion = suggestEmail(formData.contact.email)
     // These inputs sit outside any <form>, so a phone keyboard's Enter/Go key
     // does nothing unless it is handled here.
@@ -3679,34 +3627,15 @@ export default function IntakeWizardQuick() {
       if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
       e.preventDefault()
       e.currentTarget.blur()
-      validateAndNext()
+      if (!review) validateAndNext()
     }
     return (
     <div id="intake-contact" className="scroll-mt-24">
-      <SectionHeader title={<>{tx('contact_requiredTitle')}<RequiredTag label={tx('optional_tag')} missing={missingRequired.contact} /></>} helper={tx('contact_optionalDesc')} />
-      <div className="mt-3 space-y-2">
-          {/*
-            Each row is a grid item, and grid items default to min-width:auto —
-            the column can't shrink below the row's min-content. With the label
-            marked shrink-0, that min-content is radio + icon + full label +
-            input, which at two columns on a phone-width screen overflowed the
-            step and pushed the fields off the right edge (CP-457). min-w-0 lets
-            the column shrink, the label truncates instead of forcing width, and
-            the side-by-side layout waits for md where there's actually room.
-          */}
-          <div className="grid gap-2 sm:max-w-2xl md:grid-cols-2 md:gap-5">
-          {/* Email */}
-          <div className={`flex min-h-11 min-w-0 items-center gap-2 rounded-xl border-[1.5px] px-3 py-2 transition-colors ${contactMethod === 'email' ? 'border-brand-300 bg-brand-50/40 dark:border-brand-500/40 dark:bg-brand-500/10' : 'border-slate-200 dark:border-slate-700'}`}>
-            <input
-              type="radio"
-              name="contact-method"
-              checked={contactMethod === 'email'}
-              onChange={() => setContactMethod('email')}
-              aria-label={tx('contact_emailShort')}
-              className="!h-4 !w-4 !min-h-0 shrink-0 accent-brand-600"
-            />
-            <Mail className={`h-4 w-4 shrink-0 ${contactMethod === 'email' ? 'text-brand-600' : 'text-slate-400'}`} aria-hidden />
-            <span className="truncate text-sm font-medium text-gray-700 dark:text-slate-200">{tx('contact_emailShort')}</span>
+      {review && <SectionHeader title={<>{tx('approvedContact_title')}<RequiredTag label={tx('optional_tag')} /></>} helper={tx('approvedContact_reviewHelp')} />}
+      <div className={review ? 'mt-2 space-y-2' : 'space-y-2'}>
+          <div className={`grid gap-2 ${review ? '' : 'sm:grid-cols-2 sm:gap-4'}`}>
+          <div className="min-w-0">
+            <label htmlFor="contact-email" className="flex min-h-8 items-center font-semibold text-slate-700 dark:text-slate-200">{tx('approvedContact_email')}</label>
             <input
               id="contact-email"
               type="email"
@@ -3715,27 +3644,19 @@ export default function IntakeWizardQuick() {
               enterKeyHint="next"
               onKeyDown={continueOnEnter}
               value={formData.contact.email}
-              onFocus={() => setContactMethod('email')}
-              onBlur={saveContactProgress}
+              onBlur={review ? undefined : saveContactProgress}
               onChange={e => updateForm({ contact: { ...formData.contact, email: e.target.value } })}
               placeholder="name@email.com"
               maxLength={254}
               aria-invalid={!!errors.contactEmail || !!errors.contact}
-              className="!min-h-0 min-w-0 flex-1 !border-0 !bg-transparent !p-0 !text-base sm:!text-sm text-gray-900 placeholder:text-gray-400 focus:!ring-0 dark:text-slate-100"
+              className={layout.contactInput}
             />
           </div>
-          {/* Phone */}
-          <div className={`flex min-h-11 min-w-0 items-center gap-2 rounded-xl border-[1.5px] px-3 py-2 transition-colors ${contactMethod === 'phone' ? 'border-brand-300 bg-brand-50/40 dark:border-brand-500/40 dark:bg-brand-500/10' : 'border-slate-200 dark:border-slate-700'}`}>
-            <input
-              type="radio"
-              name="contact-method"
-              checked={contactMethod === 'phone'}
-              onChange={() => setContactMethod('phone')}
-              aria-label={tx('contact_phoneShort')}
-              className="!h-4 !w-4 !min-h-0 shrink-0 accent-brand-600"
-            />
-            <Phone className={`h-4 w-4 shrink-0 ${contactMethod === 'phone' ? 'text-brand-600' : 'text-slate-400'}`} aria-hidden />
-            <span className="truncate text-sm font-medium text-gray-700 dark:text-slate-200">{tx('contact_phoneShort')}</span>
+          <div className="min-w-0">
+            <div className="relative flex min-h-8 items-center">
+              <label htmlFor="contact-phone" className="font-semibold text-slate-700 dark:text-slate-200">{tx('approvedContact_phone')}</label>
+              <IntakePrivacyDetails label={tx('approvedContact_privacyDetails')} lines={[tx('badge_private'), tx('badge_neverShared')]} />
+            </div>
             <input
               id="contact-phone"
               type="tel"
@@ -3744,14 +3665,21 @@ export default function IntakeWizardQuick() {
               enterKeyHint="next"
               onKeyDown={continueOnEnter}
               value={formData.contact.phone}
-              onFocus={() => setContactMethod('phone')}
-              onBlur={saveContactProgress}
+              onBlur={review ? undefined : saveContactProgress}
               onChange={e => updateForm({ contact: { ...formData.contact, phone: formatPhoneInput(e.target.value) } })}
               placeholder="(555) 123-4567"
               maxLength={20}
               aria-invalid={!!errors.contactPhone || !!errors.contact}
-              className="!min-h-0 min-w-0 flex-1 !border-0 !bg-transparent !p-0 !text-base sm:!text-sm text-gray-900 placeholder:text-gray-400 focus:!ring-0 dark:text-slate-100"
+              aria-describedby="intake-sms-disclosure"
+              className={layout.contactInput}
             />
+            {/* Changing this wording requires a new SMS_CONSENT_VERSION. */}
+            <p id="intake-sms-disclosure" className="mt-1.5 whitespace-pre-line text-xs leading-snug text-slate-600 dark:text-slate-300">
+              {tx('contact_smsConsent')}{' '}
+              <a href="/terms-of-service" target="_blank" rel="noopener noreferrer" className="font-semibold underline underline-offset-2">{tx('contact_smsConsentTerms')}</a>
+              {' '}&{' '}
+              <a href="/privacy-policy" target="_blank" rel="noopener noreferrer" className="font-semibold underline underline-offset-2">{tx('contact_smsConsentPrivacy')}</a>.
+            </p>
           </div>
           </div>
           {errors.contact && (
@@ -3779,21 +3707,6 @@ export default function IntakeWizardQuick() {
           {errors.contactPhone && (
             <p className="text-xs text-red-600">{errors.contactPhone}</p>
           )}
-        {/* SMS consent — documents opt-in for A2P/toll-free compliance. Changing
-            this wording means bumping SMS_CONSENT_VERSION and adding the new
-            text to api/src/lib/sms-consent.ts. */}
-        <p className="mt-1 whitespace-pre-line text-[11px] leading-snug text-gray-400 sm:max-w-3xl">
-          {tx('contact_smsConsent')}{' '}
-          <a href="/terms-of-service" target="_blank" rel="noopener noreferrer" className="font-semibold underline underline-offset-2 hover:text-gray-600">{tx('contact_smsConsentTerms')}</a>
-          {' '}&{' '}
-          <a href="/privacy-policy" target="_blank" rel="noopener noreferrer" className="font-semibold underline underline-offset-2 hover:text-gray-600">{tx('contact_smsConsentPrivacy')}</a>.
-        </p>
-        {/* Trust badges */}
-        <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] text-gray-400">
-          <span className="flex items-center gap-1"><Lock className="h-3.5 w-3.5" aria-hidden /> {tx('badge_private')}</span>
-          <span className="flex items-center gap-1"><ShieldCheck className="h-3.5 w-3.5" aria-hidden /> {tx('badge_neverShared')}</span>
-          <span className="flex items-center gap-1"><Users className="h-3.5 w-3.5" aria-hidden /> {tx('badge_noObligation')}</span>
-        </div>
         {leadCaptcha.siteKey && !leadIdRef.current && (
           <TurnstileWidget
             siteKey={leadCaptcha.siteKey}
@@ -4132,138 +4045,19 @@ export default function IntakeWizardQuick() {
 
   const subtypeOptions = getIncidentSubtypes(formData.injuryType)
   const isFreeTextSubtype = INCIDENT_SUBTYPE_FREE_TEXT.has(formData.injuryType)
-  const selectedSubtype = subtypeOptions.find((option) => option.value === formData.incidentSubtype)
-  const selectedSubtypeLabel = selectedSubtype
-    ? tx(selectedSubtype.labelKey)
-    : isFreeTextSubtype && formData.otherInjuryDescription.trim()
-      ? formData.otherInjuryDescription.trim()
-      : ''
 
-  const chooseSubtype = (value: string) => {
-    updateForm({ incidentSubtype: value })
-    setErrors(({ incidentSubtype: _cleared, ...rest }) => rest)
-    setSubtypeConfirming(value)
-    if (collapseTimerRef.current) clearTimeout(collapseTimerRef.current)
-    collapseTimerRef.current = setTimeout(() => {
-      setSubtypePanelOpen(false)
-      setSubtypeConfirming(null)
-      // The rest of step 1's required questions sit below, so carry the claimant to
-      // the first one still empty rather than advancing.
-      const fd = formDataRef.current
-      const targetId = !fd.incidentDate
-        ? 'intake-incident-basics'
-        : !(fd.venue.state && fd.venue.county?.trim())
-          ? 'intake-where'
-          : null
-      if (!targetId) return
-      // Closing the panel brings the other case-type cards back above the target;
-      // scrolling before that layout lands far past it on phones.
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      }))
-    }, 400)
-  }
-
-  /**
-   * The "what kind" question, opened in place under the row holding the type it
-   * belongs to so the eye never has to leave the card that was just picked.
-   *
-   * One layout at every width. It began as an inline panel on desktop and a
-   * bottom sheet on mobile, but once the options became chips the sheet was
-   * carrying no weight the inline panel could not — and a sheet reads as a modal
-   * interruption, which is the opposite of what a follow-up question is.
-   */
+  // Keep the follow-up in the form, including when revisiting a saved answer.
   const renderSubtypePicker = () => {
-    if (!subtypePanelOpen) return null
     if (subtypeOptions.length === 0 && !isFreeTextSubtype) return null
     const prompt = tx(INCIDENT_SUBTYPE_PROMPTS[formData.injuryType] || 'subtype_prompt_generic')
-    const selectedType = INJURY_TYPES.find((entry) => entry.value === formData.injuryType)
-    const primary = subtypeOptions.filter((option) => !option.secondary)
-
-    // Subtype options render as compact cards (icon inside a soft circle, label
-    // beneath, ring + check badge when chosen) so they read as a smaller echo of
-    // the primary incident tiles above rather than as a separate pill toolbar.
-    const chip = (option: (typeof subtypeOptions)[number], index: number, _muted = false) => {
-      const { value, labelKey, chipLabelKey, icon: OptionIcon } = option
-      const isChosen = formData.incidentSubtype === value
-      const isConfirming = subtypeConfirming === value
-      return (
-        <button
-          key={value}
-          type="button"
-          aria-pressed={isChosen}
-          onClick={() => chooseSubtype(value)}
-          style={{ animationDelay: `${Math.min(index, 8) * 25}ms` }}
-          className={`cc-option-rise relative flex w-[96px] shrink-0 flex-col items-center justify-start gap-2.5 rounded-2xl px-3 py-4 text-center transition-all duration-150 active:scale-[0.99] motion-reduce:transition-none sm:w-28 ${
-            isChosen
-              ? 'bg-brand-50 shadow-md ring-2 ring-brand-500 dark:bg-brand-950/40 dark:ring-brand-400'
-              : 'bg-white ring-1 ring-slate-200 hover:bg-slate-50 hover:ring-brand-300 dark:bg-slate-900/50 dark:ring-slate-700 dark:hover:bg-slate-900'
-          }`}
-        >
-          {isChosen && (
-            <span className="absolute -right-2 -top-2 flex h-6 w-6 items-center justify-center rounded-full bg-brand-600 shadow-sm ring-2 ring-white dark:ring-slate-900" aria-hidden>
-              <Check className="h-3.5 w-3.5 text-white" strokeWidth={3} />
-            </span>
-          )}
-          <span
-            className={`flex h-12 w-12 items-center justify-center rounded-full sm:h-14 sm:w-14 ${
-              isChosen ? 'bg-brand-100 dark:bg-brand-900/50' : 'bg-slate-100 dark:bg-slate-800'
-            }`}
-          >
-            {isConfirming ? (
-              <Check className="h-6 w-6 text-brand-600 dark:text-brand-300" strokeWidth={3} aria-hidden />
-            ) : (
-              <OptionIcon
-                className={`h-6 w-6 ${isChosen ? 'text-brand-600 dark:text-brand-300' : 'text-slate-500 dark:text-slate-400'}`}
-                strokeWidth={1.9}
-                aria-hidden
-              />
-            )}
-          </span>
-          <span
-            className={`text-[13px] font-medium leading-tight sm:text-sm ${
-              isChosen ? 'text-brand-900 dark:text-brand-100' : 'text-slate-700 dark:text-slate-200'
-            }`}
-          >
-            {tx(chipLabelKey || labelKey)}
-          </span>
-        </button>
-      )
-    }
-
     return (
-      <div className="cc-panel-drop col-span-3 mt-5 rounded-2xl bg-slate-50/80 px-4 py-5 dark:bg-slate-800/40">
-        {/* Reads as a second question rather than a stray box: the answered part
-            is stated, ruled off, and the new question sits underneath it. */}
-        {/* Stack + center on narrow screens so "Choose another incident" isn't
-            pinned to the right edge (CP-543). Keep the side-by-side chip/button
-            layout from sm and up. */}
-        <div className="flex flex-col items-center gap-3 pb-4 sm:flex-row sm:items-center sm:justify-between">
-          <span className="inline-flex min-w-0 items-center gap-2 rounded-full border border-brand-100 bg-white py-1 pl-1 pr-3.5 shadow-sm dark:border-brand-800/60 dark:bg-slate-800/80">
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand-600 text-white shadow-sm">
-              <Check className="h-3.5 w-3.5" strokeWidth={3} aria-hidden />
-            </span>
-            <span className="truncate text-[13px] font-semibold text-slate-800 dark:text-slate-100">
-              {selectedType ? t(`intake.${selectedType.labelKey}`) : ''}
-            </span>
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setSubtypePanelOpen(false)
-              updateForm({ injuryType: '', claimType: '', incidentSubtype: '', otherInjuryDescription: '', branch: {} })
-            }}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-[11px] font-semibold text-slate-600 shadow-sm transition-all hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 hover:shadow sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-brand-200"
-          >
-            <CornerUpLeft className="h-3.5 w-3.5" aria-hidden />
-            {tx('subtype_chooseAnother')}
-          </button>
-        </div>
-        <div className="border-t border-slate-200/80 pt-5 dark:border-slate-700/70">
-          <p className="font-display text-[15px] font-semibold text-slate-900 dark:text-slate-100 sm:text-base">{prompt}</p>
-          <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">{tx('subtype_helper')}</p>
+      <div id="intake-subtype" className={layout.subtype} role="group" aria-labelledby="intake-subtype-label">
+          <h3 id="intake-subtype-label" className="text-[15px] font-semibold text-slate-900 dark:text-slate-100">{prompt}</h3>
+          <p id="intake-subtype-help" className="mt-0.5 text-xs leading-5 text-slate-500 dark:text-slate-400">{tx('subtype_helper')}</p>
           {isFreeTextSubtype ? (
             <textarea
+              aria-labelledby="intake-subtype-label"
+              aria-describedby="intake-subtype-help"
               value={formData.otherInjuryDescription}
               onChange={(e) => {
                 updateForm({ otherInjuryDescription: e.target.value })
@@ -4271,14 +4065,22 @@ export default function IntakeWizardQuick() {
               }}
               placeholder={tx('subtype_other_placeholder')}
               rows={3}
-              className="mt-4 w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-200 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-brand-500 dark:focus:ring-brand-800"
+              className="mt-2 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-200 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-brand-500 dark:focus:ring-brand-800"
             />
           ) : (
-            <div className="mt-5 flex flex-wrap justify-center gap-3 sm:gap-4">
-              {primary.map((option, index) => chip(option, index))}
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {subtypeOptions.filter(option => !option.secondary).map(({ value, chipLabelKey, labelKey }) => (
+                <button key={value} type="button" className={layout.subtypeChoice}
+                  aria-pressed={formData.incidentSubtype === value}
+                  onClick={() => {
+                    updateForm({ incidentSubtype: value })
+                    setErrors(({ incidentSubtype: _cleared, ...rest }) => rest)
+                  }}>
+                  {tx(chipLabelKey || labelKey)}
+                </button>
+              ))}
             </div>
           )}
-        </div>
       </div>
     )
   }
@@ -4290,47 +4092,28 @@ export default function IntakeWizardQuick() {
   const renderStepContent = (step: Step, part?: string): ReactNode => {
     switch (step) {
       case 'injury_type': {
-        const selectedIndex = INJURY_TYPES.findIndex((entry) => entry.value === formData.injuryType)
-        const columns = isPhone ? 2 : 3
-        // The follow-up question opens under the row holding the chosen tile
-        // rather than under the whole grid, so the answer and the question it
-        // raised stay next to each other. A tile in the last, short row puts the
-        // panel after the final tile.
-        const panelAfterIndex =
-          selectedIndex < 0
-            ? -1
-            : subtypePanelOpen
-              ? selectedIndex
-              : Math.min(Math.floor(selectedIndex / columns) * columns + columns - 1, INJURY_TYPES.length - 1)
         return (
           <div>
             <SectionHeader title={<>{t('intake.injuryType')}<RequiredTag label={tx('required_tag')} missing={missingRequired.incidentType} /></>} helper={t('intake.injuryTypeHelp')} />
-            <div className={`mt-3 grid gap-2 ${subtypePanelOpen && formData.injuryType ? 'grid-cols-1' : 'grid-cols-2 sm:grid-cols-3'}`}>
-              {INJURY_TYPES.map(({ value, labelKey, icon: Icon }, index) => {
-                if (subtypePanelOpen && formData.injuryType && value !== formData.injuryType) return null
-                return (
-                <Fragment key={value}>
+            <div data-intake-categories className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {INJURY_TYPES.map(({ value, labelKey, icon: Icon }) => (
                 <button
+                  key={value}
                   type="button"
                   aria-pressed={formData.injuryType === value}
+                  aria-controls={formData.injuryType === value && hasIncidentSubtypes(value) ? 'intake-subtype' : undefined}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={(e) => {
                     e.currentTarget.focus({ preventScroll: true })
-                    if (formData.injuryType === value) {
-                      if (hasIncidentSubtypes(value)) {
-                        setSubtypePanelOpen(true)
-                        return
-                      }
-                      updateForm({ injuryType: '', claimType: '', incidentSubtype: '', otherInjuryDescription: '', branch: {} })
-                      return
-                    }
+                    if (formData.injuryType === value) return
                     updateForm({
                       injuryType: value,
                       claimType: injuryTypeToClaimType(value),
                       incidentSubtype: '',
+                      otherInjuryDescription: '',
                       branch: {},
                     })
-                    setSubtypePanelOpen(hasIncidentSubtypes(value))
+                    setErrors(({ injuryType: _type, incidentSubtype: _subtype, ...rest }) => rest)
                   }}
                   className={`relative flex min-h-[3.25rem] min-w-0 items-center gap-2.5 rounded-xl border-[1.5px] px-3 py-2 text-left transition-colors focus-visible:ring-inset focus-visible:ring-offset-0 motion-reduce:transition-none ${
                     formData.injuryType === value
@@ -4347,23 +4130,16 @@ export default function IntakeWizardQuick() {
                     <span className="block text-[13px] font-semibold leading-tight text-gray-900 [overflow-wrap:anywhere] sm:text-sm dark:text-slate-100">
                       {t(`intake.${labelKey}`)}
                     </span>
-                    {formData.injuryType === value && selectedSubtypeLabel && (
-                      <span className="mt-0.5 block truncate text-[11px] font-medium leading-tight text-brand-700 dark:text-brand-300">
-                        {selectedSubtypeLabel}
-                      </span>
-                    )}
                   </span>
                   {formData.injuryType === value && (
-                    <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-brand-600 text-white dark:bg-brand-400" aria-hidden>
+                    <span className={layout.categoryCheck} aria-hidden>
                       <Check className="h-2.5 w-2.5" strokeWidth={3.5} />
                     </span>
                   )}
                 </button>
-                {index === panelAfterIndex && renderSubtypePicker()}
-                </Fragment>
-                )
-              })}
+              ))}
             </div>
+            {renderSubtypePicker()}
           </div>
         )
       }
@@ -4371,9 +4147,6 @@ export default function IntakeWizardQuick() {
       case 'when': {
         const detectedDisplay = detectedLocation ? [detectedLocation.city, detectedLocation.county, detectedLocation.state].filter(Boolean).join(', ') : ''
         const countyOptions = formData.venue.state ? getCountiesForState(formData.venue.state) : []
-        // A location that arrived without a ZIP (detected, restored, or filled from
-        // the narrative) is shown in the full fields so it can be checked.
-        const showManualLocation = manualLocation || (!formData.venue.zip && !!formData.venue.state)
         // For a wrongful-death claim the medical question is reframed to ask, in past
         // tense, about the care the decedent received before passing.
         const isDeceased = formData.injuredParty === 'deceased'
@@ -4416,241 +4189,132 @@ export default function IntakeWizardQuick() {
                       : isToxic
                         ? tx('narrative_ph_toxic')
                         : tx('narrative_placeholder')
-        const isoOffset = (opts: { days?: number; months?: number; years?: number }) => {
-          const d = new Date()
-          if (opts.days) d.setDate(d.getDate() - opts.days)
-          if (opts.months) d.setMonth(d.getMonth() - opts.months)
-          if (opts.years) d.setFullYear(d.getFullYear() - opts.years)
-          return toLocalIso(d)
-        }
-        const datePresets = [
-          { key: 'today', label: tx('datePreset_today'), iso: isoToday(), Icon: CalendarCheck },
-          { key: 'lastWeek', label: tx('datePreset_lastWeek'), iso: isoOffset({ days: 7 }), Icon: CalendarDays },
-          { key: 'lastMonth', label: tx('datePreset_lastMonth'), iso: isoOffset({ months: 1 }), Icon: CalendarClock },
-          { key: 'lastYear', label: tx('datePreset_lastYear'), iso: isoOffset({ years: 1 }), Icon: History },
-        ]
-        const applyPresetDate = (iso: string) => {
-          setCustomDate(iso)
-          updateForm({ incidentDatePreset: 'custom', incidentDate: iso })
+        const venueStateName = US_STATES.find(s => s.code === formData.venue.state)?.name
+        const today = isoToday()
+        const currentYear = Number(today.slice(0, 4))
+        const minimumYear = Number(MIN_INCIDENT_DATE.slice(0, 4))
+        const selectedMonth = formData.incidentDate.slice(5, 7) || partialIncidentMonth.month
+        const selectedYear = formData.incidentDate.slice(0, 4) || partialIncidentMonth.year
+        const monthNames = new Intl.DateTimeFormat(language, { month: 'long', timeZone: 'UTC' })
+        const changePrecision = (approximate: boolean) => {
+          if (incidentDateIsApproximate === approximate) return
+          const month = approximate && isValidIncidentDate(exactDateValue, today) ? `${exactDateValue.slice(0, 7)}-01` : ''
+          setPartialIncidentMonth({ month: '', year: '' })
+          setCustomDate('')
+          updateForm({ incidentDatePreset: approximate ? 'month_year' : '', incidentDate: month })
           setErrors(({ incidentDate: _cleared, ...rest }) => rest)
         }
-        const venueStateName = US_STATES.find(s => s.code === formData.venue.state)?.name
+        const changeApproximateDate = (month: string, year: string) => {
+          // A month chosen before the year may be in the future for the year just selected.
+          const nextMonth = Number(year) === currentYear && month > today.slice(5, 7) ? '' : month
+          const candidate = `${year}-${nextMonth}-01`
+          const valid = isValidIncidentDate(candidate, today)
+          setPartialIncidentMonth({ month: nextMonth, year })
+          updateForm({ incidentDatePreset: 'month_year', incidentDate: valid ? candidate : '' })
+          if (valid) setErrors(({ incidentDate: _cleared, ...rest }) => rest)
+        }
         const basics = (
-                <div id="intake-incident-basics" className="scroll-mt-24 space-y-5">
+                <div id="intake-incident-basics" className="scroll-mt-24 space-y-4">
                 {/* When */}
-                <div>
+                <section className={layout.ruledSection}>
                   <SectionHeader title={<>{tx('when_heading')}<RequiredTag label={tx('required_tag')} missing={missingRequired.incidentDate} /></>} helper={tx('when_helper')} />
-                  {/* When + Where now share a row, so the "When" column is only half-width.
-                      Stack the deadline card BELOW the date field/presets (rather than beside
-                      them) so the date box and preset buttons keep their full width. */}
-                  <div className="mt-2 space-y-3">
-                    <div>
-                      {/* Date box + presets span the full column width. The old 3/4 cap on
-                          sm+ left the 4-up presets too cramped on tablets (iPad), where the
-                          fixed-size labels spilled outside their buttons and overlapped
-                          neighbours — CP-577 (also CP-372/CP-369). Full width gives every
-                          preset room in every language. */}
-                      <div className="flex w-full flex-col gap-2">
-                      {/* Exact date drives the filing deadline, so lead with it. */}
-                      {/* Any click in the box opens the picker. showPicker() needs a user
-                          gesture, which this click is; iOS ignores it and opens the picker
-                          from the focused input / bound label instead. */}
-                      <div
-                        onClick={() => {
-                          const el = document.getElementById('incident-exact-date') as (HTMLInputElement & { showPicker?: () => void }) | null
-                          if (!el) return
-                          el.focus({ preventScroll: true })
-                          try {
-                            if (typeof el.showPicker === 'function') el.showPicker()
-                          } catch { /* already open, or not allowed in this browser */ }
-                        }}
-                        className={`group relative w-full cursor-pointer rounded-xl border bg-white py-1 pl-3.5 pr-2.5 shadow-sm transition-all focus-within:border-brand-500 focus-within:ring-2 focus-within:ring-brand-500/25 dark:bg-slate-900/40 ${errors.incidentDate ? 'border-red-400 ring-1 ring-red-400' : 'border-slate-300 hover:border-slate-400 dark:border-slate-600 dark:hover:border-slate-500'}`}>
-                        <div className="flex items-center gap-3">
-                          <div className="min-w-0 flex-1">
-                            <label htmlFor="incident-exact-date" className="block text-center !text-[13px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400">{tx('when_selectDate')}</label>
-                            <div className="relative">
-                            <input
-                              id="incident-exact-date"
-                              type="date"
-                              min={MIN_INCIDENT_DATE}
-                              max={isoToday()}
-                              data-empty={exactDateValue || dateInputFocused ? undefined : 'true'}
-                              value={exactDateValue}
-                              onFocus={() => setDateInputFocused(true)}
-                              onBlur={() => setDateInputFocused(false)}
-                              onChange={e => {
-                                const val = e.target.value
-                                // An incident can't happen in the future. `max` disables
-                                // future dates in the native picker, but a typed-in future
-                                // date can still slip through on some browsers — reject it
-                                // so it never sticks, and flag it inline.
-                                if (val && val > isoToday()) {
-                                  setErrors(prev => ({ ...prev, incidentDate: tx('error_futureDate') }))
-                                  return
-                                }
-                                setCustomDate(val)
-                                if (val) {
-                                  updateForm({ incidentDatePreset: 'custom', incidentDate: val })
-                                  setErrors(({ incidentDate: _cleared, ...rest }) => rest)
-                                } else {
-                                  updateForm({ incidentDatePreset: '', incidentDate: '' })
-                                }
-                              }}
-                              className="date-input-clean !min-h-0 w-full min-w-0 max-w-full !border-0 !bg-transparent !p-0 text-center !text-[17px] font-medium text-gray-900 focus:!ring-0 dark:text-slate-100"
-                            />
-                            {/* While focused the browser's own mm/dd/yyyy segments show instead:
-                                its highlighted segment bleeds through this overlay otherwise. */}
-                            {!exactDateValue && !dateInputFocused && (
-                              <span
-                                aria-hidden
-                                className="pointer-events-none absolute inset-0 flex items-center justify-center text-[17px] font-medium tracking-wide text-slate-400 dark:text-slate-500"
-                              >
-                                {tx('when_datePlaceholder')}
-                              </span>
-                            )}
-                            </div>
-                          </div>
-                          {/* A <label> bound to the input is the only reliable way to open
-                              the native date picker on iOS Safari, where showPicker() is
-                              gated behind user activation and a synthetic click is ignored,
-                              so tapping the button did nothing (CP-521). The box's click
-                              handler calls showPicker() for desktop. */}
-                          <label
-                            htmlFor="incident-exact-date"
-                            aria-label={tx('when_selectDate')}
-                            className="flex h-8 w-14 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-brand-50 text-brand-600 transition-colors hover:bg-brand-100 dark:bg-brand-500/15 dark:text-brand-300 dark:hover:bg-brand-500/25"
-                          >
-                            <CalendarDays className="h-5 w-5" aria-hidden />
+                  <div className={layout.dateModes} role="group" aria-label={tx('approvedIncident_datePrecision')}>
+                    <button id="incident-date-mode-exact" type="button" className={layout.dateMode}
+                      aria-pressed={!incidentDateIsApproximate} aria-controls="incident-date-fields" onClick={() => changePrecision(false)}>
+                      {tx('approvedIncident_exactDate')}
+                    </button>
+                    <button id="incident-date-mode-approximate" type="button" className={layout.dateMode}
+                      aria-pressed={incidentDateIsApproximate} aria-controls="incident-date-fields" onClick={() => changePrecision(true)}>
+                      {tx('approvedIncident_monthYearOnly')}
+                    </button>
+                  </div>
+                  <div id="incident-date-fields" className="mt-2 max-w-md">
+                    {incidentDateIsApproximate ? (
+                      <>
+                        <p id="incident-date-help" className="text-xs leading-5 text-slate-600 dark:text-slate-400">{tx('approvedIncident_monthYearHelp')}</p>
+                        <div className={layout.fieldGrid}>
+                          <label className={layout.field}>
+                            {tx('approvedIncident_month')}
+                            <select id="incident-approximate-month" value={selectedMonth} aria-invalid={!!errors.incidentDate && !selectedMonth}
+                              aria-describedby="incident-date-help" onChange={event => changeApproximateDate(event.target.value, selectedYear)}>
+                              <option value="">{tx('approvedIncident_selectMonth')}</option>
+                              {Array.from({ length: 12 }, (_, index) => {
+                                const value = String(index + 1).padStart(2, '0')
+                                return <option key={value} value={value} disabled={Number(selectedYear) === currentYear && value > today.slice(5, 7)}>
+                                  {monthNames.format(new Date(Date.UTC(2020, index, 1)))}
+                                </option>
+                              })}
+                            </select>
+                          </label>
+                          <label className={layout.field}>
+                            {tx('approvedIncident_year')}
+                            <select id="incident-approximate-year" value={selectedYear} aria-invalid={!!errors.incidentDate && !selectedYear}
+                              aria-describedby="incident-date-help" onChange={event => changeApproximateDate(selectedMonth, event.target.value)}>
+                              <option value="">{tx('approvedIncident_selectYear')}</option>
+                              {Array.from({ length: currentYear - minimumYear + 1 }, (_, index) => {
+                                const year = currentYear - index
+                                return <option key={year} value={year}>{year}</option>
+                              })}
+                            </select>
                           </label>
                         </div>
-                      </div>
-                      {/* Quick date presets. Two columns on mobile so each label fits in
-                          full ("Last Week" was being truncated to "Last" and buttons
-                          overlapped in a cramped 4-up row — CP-369); single row on sm+. */}
-                      <div className="grid w-full grid-cols-2 gap-1.5 sm:grid-cols-4 sm:gap-1">
-                        {datePresets.map(p => {
-                          const active = formData.incidentDatePreset === 'custom' && customDate === p.iso
-                          return (
-                            <button
-                              key={p.key}
-                              type="button"
-                              onClick={() => applyPresetDate(p.iso)}
-                              className={`flex !min-h-0 w-full min-w-0 items-center justify-center gap-1.5 rounded-lg border px-1.5 py-1.5 text-center text-xs font-semibold leading-tight transition-colors sm:text-[11px] ${active ? 'border-brand-600 bg-brand-50 text-brand-800 dark:border-brand-400 dark:bg-brand-500/15 dark:text-brand-200' : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-300 dark:hover:bg-slate-800'}`}
-                            >
-                              {active && <Check className="h-3.5 w-3.5 shrink-0" aria-hidden />}
-                              {p.label}
-                            </button>
-                          )
-                        })}
-                      </div>
-                      </div>
-                      {!whenDateChosen && (
-                        <p className="mt-2 flex items-start gap-1.5 text-[10px] leading-tight text-gray-500">
-                          <ShieldCheck className="mt-0.5 h-3 w-3 shrink-0 text-brand-600" aria-hidden /> <span className="min-w-0">{tx('when_dateReassure')}</span>
-                        </p>
-                      )}
-                    </div>
+                      </>
+                    ) : (
+                      <label className={layout.field}>
+                        {tx('approvedIncident_dateLabel')}
+                        <input
+                          key="incident-exact-date"
+                          id="incident-exact-date"
+                          type="date"
+                          min={MIN_INCIDENT_DATE}
+                          max={today}
+                          value={exactDateValue}
+                          aria-invalid={!!errors.incidentDate}
+                          onChange={event => {
+                            const date = event.target.value
+                            if (date && date > today) {
+                              setErrors(previous => ({ ...previous, incidentDate: tx('error_futureDate') }))
+                              return
+                            }
+                            setCustomDate(date)
+                            updateForm({ incidentDatePreset: date ? 'custom' : '', incidentDate: date })
+                            setErrors(({ incidentDate: _cleared, ...rest }) => rest)
+                          }}
+                        />
+                      </label>
+                    )}
                   </div>
-                </div>
+                </section>
 
                 {/* Where */}
-                <div id="intake-where" className="scroll-mt-24">
+                <section id="intake-where" className={`${layout.ruledSection} scroll-mt-24`}>
                   <SectionHeader title={<>{t('intake.where')}<RequiredTag label={tx('required_tag')} missing={missingRequired.location} /></>} helper={t('intake.whereHelp')} />
                   <div className="mt-2">
                     {detectedLocation && !locationAccepted && !formData.venue.state && (
-                      <div className="mb-3 flex w-fit max-w-full flex-wrap items-center gap-2.5 rounded-xl border border-brand-200 bg-gradient-to-br from-brand-50 to-white px-3 py-2 shadow-sm dark:border-brand-500/30 dark:from-brand-500/10 dark:to-slate-900/20">
-                        <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-brand-600 shadow-sm ring-1 ring-brand-100 dark:bg-slate-800 dark:text-brand-300 dark:ring-brand-500/30">
-                          <MapPin className="h-4 w-4" aria-hidden />
-                          <span className="absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-500 text-white ring-2 ring-white dark:ring-slate-900">
-                            <Check className="h-2 w-2" aria-hidden />
-                          </span>
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-[10px] font-semibold uppercase leading-none tracking-wide text-brand-600 dark:text-brand-300">{t('intake.weDetectedLocation').replace(/[:：]\s*$/, '')}</p>
-                          <p className="truncate font-display text-sm font-bold leading-tight text-slate-900 dark:text-slate-100">{detectedDisplay}</p>
-                        </div>
+                      <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                        <span>{t('intake.weDetectedLocation')} <strong>{detectedDisplay}</strong></span>
                         <button
                           type="button"
                           onClick={() => {
                             const county = sanitizeDetectedCounty(detectedLocation.state, detectedLocation.county)
-                            updateForm({ venue: { ...formData.venue, state: detectedLocation.state, county, city: detectedLocation.city } })
+                            editVenue({ state: detectedLocation.state, county, city: detectedLocation.city, zip: '' })
                             setLocationAccepted(true)
                             setDetectedLocation(null)
                             if (!county) {
                               setErrors((current) => ({ ...current, county: t('intake.enterCounty') }))
                             }
                           }}
-                          className="ml-1 inline-flex items-center gap-1 rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2"
+                          className="min-h-8 font-semibold text-brand-700 underline underline-offset-2 dark:text-brand-300"
                         >
-                          <Check className="h-3.5 w-3.5" aria-hidden /> {t('intake.useLocation')}
+                          {t('intake.useLocation')}
                         </button>
-                        <button type="button" onClick={() => setDetectedLocation(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700">{t('intake.change')}</button>
+                        <button type="button" onClick={() => setDetectedLocation(null)} className="min-h-8 underline underline-offset-2">{tx('draft_dismiss')}</button>
                       </div>
                     )}
-                    {(!detectedLocation || locationAccepted || formData.venue.state) && (
-                      <>
-                      <div className="flex flex-wrap items-end gap-x-3 gap-y-1.5">
-                        <div className="w-36">
-                          <label htmlFor="intake-zip" className="mb-1 flex items-center gap-1.5 whitespace-nowrap text-sm font-medium text-gray-700 md:text-xs"><MapPin className="h-3.5 w-3.5 shrink-0 text-brand-600" /> {tx('where_zipLabel')}</label>
-                          <input
-                            id="intake-zip"
-                            type="text"
-                            inputMode="numeric"
-                            autoComplete="postal-code"
-                            maxLength={5}
-                            value={formData.venue.zip || ''}
-                            onChange={(e) => void changeZip(e.target.value)}
-                            placeholder={tx('where_zipPlaceholder')}
-                            aria-invalid={!showManualLocation && !!(errors.state || errors.county)}
-                            className={`input w-full border-gray-300 text-base tracking-wider focus-visible:ring-inset focus-visible:ring-offset-0 md:text-sm ${!showManualLocation && (errors.state || errors.county) ? 'border-red-500' : ''}`}
-                          />
-                        </div>
-                        {zipLookup.status === 'loading' && (
-                          <p className="pb-2.5 text-xs text-gray-500">{tx('where_zipLookingUp')}</p>
-                        )}
-                        {!showManualLocation && formData.venue.state && formData.venue.county && (
-                          <p className="flex items-center gap-1.5 pb-2 text-sm font-medium text-gray-800 dark:text-slate-200">
-                            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden />
-                            {formData.venue.county}, {formData.venue.state}
-                            <button type="button" onClick={() => setManualLocation(true)} className="!min-h-0 text-xs font-semibold text-brand-700 underline underline-offset-2 hover:opacity-80">{t('intake.change')}</button>
-                          </p>
-                        )}
-                        {!showManualLocation && !formData.venue.zip && (
-                          <button type="button" onClick={() => setManualLocation(true)} className="!min-h-0 pb-2.5 text-xs font-semibold text-brand-700 underline underline-offset-2 hover:opacity-80">{tx('where_manualLink')}</button>
-                        )}
-                      </div>
-                      {zipLookup.status === 'unknown' && (
-                        <p className="mt-1.5 text-xs text-amber-700">{tx('where_zipUnknown')}</p>
-                      )}
-                      {!showManualLocation && zipLookup.status === 'found' && zipLookup.counties.length > 1 && (
-                        <div className="mt-2">
-                          <p className="text-xs font-semibold text-gray-700 dark:text-slate-300">{tx('where_zipWhichCounty')}</p>
-                          <div className="mt-1.5 flex flex-wrap gap-2">
-                            {zipLookup.counties.map((county) => {
-                              const selected = formData.venue.county === county
-                              return (
-                                <button
-                                  key={county}
-                                  type="button"
-                                  aria-pressed={selected}
-                                  onClick={() => updateVenue({ county })}
-                                  className={`rounded-lg border-[1.5px] px-3 py-1.5 text-xs font-semibold transition-colors ${selected ? 'border-brand-600 bg-brand-50 text-brand-900' : 'border-gray-300 bg-white text-gray-800 hover:border-brand-400'}`}
-                                >
-                                  {county}
-                                </button>
-                              )
-                            })}
-                          </div>
-                        </div>
-                      )}
-                      {showManualLocation && (
-                      // Keep State/County/City stacked through tablet widths so the
-                      // native dropdowns stay readable (CP-544). Side-by-side from md+.
-                      // text-base on mobile avoids iOS focus-zoom; md:text-sm restores denser desktop.
-                      <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1.3fr)_minmax(0,1.2fr)]">
-                        <div className="min-w-0">
-                          <label className="mb-1 flex items-center gap-1.5 whitespace-nowrap text-sm font-medium text-gray-700 md:text-xs"><MapPin className="h-3.5 w-3.5 shrink-0 text-brand-600" /> {t('intake.state')}<span className="ml-0.5 font-semibold text-red-500" aria-hidden>*</span></label>
-                          <select
+                      <div className={layout.venueGrid}>
+                        <label className={layout.field}>
+                          <span>{t('intake.state')} <span className="text-red-600" aria-hidden>*</span></span>
+                          <select id="intake-state"
                             value={formData.venue.state}
                             onChange={e => {
                               const state = e.target.value
@@ -4658,42 +4322,49 @@ export default function IntakeWizardQuick() {
                               // county AND city (both are state-specific). Clearing the city too
                               // prevents mismatches like "Palo Alto, Litchfield, CT".
                               const stateChanged = formData.venue.state !== state
-                              updateVenue({
+                              editVenue({
                                 state,
                                 county: stateChanged ? '' : formData.venue.county,
                                 city: stateChanged ? '' : formData.venue.city,
+                                zip: stateChanged ? '' : formData.venue.zip,
                               })
                             }}
-                            className={`input w-full border-gray-300 text-base focus-visible:ring-inset focus-visible:ring-offset-0 md:text-sm ${errors.state ? 'border-red-500' : ''}`}
+                            aria-invalid={!!errors.state}
                           >
                             <option value="">{t('intake.selectState')}</option>
                             {US_STATES.map(s => (<option key={s.code} value={s.code}>{s.name}</option>))}
                           </select>
-                        </div>
-                        <div className="min-w-0">
-                          <label className="mb-1 flex items-center gap-1.5 whitespace-nowrap text-sm font-medium text-gray-700 md:text-xs"><Building2 className="h-3.5 w-3.5 shrink-0 text-brand-600" /> {t('intake.county')}<span className="ml-0.5 font-semibold text-red-500" aria-hidden>*</span></label>
+                        </label>
+                        <label className={layout.field}>
+                          <span>{t('intake.county')} <span className="text-red-600" aria-hidden>*</span></span>
                           {countyOptions.length > 0 ? (
-                            <select value={formData.venue.county} onChange={e => updateVenue({ county: e.target.value })} className={`input w-full border-gray-300 text-base focus-visible:ring-inset focus-visible:ring-offset-0 md:text-sm ${errors.county ? 'border-red-500' : ''}`}>
+                            <select id="intake-county" value={formData.venue.county} onChange={e => editVenue({ county: e.target.value })} aria-invalid={!!errors.county}>
                               <option value="">{t('intake.searchCounty')}</option>
                               {(countyOptions ?? []).map(c => (<option key={c} value={c}>{c}</option>))}
                             </select>
                           ) : (
-                            <input type="text" maxLength={80} value={formData.venue.county} onChange={e => updateVenue({ county: e.target.value })} className={`input w-full border-gray-300 text-base focus-visible:ring-inset focus-visible:ring-offset-0 md:text-sm ${errors.county ? 'border-red-500' : ''}`} placeholder={tx('where_countyPlaceholder')} />
+                            <input id="intake-county" type="text" maxLength={80} value={formData.venue.county} onChange={e => editVenue({ county: e.target.value })} aria-invalid={!!errors.county} placeholder={tx('where_countyPlaceholder')} />
                           )}
-                        </div>
-                        <div className="min-w-0">
-                          <label className="mb-1 flex items-center gap-1.5 whitespace-nowrap text-sm font-medium text-gray-700 md:text-xs"><MapPin className="h-3.5 w-3.5 shrink-0 text-brand-600" /> {t('intake.city')}</label>
-                          <input type="text" maxLength={80} value={formData.venue.city} onChange={e => updateVenue({ city: e.target.value })} className="input w-full border-gray-300 text-base focus-visible:ring-inset focus-visible:ring-offset-0 md:text-sm" placeholder={tx('where_cityPlaceholder')} />
-                        </div>
+                        </label>
+                        <label className={layout.field}>
+                          {t('intake.city')}
+                          <input type="text" maxLength={80} value={formData.venue.city} onChange={e => editVenue({ city: e.target.value })} placeholder={tx('where_cityPlaceholder')} />
+                        </label>
+                        <label className={layout.field}>
+                          {tx('where_zipLabel')}
+                          <input id="intake-zip" type="text" inputMode="numeric" autoComplete="postal-code" maxLength={5} value={formData.venue.zip || ''} onChange={e => void changeZip(e.target.value)} placeholder={tx('where_zipPlaceholder')} />
+                        </label>
                       </div>
+                      {zipLookup.status === 'loading' && <p role="status" className="mt-1.5 text-xs text-slate-500">{tx('where_zipLookingUp')}</p>}
+                      {zipLookup.status === 'unknown' && <p role="status" className="mt-1.5 text-xs text-amber-700 dark:text-amber-300">{tx('where_zipUnknown')}</p>}
+                      {zipLookup.status === 'found' && zipLookup.counties.length > 1 && (
+                        <p role="status" className="mt-1.5 text-xs text-slate-500">{tx('where_zipWhichCounty')}</p>
                       )}
-                      </>
-                    )}
                     <p className="mt-2 flex items-start gap-1.5 text-[10px] leading-tight text-gray-400">
                       <Lock className="mt-0.5 h-3 w-3 shrink-0" aria-hidden /> <span className="min-w-0">{tx('where_reassure')}</span>
                     </p>
                   </div>
-                </div>
+                </section>
                 {/* Estimated filing deadline: full-width banner across the When + Where
                     columns, laid out on two lines (headline row + estimate note). */}
                 {hasFilingDeadline && (() => {
@@ -4715,7 +4386,7 @@ export default function IntakeWizardQuick() {
                         {isUrgent
                           ? <AlertTriangle className="h-3.5 w-3.5 shrink-0 self-center" aria-hidden />
                           : <CalendarClock className="h-3.5 w-3.5 shrink-0 self-center" aria-hidden />}
-                        {' '}{isExpired ? tx('sol_expired') : tx('sol_estimatedFilingDeadline')}
+                        {' '}{isExpired ? tx('sol_expired') : tx(incidentDateIsApproximate ? 'sol_approxDeadline' : 'sol_estimatedFilingDeadline')}
                       </span>
                       <span className={`font-display text-base font-bold leading-none ${dateColor}`}>{filingDeadlineLong}</span>
                       {filingDaysRemaining != null && (
@@ -4745,15 +4416,14 @@ export default function IntakeWizardQuick() {
                 </div>
         )
         const whoInjured = (
-                <div>
-                  <p className="flex items-center gap-1.5 font-display text-[15px] font-semibold leading-tight text-gray-900 dark:text-slate-100">{tx('injuredParty_heading')}</p>
+                <div className={layout.ruledSection}>
+                  <label htmlFor="injuredParty-when" className="font-display text-[15px] font-semibold leading-tight text-gray-900 dark:text-slate-100">{tx('injuredParty_heading')}</label>
                   <p className="mt-0.5 text-xs leading-snug text-gray-500 sm:text-sm">{tx('injuredParty_helper')}</p>
-                  <div className="mt-2">
+                  <div className={`${layout.field} mt-2 max-w-md`}>
                     <select
                       id="injuredParty-when"
                       value={formData.injuredParty}
                       onChange={(e) => updateForm({ injuredParty: e.target.value as typeof formData.injuredParty })}
-                      className="input w-full max-w-md border-gray-300 text-base focus-visible:ring-inset focus-visible:ring-offset-0 md:max-w-xs md:text-sm"
                     >
                       <option value="self">{tx('injuredParty_self')}</option>
                       <option value="child">{tx('injuredParty_child')}</option>
@@ -4895,7 +4565,7 @@ export default function IntakeWizardQuick() {
                 <div id="intake-treatment">
                   <SectionHeader title={<>{tx(isDeceased ? 'treatment_heading_deceased' : 'treatment_heading')}<RequiredTag label={tx('required_tag')} missing={missingRequired.treatment} /></>} helper={tx(isDeceased ? 'treatment_helper_deceased' : 'treatment_helper')} />
                   <div className="mt-3">
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-2">
                       {MEDICAL_TREATMENT_OPTIONS.map(({ value }) => (
                         <ChoiceTile
                           key={value}
@@ -4914,32 +4584,20 @@ export default function IntakeWizardQuick() {
         )
         // How soon after the incident — only relevant once some care was received.
         const careTiming = formData.medicalTreatment.length > 0 && !formData.medicalTreatment.includes('none') && (
-                <div>
-                  <p className="flex items-center gap-1.5 font-display text-[15px] font-semibold leading-tight text-gray-900 dark:text-slate-100">{tx('careTiming_question')}</p>
-                  <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    {CARE_TIMING_OPTIONS.map(({ value, label }) => {
-                      const selected = formData.initialCareTiming === value
-                      return (
-                        <button
-                          key={value}
-                          type="button"
-                          aria-pressed={selected}
-                          onClick={() => updateForm({ initialCareTiming: formData.initialCareTiming === value ? '' : value })}
-                          className={`flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-center text-sm font-semibold transition-colors focus-visible:ring-inset focus-visible:ring-offset-0 ${selected ? 'border-brand-500 bg-brand-50/70 text-brand-800 dark:border-brand-500/50 dark:bg-brand-500/10 dark:text-brand-200' : 'border-slate-200 bg-white text-gray-800 hover:border-brand-300 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-200'}`}
-                        >
-                          {selected && <Check className="h-4 w-4 shrink-0 text-brand-600" aria-hidden />}
-                          {label}
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
+                <label className={`${layout.field} max-w-lg`}>
+                  <span>{tx('careTiming_question')} <span className="font-normal text-slate-500 dark:text-slate-400">· {tx('optional_tag')}</span></span>
+                  <select value={formData.initialCareTiming} onChange={event => updateForm({ initialCareTiming: event.target.value })}>
+                    <option value="">{tx('notAnsweredYet')}</option>
+                    {CARE_TIMING_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </label>
         )
         switch (part) {
           case 'whoInjured': return whoInjured
           case 'story': return story
           case 'treatment': return treatment
-          case 'careExtras': return (emsQuestion || careTiming) ? <div className="space-y-5">{emsQuestion}{careTiming}</div> : null
+          case 'careTiming': return careTiming
+          case 'ems': return emsQuestion
           default: return basics
         }
       }
@@ -6992,7 +6650,11 @@ export default function IntakeWizardQuick() {
           ].filter(Boolean) as { label: string; step: Step }[]).slice(0, 3)
 
           const incidentLines = [
-            getIncidentDate() || tx('notAnsweredYet'),
+            getIncidentDate()
+              ? incidentDateIsApproximate
+                ? `${getIncidentDate().slice(0, 7)} · ${tx('approvedIncident_approximateDate')}`
+                : getIncidentDate()
+              : tx('notAnsweredYet'),
             formatVenueLocation(formData.venue) || tx('notAnsweredYet'),
             getOptionLabel(INJURY_TYPES, formData.injuryType),
             formData.casePosture.faultBelief ? labelForValue(FAULT_BELIEF_OPTIONS, formData.casePosture.faultBelief) : null,
@@ -7055,10 +6717,7 @@ export default function IntakeWizardQuick() {
             { k: tx('evidence_videos'), n: evCount('video') },
             { k: usesPoliceReportLabel(formData.injuryType) ? tx('evidence_policeReport') : tx('evidence_incidentReport'), n: evCount('police_report') },
           ]
-          const legalLines = [
-            { k: tx('card_lawyerRetained'), v: formData.casePosture.attorneyStatus ? labelForValue(ATTORNEY_STATUS_OPTIONS, formData.casePosture.attorneyStatus) : tx('notAnsweredYet') },
-            { k: tx('card_fault'), v: formData.casePosture.faultBelief ? labelForValue(FAULT_BELIEF_OPTIONS, formData.casePosture.faultBelief) : tx('notAnsweredYet') },
-          ]
+          const reviewSettlement = formData.casePosture.acceptedSettlement
           const notesText = formData.narrative.trim() || tx('notAnsweredYet')
           const priorNote = formData.injuryDetails.priorInjury ? `${tx('sum_prior')}: ${labelForValue(PRIOR_INJURY_OPTIONS, formData.injuryDetails.priorInjury)}` : null
 
@@ -7107,42 +6766,36 @@ export default function IntakeWizardQuick() {
           const planPct = Math.round((planDone / planItems.length) * 100)
           const whatNextSteps = [tx('next_s1'), tx('next_s2'), tx('next_s3'), tx('next_s4'), tx('next_s5')]
 
-          const renderCard = (opts: { title: string; icon: LucideIcon; step: Step; anchorId?: string; count?: string; children: ReactNode }) => {
-            const { title, icon: Icon, step, anchorId, count, children } = opts
+          const renderCard = (opts: { title: string; icon: LucideIcon; step: Step; anchorId?: string; count?: string; children: ReactNode; nested?: boolean }) => {
+            const { title, icon: Icon, step, anchorId, count, children, nested } = opts
             return (
-              <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-700 dark:bg-slate-900/40">
+              <section className={nested
+                ? 'mt-3 min-w-0 border-t border-slate-200 pt-2 dark:border-slate-700'
+                : 'min-w-0 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900/40'}>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="flex min-w-0 items-center gap-2 text-sm font-semibold text-gray-900 dark:text-slate-100">
+                  <h3 className="flex min-w-0 items-center gap-2 text-sm font-semibold text-gray-900 dark:text-slate-100">
                     <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-600 dark:bg-brand-900/40"><Icon className="h-4 w-4" aria-hidden /></span>
-                    <span className="truncate">{title}</span>
-                  </span>
-                  <button type="button" onClick={() => editReviewStep(step, anchorId)} className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold text-brand-600 hover:text-brand-700"><Pencil className="h-3 w-3" aria-hidden />{tx('review_edit')}</button>
+                    <span className="break-words">{title}</span>
+                  </h3>
+                  <button type="button" aria-label={`${tx('review_edit')}: ${title}`} onClick={() => editReviewStep(step, anchorId)} className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-semibold text-brand-700 hover:bg-brand-50 dark:text-brand-300 dark:hover:bg-slate-800 sm:min-h-9"><Pencil className="h-3 w-3" aria-hidden />{tx('review_edit')}</button>
                 </div>
                 <div className="mt-2 space-y-1 text-[13px] leading-snug text-gray-600 dark:text-slate-300">{children}</div>
-                <button type="button" onClick={() => editReviewStep(step, anchorId)} className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-brand-600 hover:text-brand-700">{count || tx('card_viewDetails')} <ChevronRight className="h-3 w-3" aria-hidden /></button>
-              </div>
+                {count && <button type="button" onClick={() => editReviewStep(step, anchorId)} className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-brand-600 hover:text-brand-700">{count} <ChevronRight className="h-3 w-3" aria-hidden /></button>}
+              </section>
             )
           }
 
         return (
-          <div className="space-y-3">
-            {/* Completion delight */}
-            <div className="flex items-center justify-center gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-center dark:border-emerald-500/30 dark:bg-emerald-500/10">
-              <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-300" aria-hidden />
-              <div>
-                <p className="font-display text-sm font-bold text-emerald-800 dark:text-emerald-200">{tx('delight_title')}</p>
-                <p className="text-xs leading-snug text-emerald-700/80 dark:text-emerald-300/80">{tx('delight_body')}</p>
-              </div>
-            </div>
-
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="space-y-3" data-intake-panel="review">
+            <p className="text-sm text-slate-600 dark:text-slate-300">{tx('approvedReview_checkAnswers')}</p>
+            <div className="grid items-start gap-2.5 sm:grid-cols-2">
               {renderCard({ title: tx('card_incident'), icon: Car, step: 'when', children: (
-                <>{incidentLines.map((l, i) => <p key={i} className="truncate">{l}</p>)}</>
+                <>{incidentLines.map((l, i) => <p key={i} className="break-words">{l}</p>)}</>
               ) })}
-              {renderCard({ title: tx('card_injury'), icon: HeartPulse, step: 'injury_severity', count: injuryCount > 0 ? `${tx('card_viewAllInjuries')} (${injuryCount})` : undefined, children: (
-                <>{injuryLines.length ? injuryLines.map((l, i) => <p key={i} className="flex items-center gap-1.5"><CheckCircle2 className="h-3 w-3 shrink-0 text-brand-500" aria-hidden /><span className="truncate">{l}</span></p>) : <p>{tx('notAnsweredYet')}</p>}</>
-              ) })}
-              {renderCard({ title: tx('card_financial'), icon: DollarSign, step: 'financial_impact', anchorId: COSTS_ANCHOR_ID, children: (
+              {renderCard({ title: tx('stepHeading_injuriesCosts'), icon: HeartPulse, step: 'injury_severity', count: injuryCount > 0 ? `${tx('card_viewAllInjuries')} (${injuryCount})` : undefined, children: (
+                <>
+                {injuryLines.length ? injuryLines.map((l, i) => <p key={i} className="flex items-center gap-1.5"><CheckCircle2 className="h-3 w-3 shrink-0 text-brand-500" aria-hidden /><span className="min-w-0 break-words">{l}</span></p>) : <p>{tx('notAnsweredYet')}</p>}
+                {renderCard({ title: tx('card_financial'), icon: DollarSign, step: 'financial_impact', anchorId: COSTS_ANCHOR_ID, nested: true, children: (
                 hasAnyFinancial ? (
                 <>{shownFinancialLines.map((row) => (
                   <p key={row.k} className="flex items-center justify-between gap-2">
@@ -7169,25 +6822,46 @@ export default function IntakeWizardQuick() {
                     </button>
                   </div>
                 )
+                ) })}
+                </>
               ) })}
             </div>
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-700 dark:bg-slate-900/40">
+            {renderCard({ title: tx('review_legalTitle'), icon: Scale, step: 'legal_status', anchorId: 'intake-attorney-status', children: (
+              <dl className="grid gap-2 sm:grid-cols-2">
+                <div>
+                  <dt>{tx('card_lawyerRetained')}</dt>
+                  <dd className="font-semibold">{formData.casePosture.attorneyStatus ? labelForValue(ATTORNEY_STATUS_OPTIONS, formData.casePosture.attorneyStatus) : tx('notAnsweredYet')}</dd>
+                </div>
+                <div>
+                  <dt>{tx('sum_acceptedSettlement')}</dt>
+                  <dd className="font-semibold">{reviewSettlement === 'yes' ? tx('settlement_accepted') : reviewSettlement === 'yes_received' ? tx('settlement_received') : reviewSettlement === 'no' ? tx('optionNo') : reviewSettlement ? tx('optionNotSure') : tx('notAnsweredYet')}</dd>
+                </div>
+              </dl>
+            ) })}
+
+            <div className="grid min-w-0 items-start gap-4 border-t border-slate-200 pt-4 dark:border-slate-700 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+            {renderContact(true)}
+            <section className="min-w-0 border-t border-slate-200 pt-3 dark:border-slate-700 md:border-s md:border-t-0 md:ps-4 md:pt-0">
               <p className="mb-2 font-display text-sm font-bold text-slate-900 dark:text-slate-100">{tx('consent_beforeTitle')}</p>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <label className={`flex cursor-pointer items-start gap-2 rounded-xl border px-2.5 py-2 transition-all ${consents.tos && consents.privacy ? 'border-brand-300 bg-brand-50 dark:bg-brand-900/30' : (errors.tos || errors.privacy) ? 'border-red-300 bg-red-50/60 dark:border-red-500/40 dark:bg-red-500/10' : 'border-slate-200 bg-slate-50 hover:border-brand-200 dark:border-slate-700 dark:bg-slate-800/40'}`}>
-                  <input type="checkbox" checked={!!(consents.tos && consents.privacy)} onChange={e => { const checked = e.target.checked; updateForm({ consents: { ...consents, tos: checked, privacy: checked } }) }} className="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 text-brand-600" />
+              <div className="grid gap-2">
+                <label className={`flex min-h-11 cursor-pointer items-start gap-2 rounded-xl border px-2.5 py-2 transition-all ${consents.tos ? 'border-brand-300 bg-brand-50 dark:bg-brand-900/30' : errors.tos ? 'border-red-300 bg-red-50/60 dark:border-red-500/40 dark:bg-red-500/10' : 'border-slate-200 bg-slate-50 hover:border-brand-200 dark:border-slate-700 dark:bg-slate-800/40'}`}>
+                  <input type="checkbox" checked={!!consents.tos} onChange={e => updateForm({ consents: { ...consents, tos: e.target.checked } })} className="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 text-brand-600" />
                   <span className="text-xs leading-snug text-gray-700 dark:text-slate-300">
                     {tx('consent_agreeTermsPre')}
                     <a href="/terms-of-service" target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} className="font-medium text-brand-600 underline underline-offset-2 hover:text-brand-700">{tx('consent_termsLink')}</a>
-                    {tx('consent_termsMid')}
-                    <span className="whitespace-nowrap">
-                      <a href="/privacy-policy" target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} className="font-medium text-brand-600 underline underline-offset-2 hover:text-brand-700">{tx('consent_privacyLink')}</a>
-                      <span className="font-semibold text-red-500" aria-hidden>*</span>
-                    </span>
+                    <span className="font-semibold text-red-500" aria-hidden>*</span>
                   </span>
                 </label>
-                <label className={`flex cursor-pointer items-start gap-2 rounded-xl border px-2.5 py-2 transition-all ${consents.ml_use ? 'border-brand-300 bg-brand-50 dark:bg-brand-900/30' : errors.ml_use ? 'border-red-300 bg-red-50/60 dark:border-red-500/40 dark:bg-red-500/10' : 'border-slate-200 bg-slate-50 hover:border-brand-200 dark:border-slate-700 dark:bg-slate-800/40'}`}>
+                <label className={`flex min-h-11 cursor-pointer items-start gap-2 rounded-xl border px-2.5 py-2 transition-all ${consents.privacy ? 'border-brand-300 bg-brand-50 dark:bg-brand-900/30' : errors.privacy ? 'border-red-300 bg-red-50/60 dark:border-red-500/40 dark:bg-red-500/10' : 'border-slate-200 bg-slate-50 hover:border-brand-200 dark:border-slate-700 dark:bg-slate-800/40'}`}>
+                  <input type="checkbox" checked={!!consents.privacy} onChange={e => updateForm({ consents: { ...consents, privacy: e.target.checked } })} className="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 text-brand-600" />
+                  <span className="text-xs leading-snug text-gray-700 dark:text-slate-300">
+                    {tx('approvedReview_privacyPre')}
+                    <a href="/privacy-policy" target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} className="font-medium text-brand-600 underline underline-offset-2 hover:text-brand-700">{tx('consent_privacyLink')}</a>
+                    <span className="font-semibold text-red-500" aria-hidden>*</span>
+                  </span>
+                </label>
+                <label className={`flex min-h-11 cursor-pointer items-start gap-2 rounded-xl border px-2.5 py-2 transition-all ${consents.ml_use ? 'border-brand-300 bg-brand-50 dark:bg-brand-900/30' : errors.ml_use ? 'border-red-300 bg-red-50/60 dark:border-red-500/40 dark:bg-red-500/10' : 'border-slate-200 bg-slate-50 hover:border-brand-200 dark:border-slate-700 dark:bg-slate-800/40'}`}>
                   <input type="checkbox" checked={!!consents.ml_use} onChange={e => updateForm({ consents: { ...consents, ml_use: e.target.checked } })} className="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 text-brand-600" />
                   <span className="text-xs leading-snug text-gray-700 dark:text-slate-300">
                     {tx('consent_agreeAiPre')}
@@ -7202,6 +6876,7 @@ export default function IntakeWizardQuick() {
                   renders every error in the summary banner at the top, so this
                   printed the same sentence twice on one screen. */}
               <p className="mt-2 flex items-center gap-1.5 text-xs text-gray-400"><Lock className="h-3 w-3" aria-hidden />{tx('consent_privacySecure')}</p>
+            </section>
             </div>
 
             {uploadFailures.length > 0 && assessmentId && (
@@ -7239,27 +6914,32 @@ export default function IntakeWizardQuick() {
     }
   }
 
-  // Each screen shows its required questions first, marked, then one collapsed
-  // group for everything that only improves the estimate.
+  // Keep the required questions visible and group supporting details by topic.
   const renderStep = () => {
     if (currentStep === 'injury_type') {
       return (
-        <div className="space-y-6">
-          <RequiredSummary text={tx('required_summary').replace('{count}', '3')} />
+        <div className="space-y-4" data-intake-panel="incident">
           {renderStepContent('injury_type')}
-          <div className="min-w-0 space-y-6">
+          <div className="min-w-0 space-y-4">
               {renderStepContent('when', 'basics')}
-              {renderSaveProgress()}
+              {renderStepContent('when', 'whoInjured')}
               <OptionalSection
+                icon={FileText}
                 title={tx('optional_story_title')}
                 hint={tx('optional_story_hint')}
                 optionalLabel={tx('optional_tag')}
-                defaultOpen={!!formData.narrative.trim() || formData.injuredParty !== 'self'}
+                defaultOpen={!!formData.narrative.trim()}
               >
-                <div className="space-y-5">
-                  {renderStepContent('when', 'whoInjured')}
-                  {renderStepContent('when', 'story')}
-                </div>
+                {renderStepContent('when', 'story')}
+              </OptionalSection>
+              <OptionalSection
+                icon={Save}
+                title={tx('approvedContact_saveTitle')}
+                hint={tx('contact_optionalDesc')}
+                optionalLabel={tx('optional_tag')}
+                defaultOpen={!!(formData.contact.email || formData.contact.phone)}
+              >
+                {renderContact()}
               </OptionalSection>
           </div>
         </div>
@@ -7269,35 +6949,66 @@ export default function IntakeWizardQuick() {
       const idd = formData.injuryDetails
       const ic = formData.insuranceCoverage
       const cp = formData.casePosture
-      const hasOptionalAnswers =
-        idd.bodyParts.length > 0 || idd.diagnoses.length > 0 || idd.currentSymptoms.length > 0 ||
-        !!idd.recoveryStatus || idd.futureTreatment.length > 0 || !!formData.emsResponded ||
-        !!ic.outOfPocketRange || !!cp.missedWork || !!cp.acceptedSettlement ||
+      const hasAnswer = (value: unknown) =>
+        value !== null && typeof value === 'object' ? Object.keys(value).length > 0 : value === 0 || !!value
+      const hasMedicalAnswers = Object.values(idd).some(hasAnswer) || !!formData.emsResponded
+      const hasFinancialAnswers = !!cp.missedWork || !!cp.acceptedSettlement ||
+        Object.entries(ic).some(([key, value]) => !['medicalBillRange', 'medicalBillExact'].includes(key) && hasAnswer(value))
+      const hasIncidentAnswers =
         // faultParty mirrors the required fault answer, so it says nothing about this group.
-        Object.entries(formData.branch).some(([key, value]) => key !== 'faultParty' && (Array.isArray(value) ? value.length > 0 : !!value))
+        Object.entries(formData.branch).some(([key, value]) => key !== 'faultParty' && hasAnswer(value))
+      const incidentDetails = renderIncidentDetails()
       return (
-        <div className="space-y-6">
+        <div className="space-y-4" data-intake-panel="impact">
           <RequiredSummary text={tx('required_summary').replace('{count}', '5')} />
-          <div className="min-w-0 space-y-6">
+          <div className={layout.impactCore}>
             {renderStepContent('injury_severity')}
-            {renderStepContent('when', 'treatment')}
-            {renderStepContent('financial_impact', 'bills')}
-            {renderInsuranceStatus('fault')}
-            {renderInsuranceStatus('attorney')}
+            <div className={layout.impactPair}>
+              {renderStepContent('when', 'treatment')}
+              {renderStepContent('financial_impact', 'bills')}
+            </div>
+            {renderStepContent('when', 'careTiming')}
+            <div className={layout.impactPair}>
+              {renderInsuranceStatus('fault')}
+              {renderInsuranceStatus('attorney')}
+            </div>
+          </div>
+          <div className={`${layout.ruledSection} grid gap-2.5`}>
             <OptionalSection
-              title={tx('optional_estimate_title')}
-              hint={tx('optional_estimate_hint')}
+              icon={Stethoscope}
+              title={tx('approvedImpact_medical')}
+              hint={tx('approvedImpact_medicalHint')}
               optionalLabel={tx('optional_tag')}
-              defaultOpen={hasOptionalAnswers}
+              defaultOpen={hasMedicalAnswers}
             >
               <div className="space-y-4">
-                {renderIncidentDetails()}
-                {renderStepContent('when', 'careExtras')}
+                {renderStepContent('when', 'ems')}
                 {renderStepContent('injury_severity', 'optional')}
+              </div>
+            </OptionalSection>
+            <OptionalSection
+              icon={Receipt}
+              title={tx('approvedImpact_costs')}
+              hint={tx('approvedImpact_costsHint')}
+              optionalLabel={tx('optional_tag')}
+              defaultOpen={hasFinancialAnswers}
+            >
+              <div className="space-y-4">
                 {renderStepContent('financial_impact')}
                 {renderInsuranceStatus()}
               </div>
             </OptionalSection>
+            {incidentDetails && (
+              <OptionalSection
+                icon={FileText}
+                title={tx('incidentDetails_title')}
+                hint={tx('approvedImpact_incidentHint')}
+                optionalLabel={tx('optional_tag')}
+                defaultOpen={hasIncidentAnswers}
+              >
+                {incidentDetails}
+              </OptionalSection>
+            )}
           </div>
         </div>
       )
@@ -7330,7 +7041,6 @@ export default function IntakeWizardQuick() {
   const injuryDetailsFit = currentStep === 'injury_details' || currentStep === 'injury_severity'
   const showReassurance = currentStep !== 'consent' && !casePostureFit && !injuryDetailsFit && !isFirstStep
   const evidenceFit = currentStep === 'evidence'
-  const denseStepFit = currentStep === 'consent'
   const savedAnswerHintExcludedSteps: Step[] = ['injury_type', 'when', 'evidence', 'consent']
   const showSavedAnswerHint =
     isRevisitingAnsweredStep &&
@@ -7367,12 +7077,9 @@ export default function IntakeWizardQuick() {
       : solPreview?.status === 'warning'
         ? 'bg-amber-500'
         : 'bg-emerald-500'
-  // A date has been provided (typed or month/year) but the deadline also needs venue.
-  const whenDateChosen =
-    (formData.incidentDatePreset === 'custom' && !!customDate) ||
-    (formData.incidentDatePreset === 'month_year' && !!formData.incidentDate)
   const promptForExactDate = () => {
-    updateForm({ incidentDatePreset: 'custom' })
+    setCustomDate('')
+    updateForm({ incidentDatePreset: '', incidentDate: '' })
     setCurrentStep('injury_type')
   }
   // A file the vision precheck flagged as the wrong type (status 'mismatch' or
@@ -7536,7 +7243,7 @@ export default function IntakeWizardQuick() {
   }
 
   return (
-    <div className={`mx-auto flex min-h-[calc(100dvh-4rem)] w-full max-w-[1600px] flex-col overflow-visible px-0 pb-[calc(6.75rem+env(safe-area-inset-bottom))] sm:px-4 sm:pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:min-h-[calc(100dvh-7.5rem)] md:overflow-visible md:px-8 md:py-3 ${isFirstStep ? 'py-1' : 'py-1.5 sm:py-2'}`}>
+    <div className={layout.shell} data-intake-shell>
       {generatingReport && createPortal(
         <ReportGeneratingOverlay
           title={tx('generatingTitle')}
@@ -7551,21 +7258,15 @@ export default function IntakeWizardQuick() {
         />,
         document.body
       )}
-      {/* Sticky so the step title and progress bar stay pinned to the top of the
-          intake scroll area as the claimant scrolls a long step. top-0 is
-          relative to <main> (the scroll container on intake routes), which sits
-          just below the site nav, so there is no overlap with the nav.
-          Full-bleed + border/shadow so scrolled step content does not show
-          through the sides of an inset rounded bar (CP-568). */}
-      <div className="sticky top-0 z-30 mb-1 shrink-0 border-b border-slate-200/90 bg-white/95 px-4 pt-2 pb-1.5 shadow-[0_4px_12px_rgba(15,23,42,0.06)] backdrop-blur-md sm:px-0 dark:border-slate-800 dark:bg-slate-950/95" aria-busy={loading}>
-        <p className={`mb-0.5 text-center text-[11px] font-semibold uppercase tracking-[0.08em] text-brand-700 dark:text-brand-300 md:text-sm ${isFirstStep ? 'hidden sm:block' : 'hidden'}`}>
-          {t('intake.timePromise')}
+      <div className={layout.hero} data-intake-hero aria-busy={loading}>
+        <p className={layout.promise}>
+          {tx('approvedIntake_promise')}
         </p>
-        <h1 className={`text-center font-display font-bold leading-tight text-slate-900 dark:text-slate-50 ${isFirstStep ? 'text-lg sm:text-xl md:text-2xl' : 'text-base sm:text-lg'}`}>
-          {isFirstStep ? t('intake.startHeadline') : stepTitles[currentStep] || visibleSteps[currentStepIndex]?.title}
+        <h1 className={layout.headline}>
+          {isFirstStep ? tx('approvedIncident_headline') : stepTitles[currentStep] || visibleSteps[currentStepIndex]?.title}
         </h1>
         {isFirstStep && (
-          <p className="mx-auto mt-0.5 hidden max-w-2xl text-center text-xs leading-5 text-slate-600 dark:text-slate-300 sm:block sm:text-sm sm:leading-6 md:text-base md:leading-6">
+          <p className="mx-auto mt-0.5 hidden max-w-[700px] text-center text-[13px] leading-5 text-slate-600 dark:text-slate-300 sm:block">
             {t('intake.startHelper')}
           </p>
         )}
@@ -7607,19 +7308,14 @@ export default function IntakeWizardQuick() {
           </span>
         </div>
         <div
-          className="mt-2"
+          className={layout.progress}
           role="progressbar"
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.round(progressPercent)}
           aria-label={tx('progress_ariaLabel')}
         >
-          <div className="cc-progress">
-            <div
-              className="cc-progress-bar motion-reduce:transition-none"
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
+          <div className={layout.progressFill} style={{ width: `${progressPercent}%` }} />
         </div>
         <p className="sr-only">{Math.round(progressPercent)} {tx('progress_percentComplete')}</p>
         {/* Step 1 shows the deadline in its own card; later steps repeat it only when it is close. */}
@@ -7694,13 +7390,9 @@ export default function IntakeWizardQuick() {
         </div>
       )}
 
-      {/* Step 1: reserve the hint's space so returning to an answered first step doesn't shift the layout. */}
-      {isFirstStep && Object.keys(errors).length === 0 && (
+      {isFirstStep && isRevisitingAnsweredStep && Object.keys(errors).length === 0 && (
         <div
-          aria-hidden={!isRevisitingAnsweredStep}
-          className={`mx-4 mb-1 shrink-0 rounded-lg border px-3 py-1 text-xs leading-5 sm:mx-0 sm:px-4 sm:text-sm ${
-            isRevisitingAnsweredStep ? 'border-emerald-100 bg-emerald-50 text-emerald-900' : 'invisible border-transparent'
-          }`}
+          className="mx-4 mb-1 shrink-0 rounded-lg border border-emerald-100 bg-emerald-50 px-3 py-1 text-xs leading-5 text-emerald-900 sm:mx-0 sm:px-4 sm:text-sm"
         >
           <span className="inline-flex items-center gap-1 font-semibold"><Check className="h-3.5 w-3.5" aria-hidden /> {tx('savedAnswer_title')}</span> {tx('savedAnswer_hint')}
         </div>
@@ -7719,40 +7411,21 @@ export default function IntakeWizardQuick() {
       )}
 
       <div
-        className={`mx-4 mb-1 flex flex-col overflow-visible rounded-xl border border-slate-200/90 bg-white shadow-card transition-shadow hover:shadow-card-hover dark:border-slate-700 dark:bg-slate-900/80 motion-reduce:hover:shadow-card sm:mx-0 sm:rounded-2xl md:overflow-visible md:rounded-3xl ${denseStepFit ? 'px-0 py-2.5 sm:p-2.5 md:p-4' : casePostureFit ? 'px-0 py-3 sm:p-4 md:p-5' : 'px-0 py-3 sm:p-4 md:p-6'} ${isFirstStep ? 'py-2 sm:py-2.5 md:py-3' : ''} ${denseStepFit ? 'text-sm md:text-base' : 'text-base'} ${
-          denseStepFit
-            ? "[&_button]:min-h-9 [&_button]:py-2 [&_button]:text-xs [&_button]:leading-tight md:[&_button]:min-h-10 md:[&_button]:text-sm [&_input:not([type='checkbox'])]:min-h-10 [&_input:not([type='checkbox'])]:text-sm [&_select]:min-h-10 [&_select]:text-sm [&_p.text-lg]:text-sm [&_p.text-sm]:text-xs [&_span.text-sm]:text-xs [&_textarea]:min-h-[3rem] [&_textarea]:py-2 [&_textarea]:text-sm"
-            : casePostureFit
-              ? "[&_button]:min-h-10 [&_button]:py-2 [&_button]:text-sm [&_button]:leading-snug md:[&_button]:min-h-11 [&_input:not([type='checkbox'])]:min-h-11 [&_input:not([type='checkbox'])]:text-base [&_label]:text-sm [&_p.text-sm]:text-[15px] [&_p.text-xs]:text-[13px] [&_select]:min-h-11 [&_select]:text-base [&_textarea]:min-h-[3.5rem] [&_textarea]:py-2 [&_textarea]:text-sm"
-              : "[&_input:not([type='checkbox'])]:min-h-11 [&_input:not([type='checkbox'])]:text-base [&_select]:min-h-11 [&_select]:text-base [&_textarea]:min-h-[4.75rem] [&_textarea]:py-2 [&_textarea]:text-base [&_textarea]:leading-snug"
-        } min-h-0`}
+        className={layout.panel}
+        data-intake-frame
       >
-        <div ref={stepScrollRef} className="px-4 pb-2 sm:px-2 sm:pb-0">
+        <div ref={stepScrollRef} className="min-w-0">
           {renderStep()}
         </div>
-      </div>
 
-      <p className={`mb-1 hidden shrink-0 text-center text-xs leading-relaxed text-slate-500 dark:text-slate-400 sm:block md:text-sm`}>
-        {t('intake.privacyNote')}
-      </p>
-
-      {/* Mobile: a fixed bottom bar so Back/Next stay reachable no matter how tall
-          the step grows (e.g. expanding "Additional information"). `sticky` on a
-          last child collapsed to the end of the scrolled content and vanished.
-          sm+: back to an in-flow card below the step. */}
-      <div ref={navBarRef} className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200/90 bg-white/95 px-4 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-4px_20px_rgba(15,23,42,0.10)] backdrop-blur transition-transform duration-150 ease-out dark:border-slate-700 dark:bg-slate-950/95 sm:static sm:inset-auto sm:z-20 sm:mx-0 sm:shrink-0 sm:transform-none sm:rounded-2xl sm:border sm:px-1.5 sm:py-1.5 sm:shadow-lg sm:shadow-slate-200/70 md:rounded-3xl">
+      <div ref={navBarRef} className={layout.actions} data-intake-actions>
       <div className="flex flex-row items-stretch gap-2 sm:items-center sm:justify-between">
         <button
           type="button"
           onClick={() => {
             setErrors({})
             if (currentStepIndex === 0) {
-              if (subtypePanelOpen) {
-                setSubtypePanelOpen(false)
-                updateForm({ injuryType: '', claimType: '', incidentSubtype: '', otherInjuryDescription: '', branch: {} })
-              } else {
-                navigate('/')
-              }
+              navigate('/')
               return
             }
             if (returnToReviewFromStep === currentStep) {
@@ -7762,7 +7435,7 @@ export default function IntakeWizardQuick() {
             }
             setCurrentStep(visibleSteps[currentStepIndex - 1].key)
           }}
-          className={`${currentStepIndex === 0 && !subtypePanelOpen ? 'hidden' : 'inline-flex'} min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition-colors hover:border-slate-400 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:px-5`}
+          className={`${currentStepIndex === 0 ? 'hidden' : 'inline-flex'} min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition-colors hover:border-slate-400 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:px-5`}
         >
           <ChevronLeft className="h-4 w-4" aria-hidden /> {t('common.back')}
         </button>
@@ -7770,10 +7443,10 @@ export default function IntakeWizardQuick() {
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={loading}
-            className="min-h-11 flex-1 rounded-xl bg-accent-600 px-5 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-accent-700 disabled:opacity-50 sm:ml-auto sm:flex-none sm:px-6"
+            disabled={loading || contactCheckPending}
+            className={`${layout.primary} min-h-11 flex-1 rounded-xl px-5 py-2 text-sm font-semibold shadow-sm transition-colors disabled:opacity-50 sm:ml-auto sm:flex-none sm:px-6`}
           >
-            {loading ? t('intake.submitting') : tx('cta_generateReport')}
+            {loading ? t('intake.submitting') : contactCheckPending ? tx('dupContact_checking') : tx('cta_generateReport')}
           </button>
         ) : currentStep === 'evidence' || currentStep === 'case_details' ? (
           <div className="flex flex-1 items-center justify-end gap-3 sm:ml-auto sm:flex-none">
@@ -7797,13 +7470,18 @@ export default function IntakeWizardQuick() {
             type="button"
             onClick={validateAndNext}
             disabled={contactCheckPending}
-            className="inline-flex min-h-11 flex-1 items-center justify-center rounded-xl bg-accent-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-accent-700 disabled:opacity-70 sm:ml-auto sm:flex-none"
+            className={`${layout.primary} inline-flex min-h-11 flex-1 items-center justify-center rounded-xl px-6 py-2.5 text-sm font-bold shadow-sm transition-colors disabled:opacity-70 sm:ml-auto sm:flex-none`}
           >
             {contactCheckPending ? tx('dupContact_checking') : currentStep === 'injury_severity' ? tx('cta_continueReview') : t('common.next')} <ChevronRight className="h-4 w-4 ml-1" aria-hidden />
           </button>
         )}
       </div>
       </div>
+      </div>
+
+      <p className="mt-1.5 hidden text-center text-xs leading-relaxed text-slate-500 dark:text-slate-400 sm:block">
+        {t('intake.privacyNote')}
+      </p>
 
       {contactDuplicate && createPortal(
         <div
@@ -7831,7 +7509,7 @@ export default function IntakeWizardQuick() {
                   const email = formData.contact.email.trim().toLowerCase()
                   confirmedIntakeContactRef.current = `${email}|${formData.contact.phone.replace(/\D/g, '').slice(-10)}`
                   setContactDuplicate(null)
-                  validateAndNextRef.current()
+                  resumeContactActionRef.current()
                 }}
                 className="inline-flex min-h-10 flex-1 items-center justify-center rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-accent-700"
               >
