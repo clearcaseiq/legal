@@ -400,7 +400,7 @@ it('resumes an old draft saved on a retired step onto the screen that now asks i
 
 it('restores a saved approximate incident date without asking for an exact day', async () => {
   localStorage.setItem('intake_quick_draft_v2', JSON.stringify({
-    formData: { incidentDatePreset: 'month_year', incidentDate: '2021-06-15' },
+    formData: { injuryType: 'vehicle', incidentDatePreset: 'month_year', incidentDate: '2021-06-15' },
     currentStep: 'injury_type',
   }))
   await mount()
