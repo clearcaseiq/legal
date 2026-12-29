@@ -243,13 +243,22 @@ it('three screens: what happened -> injuries & costs -> review', async () => {
 
   await change(document.getElementById('incident-exact-date') as HTMLInputElement, localIsoToday())
   const month = localIsoToday().slice(0, 7)
-  const precision = document.getElementById('incident-date-precision') as HTMLSelectElement
-  await change(precision, 'approximate')
-  expect((document.getElementById('incident-approximate-month') as HTMLInputElement).value).toBe(month)
-  await change(precision, 'exact')
+  const monthInput = () => document.getElementById('incident-approximate-month') as HTMLSelectElement
+  const yearInput = () => document.getElementById('incident-approximate-year') as HTMLSelectElement
+  const approximateMode = buttonWithText(en.intake.approvedIncident_monthYearOnly)
+  await click(approximateMode)
+  expect(approximateMode.getAttribute('aria-pressed')).toBe('true')
+  expect(monthInput().value).toBe(month.slice(5, 7))
+  expect(yearInput().value).toBe(month.slice(0, 4))
+  await click(buttonWithText(en.intake.approvedIncident_exactDate))
   expect((document.getElementById('incident-exact-date') as HTMLInputElement).value).toBe('')
-  await change(precision, 'approximate')
-  await change(document.getElementById('incident-approximate-month') as HTMLInputElement, month)
+  await click(approximateMode)
+  await change(monthInput(), month.slice(5, 7))
+  expect(yearInput().value).toBe('')
+  await click(buttonWithText('Next'))
+  expect(document.body.textContent).toContain(en.intake.error_enterDate)
+  expect(monthInput().value).toBe(month.slice(5, 7))
+  await change(yearInput(), month.slice(0, 4))
   await change(document.getElementById('intake-zip') as HTMLInputElement, '94520')
   await flush(50)
   expect((document.getElementById('intake-state') as HTMLSelectElement).value).toBe('CA')
@@ -387,4 +396,18 @@ it('resumes an old draft saved on a retired step onto the screen that now asks i
   await flush(100)
   expectNoCrash()
   expect(document.body.textContent).toContain(en.intake.stepHeading_injuriesCosts)
+}, 20000)
+
+it('restores a saved approximate incident date without asking for an exact day', async () => {
+  localStorage.setItem('intake_quick_draft_v2', JSON.stringify({
+    formData: { incidentDatePreset: 'month_year', incidentDate: '2021-06-15' },
+    currentStep: 'injury_type',
+  }))
+  await mount()
+  await flush(100)
+  expectNoCrash()
+  expect(buttonWithText(en.intake.approvedIncident_monthYearOnly).getAttribute('aria-pressed')).toBe('true')
+  expect((document.getElementById('incident-approximate-month') as HTMLSelectElement).value).toBe('06')
+  expect((document.getElementById('incident-approximate-year') as HTMLSelectElement).value).toBe('2021')
+  expect(document.getElementById('incident-exact-date')).toBeNull()
 }, 20000)

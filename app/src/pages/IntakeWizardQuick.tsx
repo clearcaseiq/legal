@@ -1286,6 +1286,7 @@ export default function IntakeWizardQuick() {
   const resumeContactActionRef = useRef<() => void>(() => {})
   const [returnToReviewFromStep, setReturnToReviewFromStep] = useState<Step | null>(null)
   const [customDate, setCustomDate] = useState('')
+  const [partialIncidentMonth, setPartialIncidentMonth] = useState({ month: '', year: '' })
   const [detectedLocation, setDetectedLocation] = useState<{ city: string; county: string; state: string } | null>(null)
   const [locationAccepted, setLocationAccepted] = useState(false)
   // AI narrative extraction: status and last result.
@@ -4189,60 +4190,89 @@ export default function IntakeWizardQuick() {
                         ? tx('narrative_ph_toxic')
                         : tx('narrative_placeholder')
         const venueStateName = US_STATES.find(s => s.code === formData.venue.state)?.name
+        const today = isoToday()
+        const currentYear = Number(today.slice(0, 4))
+        const minimumYear = Number(MIN_INCIDENT_DATE.slice(0, 4))
+        const selectedMonth = formData.incidentDate.slice(5, 7) || partialIncidentMonth.month
+        const selectedYear = formData.incidentDate.slice(0, 4) || partialIncidentMonth.year
+        const monthNames = new Intl.DateTimeFormat(language, { month: 'long', timeZone: 'UTC' })
+        const changePrecision = (approximate: boolean) => {
+          if (incidentDateIsApproximate === approximate) return
+          const month = approximate && isValidIncidentDate(exactDateValue, today) ? `${exactDateValue.slice(0, 7)}-01` : ''
+          setPartialIncidentMonth({ month: '', year: '' })
+          setCustomDate('')
+          updateForm({ incidentDatePreset: approximate ? 'month_year' : '', incidentDate: month })
+          setErrors(({ incidentDate: _cleared, ...rest }) => rest)
+        }
+        const changeApproximateDate = (month: string, year: string) => {
+          // A month chosen before the year may be in the future for the year just selected.
+          const nextMonth = Number(year) === currentYear && month > today.slice(5, 7) ? '' : month
+          const candidate = `${year}-${nextMonth}-01`
+          const valid = isValidIncidentDate(candidate, today)
+          setPartialIncidentMonth({ month: nextMonth, year })
+          updateForm({ incidentDatePreset: 'month_year', incidentDate: valid ? candidate : '' })
+          if (valid) setErrors(({ incidentDate: _cleared, ...rest }) => rest)
+        }
         const basics = (
                 <div id="intake-incident-basics" className="scroll-mt-24 space-y-4">
                 {/* When */}
                 <section className={layout.ruledSection}>
                   <SectionHeader title={<>{tx('when_heading')}<RequiredTag label={tx('required_tag')} missing={missingRequired.incidentDate} /></>} helper={tx('when_helper')} />
-                  <div className={layout.fieldGrid}>
-                    <label className={layout.field}>
-                      {tx('approvedIncident_datePrecision')}
-                      <select id="incident-date-precision"
-                        value={incidentDateIsApproximate ? 'approximate' : 'exact'}
-                        onChange={event => {
-                          const approximate = event.target.value === 'approximate'
-                          const month = approximate && exactDateValue ? `${exactDateValue.slice(0, 7)}-01` : ''
-                          setCustomDate('')
-                          updateForm({ incidentDatePreset: approximate ? 'month_year' : '', incidentDate: month })
-                        }}
-                      >
-                        <option value="exact">{tx('approvedIncident_exactDate')}</option>
-                        <option value="approximate">{tx('approvedIncident_approximateDate')}</option>
-                      </select>
-                    </label>
+                  <div className={layout.dateModes} role="group" aria-label={tx('approvedIncident_datePrecision')}>
+                    <button id="incident-date-mode-exact" type="button" className={layout.dateMode}
+                      aria-pressed={!incidentDateIsApproximate} aria-controls="incident-date-fields" onClick={() => changePrecision(false)}>
+                      {tx('approvedIncident_exactDate')}
+                    </button>
+                    <button id="incident-date-mode-approximate" type="button" className={layout.dateMode}
+                      aria-pressed={incidentDateIsApproximate} aria-controls="incident-date-fields" onClick={() => changePrecision(true)}>
+                      {tx('approvedIncident_monthYearOnly')}
+                    </button>
+                  </div>
+                  <div id="incident-date-fields" className="mt-2 max-w-md">
                     {incidentDateIsApproximate ? (
-                      <label className={layout.field}>
-                        {tx('approvedIncident_approximateDate')}
-                        <input
-                          key="incident-month"
-                          id="incident-approximate-month"
-                          type="month"
-                          placeholder="YYYY-MM"
-                          min={MIN_INCIDENT_DATE.slice(0, 7)}
-                          max={isoToday().slice(0, 7)}
-                          defaultValue={formData.incidentDate.slice(0, 7)}
-                          aria-invalid={!!errors.incidentDate}
-                          onChange={event => {
-                            const month = event.target.value
-                            const valid = /^\d{4}-\d{2}$/.test(month) && isValidIncidentDate(`${month}-01`, isoToday())
-                            updateForm({ incidentDatePreset: 'month_year', incidentDate: valid ? `${month}-01` : '' })
-                          }}
-                        />
-                      </label>
+                      <>
+                        <p id="incident-date-help" className="text-xs leading-5 text-slate-600 dark:text-slate-400">{tx('approvedIncident_monthYearHelp')}</p>
+                        <div className={layout.fieldGrid}>
+                          <label className={layout.field}>
+                            {tx('approvedIncident_month')}
+                            <select id="incident-approximate-month" value={selectedMonth} aria-invalid={!!errors.incidentDate && !selectedMonth}
+                              aria-describedby="incident-date-help" onChange={event => changeApproximateDate(event.target.value, selectedYear)}>
+                              <option value="">{tx('approvedIncident_selectMonth')}</option>
+                              {Array.from({ length: 12 }, (_, index) => {
+                                const value = String(index + 1).padStart(2, '0')
+                                return <option key={value} value={value} disabled={Number(selectedYear) === currentYear && value > today.slice(5, 7)}>
+                                  {monthNames.format(new Date(Date.UTC(2020, index, 1)))}
+                                </option>
+                              })}
+                            </select>
+                          </label>
+                          <label className={layout.field}>
+                            {tx('approvedIncident_year')}
+                            <select id="incident-approximate-year" value={selectedYear} aria-invalid={!!errors.incidentDate && !selectedYear}
+                              aria-describedby="incident-date-help" onChange={event => changeApproximateDate(selectedMonth, event.target.value)}>
+                              <option value="">{tx('approvedIncident_selectYear')}</option>
+                              {Array.from({ length: currentYear - minimumYear + 1 }, (_, index) => {
+                                const year = currentYear - index
+                                return <option key={year} value={year}>{year}</option>
+                              })}
+                            </select>
+                          </label>
+                        </div>
+                      </>
                     ) : (
                       <label className={layout.field}>
-                        {tx('approvedIncident_exactDate')}
+                        {tx('approvedIncident_dateLabel')}
                         <input
                           key="incident-exact-date"
                           id="incident-exact-date"
                           type="date"
                           min={MIN_INCIDENT_DATE}
-                          max={isoToday()}
+                          max={today}
                           value={exactDateValue}
                           aria-invalid={!!errors.incidentDate}
                           onChange={event => {
                             const date = event.target.value
-                            if (date && date > isoToday()) {
+                            if (date && date > today) {
                               setErrors(previous => ({ ...previous, incidentDate: tx('error_futureDate') }))
                               return
                             }
