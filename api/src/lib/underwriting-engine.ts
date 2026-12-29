@@ -79,6 +79,47 @@ export interface DocumentationResult {
    * drift apart again, so the points are published rather than duplicated.
    */
   gaps: DocumentationGap[]
+  /**
+   * Where each item stands. Only `verified` and `uploaded_unverified` earn
+   * credit; `diagnoses` is reported for display and earns none.
+   */
+  provenance: Record<DocumentationItem, DocumentationProvenance>
+  /**
+   * Who confirmed a `verified` item: the automated reader (text extraction and
+   * document classification) or an attorney who reviewed the file. Neither is
+   * authentication of the document. Null for items that are not verified.
+   */
+  confirmedBy: Record<DocumentationItem, DocumentationConfirmation | null>
+}
+
+export type DocumentationItem =
+  | 'medicalRecords'
+  | 'medicalBills'
+  | 'diagnoses'
+  | 'policeReport'
+  | 'photos'
+  | 'wageProof'
+  | 'dailyImpact'
+
+/**
+ * - `verified`: a document is on file and its content was read and classified.
+ * - `uploaded_unverified`: a document is on file but has not been read yet.
+ * - `self_reported`: only the claimant's answer or figure supports it.
+ * - `missing`: nothing supports it.
+ */
+export type DocumentationProvenance = 'verified' | 'uploaded_unverified' | 'self_reported' | 'missing'
+export type DocumentationConfirmation = 'automated_extraction' | 'attorney_review'
+
+/** The words every surface uses for these states, so plaintiff and attorney views agree. */
+export const PROVENANCE_LABELS: Record<DocumentationProvenance, string> = {
+  verified: 'Verified',
+  uploaded_unverified: 'Uploaded, not yet reviewed',
+  self_reported: 'Self-reported',
+  missing: 'Missing',
+}
+export const CONFIRMATION_LABELS: Record<DocumentationConfirmation, string> = {
+  automated_extraction: 'read automatically',
+  attorney_review: 'reviewed by an attorney',
 }
 
 export interface EconomicDamagesResult {
@@ -172,6 +213,8 @@ type EvidenceLike = {
   originalName?: string | null
   aiClassification?: string | null
   aiSummary?: string | null
+  /** Set when an attorney reviewed the file (`POST /leads/:leadId/evidence/:fileId/review`). */
+  isVerified?: boolean | null
 }
 
 export type UnderwritingInput = {
@@ -751,20 +794,54 @@ export function calculateDocumentation(input: UnderwritingInput): DocumentationR
   const evidenceSetDerived = hasDerivedEvidenceSet(facts)
 
   // Documentation is what is on file. An injury answer is not a medical record,
-  // and an intake bill range (stored as its midpoint in `med_charges`) is not a
-  // bill: QA case cmxyz7ilp001hqup1lj1pzf7h scored 45 of 100 with nothing uploaded.
-  const selfReportedCharges = damages.med_charges_source === 'self_reported'
-  const medicalRecords = evidenceSet.has('medical_records') ||
-    (!evidenceSetDerived && hasEvidence(evidenceFiles, 'medical_records'))
-  const medicalBills = evidenceSet.has('medical_bills') || Number(damages.extracted_med_charges || 0) > 0 ||
-    (!evidenceSetDerived && (hasEvidence(evidenceFiles, 'bills') ||
-      Number((selfReportedCharges ? 0 : damages.med_charges) || damages.med_paid || 0) > 0))
-  const policeReport = evidenceSet.has('police_report') ||
-    (!evidenceSetDerived && hasEvidence(evidenceFiles, 'police_report', ['incident_report']))
-  const photos = evidenceSet.has('photos') || Number(damages.photo_count || 0) > 0 ||
-    (!evidenceSetDerived && hasEvidence(evidenceFiles, 'photos', ['photo', 'image']))
-  const wageProof = Number(damages.extracted_wage_loss || 0) > 0 ||
-    (!evidenceSetDerived && (hasEvidence(evidenceFiles, 'wage_loss', ['paystub', 'payroll']) || Number(damages.wage_loss || damages.estimated_wage_loss || 0) > 0))
+  // and a figure the claimant typed or picked from a range (bills, wages) is not
+  // a bill or a pay stub: QA case cmxyz7ilp001hqup1lj1pzf7h scored 45 of 100 with
+  // nothing uploaded. Only a verified upload, an amount read from one, or (until
+  // recalculation has looked) a labelled upload earns credit.
+  const provenanceOf = (verified: boolean, uploaded: boolean, reported: boolean): DocumentationProvenance =>
+    verified ? 'verified' : uploaded ? 'uploaded_unverified' : reported ? 'self_reported' : 'missing'
+
+  const records = provenanceOf(
+    evidenceSet.has('medical_records'),
+    !evidenceSetDerived && hasEvidence(evidenceFiles, 'medical_records'),
+    injuries.length > 0,
+  )
+  const bills = provenanceOf(
+    evidenceSet.has('medical_bills') || Number(damages.extracted_med_charges || 0) > 0,
+    !evidenceSetDerived && hasEvidence(evidenceFiles, 'bills'),
+    Number(damages.med_charges || damages.med_paid || damages.estimated_med_charges || 0) > 0,
+  )
+  const police = provenanceOf(
+    evidenceSet.has('police_report'),
+    !evidenceSetDerived && hasEvidence(evidenceFiles, 'police_report', ['incident_report']),
+    false,
+  )
+  const photoProof = provenanceOf(
+    evidenceSet.has('photos') || Number(damages.photo_count || 0) > 0,
+    !evidenceSetDerived && hasEvidence(evidenceFiles, 'photos', ['photo', 'image']),
+    false,
+  )
+  const wages = provenanceOf(
+    evidenceSet.has('wage_proof') || Number(damages.extracted_wage_loss || 0) > 0,
+    !evidenceSetDerived && hasEvidence(evidenceFiles, 'wage_loss', ['paystub', 'payroll', 'wage_verification']),
+    Number(damages.wage_loss || damages.estimated_wage_loss || 0) > 0,
+  )
+  // A diagnosis is supported by a code read from the records, not by the
+  // claimant naming it. It earns no points of its own.
+  const icdCodes = Array.isArray(facts?.clinical?.icdCodes) ? facts.clinical.icdCodes : []
+  const reportedDiagnoses = injuries.some((injury: any) =>
+    (Array.isArray(injury?.diagnoses) && injury.diagnoses.length > 0) || injury?.fracture === true || injury?.tbi === true,
+  )
+  const diagnoses = provenanceOf(icdCodes.length > 0, records === 'uploaded_unverified', reportedDiagnoses)
+
+  const onFile = (status: DocumentationProvenance) => status === 'verified' || status === 'uploaded_unverified'
+  const medicalRecords = onFile(records)
+  const medicalBills = onFile(bills)
+  const policeReport = onFile(police)
+  const photos = onFile(photoProof)
+  const wageProof = onFile(wages)
+  // The claimant's own account of daily impact. It is a statement by nature, so
+  // it is credited as one and labelled self-reported, never as a record.
   const dailyImpact = injuries.some((injury: any) => Array.isArray(injury?.lifestyleImpact) && injury.lifestyleImpact.length > 0)
 
   const claimType = String(input.claimType || '').toLowerCase().replace(/[\s-]+/g, '_')
@@ -800,7 +877,33 @@ export function calculateDocumentation(input: UnderwritingInput): DocumentationR
 
   const normalized = clamp(score)
   const grade = normalized >= 80 ? 'Strong' : normalized >= 55 ? 'Good' : normalized >= 30 ? 'Developing' : 'Sparse'
-  return { score: normalized, grade, positives, missing, gaps }
+  const provenance: DocumentationResult['provenance'] = {
+    medicalRecords: records,
+    medicalBills: bills,
+    diagnoses,
+    policeReport: police,
+    photos: photoProof,
+    wageProof: wages,
+    dailyImpact: dailyImpact ? 'self_reported' : 'missing',
+  }
+  const reviewedCategories: Record<DocumentationItem, string[]> = {
+    medicalRecords: ['medical_records'],
+    medicalBills: ['bills'],
+    diagnoses: ['medical_records'],
+    policeReport: ['police_report'],
+    photos: ['photos'],
+    wageProof: ['wage_verification', 'wage_loss'],
+    dailyImpact: [],
+  }
+  const attorneyReviewed = (item: DocumentationItem) =>
+    evidenceFiles.some((file) => file.isVerified === true && reviewedCategories[item].includes(String(file.category || '')))
+  const confirmedBy = Object.fromEntries(
+    (Object.keys(provenance) as DocumentationItem[]).map((item) => [
+      item,
+      provenance[item] !== 'verified' ? null : attorneyReviewed(item) ? 'attorney_review' : 'automated_extraction',
+    ]),
+  ) as DocumentationResult['confirmedBy']
+  return { score: normalized, grade, positives, missing, gaps, provenance, confirmedBy }
 }
 
 function getVenueModifier(county?: string | null) {

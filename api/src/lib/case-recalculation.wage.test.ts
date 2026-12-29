@@ -78,6 +78,29 @@ describe('wage loss does not ratchet across recalculations', () => {
   })
 })
 
+// Wage proof is documentation credit, so like bills and records it comes from a
+// readable upload, never from the claimant's reported figure.
+describe('wage proof in the verified evidence set', () => {
+  it('adds a readable wage document', () => {
+    const payStub = { id: 'stub', originalName: 'paystub.pdf', category: 'wage_verification', ocrText: PAY_STUB }
+    const merged = mergeEvidenceIntoFacts({ damages: { wage_loss: 2000 } }, [payStub]) as any
+    expect(merged.evidence).toContain('wage_proof')
+  })
+
+  it('leaves out an unreadable one and counts it for re-upload', () => {
+    const blank = { id: 'blank', originalName: 'stub.jpg', category: 'wage_verification', ocrText: '' }
+    const merged = mergeEvidenceIntoFacts({ damages: { wage_loss: 2000 } }, [blank]) as any
+    expect(merged.evidence).not.toContain('wage_proof')
+    expect(merged.damages.evidence_unverified_count).toBe(1)
+  })
+
+  it('drops the credit when the wage document is removed', () => {
+    const payStub = { id: 'stub', originalName: 'paystub.pdf', category: 'wage_verification', ocrText: PAY_STUB }
+    const afterRemoval = mergeEvidenceIntoFacts(mergeEvidenceIntoFacts({ damages: {} }, [payStub]), []) as any
+    expect(afterRemoval.evidence).not.toContain('wage_proof')
+  })
+})
+
 // Rows written before `intake_wage_loss` existed carry the ratcheted figure in
 // `wage_loss` itself. Reading it back as the claimant's own number would stamp the
 // inflation as self-reported on the first run after the fix and make it permanent,
