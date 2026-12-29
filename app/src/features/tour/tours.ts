@@ -33,6 +33,12 @@ export type TourStep = {
   staffAnyPermission?: string[]
   /** How long to wait for the target before skipping; shorter for elements that often don't exist. */
   waitMs?: number
+  /**
+   * Left out when the tour starts unless `[data-tour=<this>]` is on the page then
+   * (claimant tabs that appear only once an attorney accepts), so "Step n of total"
+   * counts only steps this user will see.
+   */
+  requires?: string
 }
 
 export type TourDefinition = {
@@ -109,15 +115,16 @@ export const TOURS: Record<TourId, TourDefinition> = {
     steps: [
       { id: 'welcome', route: '/dashboard?tab=dashboard', target: 'client-progress' },
       // Only once an attorney is matched.
-      { id: 'attorney', route: '/dashboard?tab=dashboard', target: 'client-attorney', waitMs: 1500 },
+      // The attorney card shows only on the main tab, but the Tasks tab marks a matched case from any tab.
+      { id: 'attorney', route: '/dashboard?tab=dashboard', target: 'client-attorney', waitMs: 1500, requires: 'client-tab-tasks' },
       { id: 'tabs', route: '/dashboard?tab=dashboard', target: 'client-tabs' },
       // Tasks, value, journal, cases, and attorney review stay off the nav until a lawyer accepts.
-      { id: 'tasks', route: '/dashboard?tab=tasks', target: 'client-tab-tasks', waitMs: 400 },
+      { id: 'tasks', route: '/dashboard?tab=tasks', target: 'client-tab-tasks', waitMs: 400, requires: 'client-tab-tasks' },
       { id: 'documents', route: '/dashboard?tab=documents', target: 'client-tab-documents' },
-      { id: 'attorneyReview', route: '/dashboard?tab=attorney', target: 'client-tab-attorney', waitMs: 400 },
-      { id: 'value', route: '/dashboard?tab=value', target: 'client-tab-value', waitMs: 400 },
-      { id: 'journal', route: '/dashboard?tab=journal', target: 'client-tab-journal', waitMs: 400 },
-      { id: 'cases', route: '/dashboard?tab=cases', target: 'client-tab-cases', waitMs: 400 },
+      { id: 'attorneyReview', route: '/dashboard?tab=attorney', target: 'client-tab-attorney', waitMs: 400, requires: 'client-tab-attorney' },
+      { id: 'value', route: '/dashboard?tab=value', target: 'client-tab-value', waitMs: 400, requires: 'client-tab-value' },
+      { id: 'journal', route: '/dashboard?tab=journal', target: 'client-tab-journal', waitMs: 400, requires: 'client-tab-journal' },
+      { id: 'cases', route: '/dashboard?tab=cases', target: 'client-tab-cases', waitMs: 400, requires: 'client-tab-cases' },
       { id: 'messages', route: '/messaging', target: 'client-messages' },
       { id: 'help', route: '/dashboard?tab=dashboard', target: 'client-tour-button' },
     ],
