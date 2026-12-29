@@ -8,23 +8,21 @@ import {
 function decide(title: string, flags: Record<string, boolean>) {
   const rule = WORKFLOW_RECONCILE_RULES.find((r) => r.match(title))
   if (!rule) return null
+  const { onFile, ...rest } = flags as Record<string, any>
+  const received = new Set<string>(onFile || [])
   const ctx = {
     assessmentId: 'x',
-    evidenceCategories: new Set<string>(),
+    proven: { collection: received, verification: new Set<string>() },
     signedRetainer: false,
     sentRetainer: false,
     claimOpened: false,
-    hasPhotos: false,
-    hasMedicalRecords: false,
-    hasMedicalBills: false,
-    hasPoliceReport: false,
     medicalSpecialsOnFile: false,
     conflictCleared: false,
     welcomeSent: false,
     hasHipaa: false,
-    ...flags,
+    ...rest,
   }
-  return rule.satisfied(ctx as any) ? rule.id : null
+  return rule.satisfied(ctx as any, title) ? rule.id : null
 }
 
 describe('workflow reconcile rules', () => {
@@ -36,7 +34,7 @@ describe('workflow reconcile rules', () => {
   })
 
   it('completes police-report request when the report is on file', () => {
-    expect(decide('Request police / incident report', { hasPoliceReport: true })).toBe('police_report')
+    expect(decide('Request police / incident report', { onFile: ['police_report'] } as any)).toBe('police_report')
   })
 
   it('completes retainer confirm only when signed', () => {
@@ -48,7 +46,7 @@ describe('workflow reconcile rules', () => {
 
   it('leaves judgment steps alone for case-data reconcile', () => {
     expect(decide('Send letters of representation to providers', { claimOpened: true })).toBeNull()
-    expect(decide('Draft demand letter', { hasMedicalRecords: true, hasMedicalBills: true })).toBeNull()
+    expect(decide('Draft demand letter', { onFile: ['medical_records', 'bills'] } as any)).toBeNull()
   })
 })
 

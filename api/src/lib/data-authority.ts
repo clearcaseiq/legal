@@ -46,6 +46,25 @@ export type RecordCaseChangeInput = {
 
 export type RecordedChange = { id: string; revision: number; seq: number; lawFirmId: string | null }
 
+/** Events that can prove (or un-prove) task and workflow work. */
+const RECONCILE_ON_ACTIONS = new Set(['demand_generated', 'demand_imported', 'demand_sent', 'evidence_added'])
+
+/**
+ * Bring Tasks and Workflow in line with the case after an event, instead of on
+ * the next page load or sweep. Fire-and-forget; reconcile is idempotent.
+ */
+export function reconcileTasksAfterEvent(assessmentId: string, event: string): void {
+  void import('./workflow-reconcile')
+    .then((m) => m.reconcileWorkflowProgress(assessmentId))
+    .catch((error) =>
+      logger.warn('Task reconcile after case event failed', {
+        assessmentId,
+        event,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    )
+}
+
 /**
  * Bump the case revision and append a change event. Returns the new revision +
  * feed cursor, or null if the case is gone / the write failed (never throws).
@@ -69,6 +88,10 @@ export async function recordCaseChange(input: RecordCaseChangeInput): Promise<Re
         lawFirmId: assessment.lawFirmId,
       }
     })
+
+    if (RECONCILE_ON_ACTIONS.has(input.action) && input.source !== 'reconcile') {
+      reconcileTasksAfterEvent(input.assessmentId, input.action)
+    }
 
     if (!input.skipPush) {
       // Fire-and-forget: downstream delivery must never block the mutation.

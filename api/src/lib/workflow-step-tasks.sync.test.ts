@@ -80,6 +80,64 @@ describe('syncWorkflowStepTasks', () => {
     expect(prismaMock.caseTask.create).not.toHaveBeenCalled()
   })
 
+  it('leaves manually created tasks and completed history exactly as they were', async () => {
+    const manual = {
+      id: 'manual',
+      assessmentId: 'a-1',
+      sourceTemplateStepId: null,
+      title: step.title,
+      status: 'open',
+      mergedIntoId: null,
+      assignedUserId: 'para-1',
+      assignedTo: 'Pat Clerk',
+      priority: 'high',
+      dueDate: new Date('2027-01-05'),
+      notes: 'Client asked us to wait for the second offer.',
+      createdAt: new Date('2026-09-01'),
+    }
+    const history = {
+      id: 'history',
+      assessmentId: 'a-1',
+      sourceTemplateStepId: 'wfitem:wi-old',
+      title: 'Evaluate first offer',
+      status: 'done',
+      mergedIntoId: null,
+      completedAt: new Date('2026-09-15'),
+      notes: 'Rejected: below specials.',
+      createdAt: new Date('2026-09-02'),
+    }
+    db.tasks.push(structuredClone(manual), structuredClone(history))
+    await syncWorkflowStepTasks('a-1')
+    await syncWorkflowStepTasks('a-1')
+    // The step adopts the person's task (so finishing it finishes the step) instead of adding a copy...
+    expect(db.tasks.filter((t) => t.title === step.title)).toHaveLength(1)
+    // ...and only the link changes: what they wrote is theirs.
+    expect(db.tasks.find((t) => t.id === 'manual')).toEqual({ ...manual, sourceTemplateStepId: 'wfitem:wi-1' })
+    expect(db.tasks.find((t) => t.id === 'history')).toEqual(history)
+  })
+
+  it('refreshing a workflow task keeps the notes appended after it was created', async () => {
+    const trail = 'Previously completed 2026-12-18. Reopened — the case changed after the attorney approved the demand.'
+    db.tasks.push({
+      id: 'wf',
+      assessmentId: 'a-1',
+      sourceTemplateStepId: 'wfitem:wi-1',
+      title: step.title,
+      status: 'open',
+      mergedIntoId: null,
+      assignedRole: 'attorney',
+      priority: 'low',
+      dueDate: null,
+      notes: `From workflow: Old phase\n${trail}`,
+      createdAt: new Date('2026-10-01'),
+    })
+    await syncWorkflowStepTasks('a-1')
+    expect(db.tasks.find((t) => t.id === 'wf')).toMatchObject({
+      notes: `From workflow: Negotiation · Negotiation\n${trail}`,
+      priority: 'medium',
+    })
+  })
+
   it('does not clear a sole-attorney assignment on a role-only step, then write it back', async () => {
     vi.mocked(findSoleAttorneyForAssessment).mockResolvedValue({
       userId: 'attorney-1',

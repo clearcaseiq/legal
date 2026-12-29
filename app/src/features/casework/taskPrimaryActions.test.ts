@@ -9,6 +9,28 @@ describe('taskSectionPath', () => {
   })
 })
 
+describe('context-specific action labels', () => {
+  it.each([
+    ['Verify client contact information', 'Verify'],
+    ['Review offer vs. case value', 'Review'],
+    ['Draft demand letter', 'Draft'],
+    ['Attorney review & approve demand', 'Review'],
+    ['Log adjuster offer', 'Log'],
+    ['Calculate special damages', 'Calculate'],
+    ['Interview witnesses', 'Liability'],
+    ['Collect Police/Incident Report', 'Collect'],
+    ['Send retainer to client', 'Send'],
+  ])('"%s" → %s', (title, label) => {
+    expect(resolveTaskPrimaryAction({ title })?.label).toBe(label)
+  })
+
+  it('never falls back to a bare Open', () => {
+    for (const title of ['Something bespoke the attorney typed', 'Lien investigation', 'Monitor ongoing treatment', 'Settlement posture']) {
+      expect(resolveTaskPrimaryAction({ title })?.label).not.toBe('Open')
+    }
+  })
+})
+
 describe('resolveTaskPrimaryAction', () => {
   it('opens the Client Info tab for the verify-contact task', () => {
     const action = resolveTaskPrimaryAction({ title: 'Verify client contact information', taskType: 'client' })

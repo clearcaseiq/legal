@@ -23,6 +23,8 @@
  * route performs the writes.
  */
 
+import { protectedWorkKey } from './task-identity'
+
 /** Rank for picking the survivor's priority; lower is more urgent. */
 const PRIORITY_RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 }
 
@@ -98,6 +100,19 @@ export function validateMerge(survivor: MergeableTask, absorbed: MergeableTask[]
   for (const task of [survivor, ...absorbed]) {
     const refusal = taskMergeRefusal(task)
     if (refusal) return refusal
+  }
+  // Merging closes the absorbed task, so a protected milestone may only fold
+  // into another task for the same milestone.
+  const survivorKey = protectedWorkKey(survivor)
+  const lost = absorbed.find((t) => {
+    const key = protectedWorkKey(t)
+    return key && key !== survivorKey
+  })
+  if (lost) {
+    return {
+      code: 'protected_milestone',
+      message: `"${lost.title}" is an attorney milestone and can only be merged into a task for the same milestone.`,
+    }
   }
   return null
 }

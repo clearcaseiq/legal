@@ -62,6 +62,9 @@ const TITLE_HINTS: Array<{ re: RegExp; key: string }> = [
   { re: /open insurance claim/i, key: 'open_insurance_claim' },
   { re: /special damages|compile.*damages|itemize.*damages/i, key: 'special_damages' },
   { re: /monitor ongoing treatment/i, key: 'monitor_treatment' },
+  { re: /analy[sz]e (the )?(medical|imaging|treatment|pt\b)|medical (history|chronology) (review|analysis)/i, key: 'medical_analysis' },
+  { re: /daily[- ]impact|pain journal/i, key: 'daily_impact' },
+  { re: /settlement range/i, key: 'settlement_range' },
   { re: /police|incident report/i, key: 'police_report' },
   { re: /medical records?/i, key: 'medical_records' },
   { re: /medical bills?|billing ledger/i, key: 'bills' },
@@ -69,7 +72,7 @@ const TITLE_HINTS: Array<{ re: RegExp; key: string }> = [
   { re: /photos?|injury\/damage/i, key: 'photos' },
   { re: /wage|pay stubs?|employer/i, key: 'employer_info' },
   { re: /treatment (continuity )?gap|treatment gap/i, key: 'treatment_gap' },
-  { re: /confirm (current )?treatment status|treatment is complete|discharge\s*\/\s*mmi/i, key: 'treatment_status' },
+  { re: /confirm (current )?treatment (status|complete)|treatment is complete|discharge\s*\/\s*mmi|\bmmi\b|maximum medical improvement/i, key: 'treatment_status' },
   { re: /preserve the product|product preservation|spoliation/i, key: 'product_preservation' },
   { re: /manufacturer|brand,? and model/i, key: 'product_manufacturer' },
   { re: /policy limits?/i, key: 'defendant_policy_limits' },
@@ -85,7 +88,7 @@ const TITLE_HINTS: Array<{ re: RegExp; key: string }> = [
   { re: /demand (letter |package )?sent|send (the )?demand/i, key: 'demand_send' },
   { re: /\bdraft\w* (and finalize )?(the )?demand|finali[sz]e (the )?demand/i, key: 'demand_draft' },
   { re: /\bdemand\b/i, key: 'demand_ready' },
-  { re: /\blien\b|subrogation/i, key: 'lien_investigation' },
+  { re: /\bliens?\b|subrogation/i, key: 'lien_investigation' },
   { re: /future (treatment|care|medical)/i, key: 'future_care' },
   { re: /filing deadline|statute of limitations|\bsol\b/i, key: 'sol' },
   { re: /questions for the plaintiff/i, key: 'plaintiff_questions' },
@@ -223,6 +226,119 @@ export function taskWorkAlreadyCovered(
   candidate: TaskIdentitySource,
 ): boolean {
   return Boolean(findCoveringTask(existing, candidate))
+}
+
+export function isSingleInstanceWork(key: string | null | undefined): boolean {
+  return Boolean(key && SINGLE_INSTANCE_WORK.has(key))
+}
+
+/**
+ * Parent work items for the task workspace. Every objective maps to exactly one
+ * parent; the parent is derived, never stored, so task rows keep their own ids,
+ * assignments, due dates and history.
+ */
+export const TASK_PARENTS: Array<{ key: string; label: string; objectives: string[] }> = [
+  {
+    key: 'retainer',
+    label: 'Retainer & representation',
+    objectives: ['conflict_check', 'send_retainer', 'confirm_retainer', 'scope_of_representation', 'welcome_packet'],
+  },
+  {
+    key: 'defendant_claim',
+    label: 'Defendant & insurance claim',
+    objectives: ['defendant_identity', 'defendant_carrier', 'claims_adjuster', 'open_insurance_claim', 'lor', 'defendant_policy_limits'],
+  },
+  { key: 'client_coverage', label: "Client's coverage", objectives: ['first_party_coverage'] },
+  {
+    key: 'medical',
+    label: 'Medical records & bills',
+    objectives: ['hipaa', 'medical_records', 'bills', 'imaging_mri'],
+  },
+  { key: 'treatment', label: 'Treatment', objectives: ['treatment_status', 'treatment_gap', 'monitor_treatment'] },
+  {
+    key: 'liability',
+    label: 'Liability evidence',
+    objectives: ['police_report', 'photos', 'witness_statements', 'product_preservation', 'product_manufacturer'],
+  },
+  {
+    key: 'damages',
+    label: 'Damages',
+    objectives: ['employer_info', 'wage_loss', 'special_damages', 'daily_impact', 'future_care', 'prior_injuries'],
+  },
+  { key: 'liens', label: 'Liens', objectives: ['lien_investigation'] },
+  {
+    key: 'demand',
+    label: 'Demand',
+    objectives: ['medical_analysis', 'settlement_range', 'demand_ready', 'demand_draft', 'demand_approve', 'demand_send'],
+  },
+  { key: 'client_questions', label: 'Client questions', objectives: ['plaintiff_questions'] },
+  { key: 'deadlines', label: 'Deadlines', objectives: ['sol'] },
+]
+
+const PARENT_BY_OBJECTIVE = new Map(TASK_PARENTS.flatMap((p) => p.objectives.map((o) => [o, p] as const)))
+
+export function parentForWorkKey(key: string | null | undefined): { key: string; label: string } | null {
+  const parent = key ? PARENT_BY_OBJECTIVE.get(key) : undefined
+  return parent ? { key: parent.key, label: parent.label } : null
+}
+
+/**
+ * Milestones only an attorney can complete, and only through the action that
+ * proves them: demand approval through the Super Demand gate, the limitations
+ * deadline by an attorney. A checkbox never completes these.
+ */
+export const PROTECTED_MILESTONE_KEYS = new Set(['demand_approve', 'sol'])
+
+export type ProtectedIdentitySource = TaskIdentitySource & {
+  deadlineType?: string | null
+  taskType?: string | null
+  workKey?: string | null
+}
+
+/**
+ * The protected milestone a task is, judged by every identifying field rather
+ * than the one `resolveTaskWorkKey` prefers: a checkpointType or a coachKey in
+ * the notes would otherwise outrank the title, so editing either could take a
+ * milestone out of protection.
+ */
+export function protectedWorkKey(source: ProtectedIdentitySource): string | null {
+  if (source.deadlineType === 'sol' || source.taskType === 'statute') return 'sol'
+  const candidates = [
+    source.workKey,
+    resolveTaskWorkKey(source),
+    resolveTaskWorkKey({ title: source.title }),
+    resolveTaskWorkKey({ checkpointType: source.checkpointType }),
+    resolveTaskWorkKey({ notes: source.notes }),
+    resolveTaskWorkKey({ coachKey: source.coachKey }),
+  ]
+  for (const key of candidates) if (key && PROTECTED_MILESTONE_KEYS.has(key)) return key
+  return null
+}
+
+/** Work the system completes from case events or verified evidence. */
+export const EVENT_TRACKED_WORK = new Set([
+  'conflict_check',
+  'send_retainer',
+  'confirm_retainer',
+  'welcome_packet',
+  'open_insurance_claim',
+  'police_report',
+  'photos',
+  'medical_records',
+  'bills',
+  'hipaa',
+  'demand_draft',
+  'demand_send',
+])
+
+export type TaskKind = 'protected' | 'proposal' | 'event_tracked' | 'staff'
+
+export function classifyTaskKind(task: ProtectedIdentitySource & { reviewStatus?: string | null }): TaskKind {
+  if (protectedWorkKey(task)) return 'protected'
+  const key = resolveTaskWorkKey(task)
+  if (task.reviewStatus === 'pending') return 'proposal'
+  if (key && EVENT_TRACKED_WORK.has(key)) return 'event_tracked'
+  return 'staff'
 }
 
 /** Normalize question text for de-duplication across baseline + AI layers. */

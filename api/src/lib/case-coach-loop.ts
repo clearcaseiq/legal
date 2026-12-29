@@ -23,6 +23,7 @@ import { AI_AUTHOR_NAME } from './ai-author'
 import { findCoveringTask, resolveTaskWorkKey, type TaskIdentitySource } from './task-identity'
 import { closeTasksAnsweredByVerifiedEvidence, loadGapOverrides } from './gap-readiness'
 import { consolidateDuplicateTasks, enrichTaskWithFinding } from './task-dedupe'
+import { reconcileOpenWorkSlots } from './task-work-slot'
 import {
   DemandGenerationBusyError,
   DemandLeaseLostError,
@@ -589,6 +590,9 @@ export async function syncCaseCoachTasks(
   )
   await consolidateDuplicateTasks(assessmentId).catch((e: any) =>
     logger.warn('Duplicate task fold failed', { assessmentId, error: e?.message }),
+  )
+  await reconcileOpenWorkSlots(prisma as any, assessmentId).catch((e: any) =>
+    logger.warn('Open work slot reconcile failed', { assessmentId, error: e?.message }),
   )
 
   const coachTasks = await generateCoachTasks({

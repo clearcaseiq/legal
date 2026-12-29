@@ -169,3 +169,47 @@ export function buildReadinessAutomationPlan(
 
   return { tasks, reminders }
 }
+
+const STAGE_SEQUENCE = [
+  'OPENING',
+  'INVESTIGATION',
+  'TREATMENT',
+  'RECORD_COLLECTION',
+  'DEMAND_PREPARATION',
+  'DEMAND_SENT',
+  'NEGOTIATION',
+  'SETTLEMENT_PENDING',
+  'DISBURSEMENT',
+  'CLOSED',
+]
+
+type SuggestionPhase = 'pre_demand' | 'negotiation'
+
+function phaseOfTask(task: ReadinessAutomationTaskSuggestion): SuggestionPhase {
+  return task.taskType === 'negotiation_deadline' ? 'negotiation' : 'pre_demand'
+}
+
+function phaseOfReminder(reminder: ReadinessAutomationReminderSuggestion): SuggestionPhase {
+  return reminder.category === 'negotiation' ? 'negotiation' : 'pre_demand'
+}
+
+/**
+ * Whether a suggestion fits where the case is. Evidence, treatment and demand
+ * drafting belong before the demand goes out; negotiation review belongs while
+ * the demand is out or being negotiated; nothing is suggested once the case is
+ * settling or closed. An unknown stage keeps everything.
+ */
+export function suggestionFitsStage(phase: SuggestionPhase, stage: string | null | undefined): boolean {
+  const idx = STAGE_SEQUENCE.indexOf(String(stage || '').toUpperCase())
+  if (idx < 0) return true
+  if (idx >= STAGE_SEQUENCE.indexOf('SETTLEMENT_PENDING')) return false
+  const demandOut = idx >= STAGE_SEQUENCE.indexOf('DEMAND_SENT')
+  return phase === 'negotiation' ? demandOut : !demandOut
+}
+
+export function filterPlanForStage(plan: ReadinessAutomationPlan, stage: string | null | undefined): ReadinessAutomationPlan {
+  return {
+    tasks: plan.tasks.filter((t) => suggestionFitsStage(phaseOfTask(t), stage)),
+    reminders: plan.reminders.filter((r) => suggestionFitsStage(phaseOfReminder(r), stage)),
+  }
+}
