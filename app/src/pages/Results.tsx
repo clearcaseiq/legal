@@ -67,6 +67,7 @@ import type { CaseCommandCenter } from '../lib/api'
 import { loadPlaintiffSessionSummary } from '../hooks/usePlaintiffSessionSummary'
 import { getStoredRole, hasValidAuthToken, getLoginRedirect } from '../lib/auth'
 import { formatCalendarDate } from '../lib/calendarDate'
+import { evidenceOnFile, isLostWageEvidence } from '../lib/resultsEvidence'
 import {
   AlertTriangle,
   CheckCircle,
@@ -248,11 +249,6 @@ function normalizeReportText(value?: string | null) {
   return (value ?? '')
     .replace(/\bnarrativ\b/gi, 'narrative')
     .trim()
-}
-
-function isLostWageEvidence(file: any) {
-  const text = `${file?.category ?? ''} ${file?.originalName ?? ''} ${file?.aiClassification ?? ''} ${file?.aiSummary ?? ''}`.toLowerCase()
-  return /\b(wage|wages|lost wages|payroll|pay stub|employer|income|earnings)\b/.test(text)
 }
 
 function isDamagesSummaryEvidence(file: any) {
@@ -588,30 +584,6 @@ function formatMatchScore(value: unknown, fallback: number) {
     return `${numeric > 1 ? Math.round(numeric) : Math.round(numeric * 100)}%`
   }
   return `${fallback}%`
-}
-
-function buildAttorneyAcceptanceProbability(params: {
-  settlementHigh: number
-  settlementLow: number
-  liabilityPercent: number
-  severityPercent: number
-  completenessPercent: number
-  hasMedicalRecords: boolean
-  hasMedicalBills: boolean
-  policyLimitConstrained: boolean
-}) {
-  const expectedSettlement = Math.max(params.settlementLow, params.settlementHigh * 0.55)
-  const expectedFee = expectedSettlement * 0.33
-  const estimatedCost = params.severityPercent >= 80 ? 15000 : params.severityPercent >= 60 ? 10000 : 6500
-  const feeCostSpread = expectedFee - estimatedCost
-  const economicsScore = feeCostSpread >= 25000 ? 30 : feeCostSpread >= 12000 ? 23 : feeCostSpread >= 4000 ? 15 : 6
-  const liabilityScore = params.liabilityPercent >= 75 ? 24 : params.liabilityPercent >= 55 ? 16 : 7
-  const severityScore = params.severityPercent >= 75 ? 18 : params.severityPercent >= 55 ? 12 : 6
-  const documentationScore = Math.min(14, Math.round(params.completenessPercent * 0.14))
-  const documentBonus = (params.hasMedicalRecords ? 6 : 0) + (params.hasMedicalBills ? 4 : 0)
-  const policyPenalty = params.policyLimitConstrained ? 6 : 0
-
-  return clampPercent(8 + economicsScore + liabilityScore + severityScore + documentationScore + documentBonus - policyPenalty)
 }
 
 function hasErTreatmentReported(treatment: any[], parsedFacts: any): boolean {
@@ -2126,14 +2098,17 @@ export default function Results() {
   ]
 
   const damagesObj = parsedFacts?.damages || {}
-  const documentedMedicalCharges = Number(
+  // Amounts the claimant reported or the engine priced, whether or not a
+  // document backs them. Whether a document is on file is `hasMedicalBills` and
+  // `hasWageLossProof`, which only uploads and amounts read from them satisfy.
+  const reportedMedicalCharges = Number(
     underwriting?.settlement?.economicDamages?.medicalBills ||
     damagesObj.med_charges ||
     damagesObj.extracted_med_charges ||
     damagesObj.estimated_med_charges ||
     0,
   )
-  const documentedWageLoss = Number(
+  const reportedWageLoss = Number(
     underwriting?.settlement?.economicDamages?.lostWages ||
     damagesObj.wage_loss ||
     damagesObj.extracted_wage_loss ||
@@ -2141,7 +2116,7 @@ export default function Results() {
     parsedFacts?.caseAcceleration?.wageLoss ||
     0,
   )
-  const documentedOutOfPocket = Number(
+  const reportedOutOfPocket = Number(
     underwriting?.settlement?.economicDamages?.outOfPocket ||
     damagesObj.out_of_pocket ||
     damagesObj.extracted_out_of_pocket ||
@@ -2151,16 +2126,15 @@ export default function Results() {
   const hasInjuryPhotos = evidenceFiles.some(f => f.category === 'photos')
   const hasExtractedMedicalChronology = medicalChronology.some((event: any) => event?.source === 'medical_record')
   const hasMedicalRecords = evidenceFiles.some(f => f.category === 'medical_records') || hasExtractedMedicalChronology
-  const hasMedicalBills = evidenceFiles.some(f => f.category === 'bills' && !isLostWageEvidence(f)) || documentedMedicalCharges > 0
+  const { hasMedicalBills, hasWageLossProof } = evidenceOnFile(evidenceFiles, damagesObj)
   const hasPoliceReport = evidenceFiles.some(f => f.category === 'police_report')
-  const hasWageLossProof = evidenceFiles.some(f => f.category === 'wage_loss') || documentedWageLoss > 0
   // Inputs for the case-file checklist and accuracy-stages tracker.
   const hasInsuranceDoc =
     evidenceFiles.some(f => f.category === 'insurance') ||
     !!(parsedFacts?.insurance?.defendant_coverage_limits || parsedFacts?.insurance?.policy_limit || parsedFacts?.insurance?.has_um_uim_coverage)
   const economicsEnteredForStages =
-    documentedMedicalCharges > 0 ||
-    documentedWageLoss > 0 ||
+    reportedMedicalCharges > 0 ||
+    reportedWageLoss > 0 ||
     Number(damagesObj.estimated_property_damage || 0) > 0 ||
     Number(damagesObj.estimated_future_med_charges || 0) > 0
   const hasSupportingDocuments = evidenceFiles.some(f => f.category === 'bills' || f.category === 'medical_records')
@@ -2433,8 +2407,8 @@ export default function Results() {
   const liabilitySnapshotLabel = hasLiabilityScore
     ? t(LIABILITY_TIER_COPY_KEY[liabilityTierValue])
     : t('results.notScoredYet')
-  // Severity has three real sources before we fall back to the damages sub-score;
-  // when none of them exist the case simply has no severity figure.
+  // Severity has three real sources. The damages sub-score is not one of them
+  // (it measures money, not injury), so without them the case shows "Not scored yet".
   const severityRaw =
     typeof underwriting?.scores?.severity === 'number'
       ? underwriting.scores.severity
@@ -2442,9 +2416,10 @@ export default function Results() {
       ? prediction.severity.score * 100
       : typeof prediction?.severity?.level === 'number'
         ? (prediction.severity.level / 4) * 100
-        : typeof viability?.damages === 'number'
-          ? viability.damages * 100
-          : null
+        : null
+  // Whether a diagnosis code from the records supports the injury, or only the claimant's answers do.
+  const severityConfirmedByRecords =
+    underwriting?.severity?.injuryCorroboration === 'coded' || underwriting?.severity?.injurySource === 'clinical_codes'
   const hasSeverityScore = severityRaw != null
   const severityPercent = clampPercent(severityRaw ?? 0)
   const severitySnapshotLabel = hasSeverityScore
@@ -2498,7 +2473,7 @@ export default function Results() {
     !hasMedicalRecords && 'medical records',
     !hasMedicalBills && 'medical bills',
     treatment.length === 0 && medicalChronology.length === 0 && 'treatment history',
-    documentedWageLoss === 0 && 'proof of lost wages',
+    !hasWageLossProof && 'proof of lost wages',
   ].filter(Boolean) as string[]
 
   // A range, and nothing more. The high end used to carry a trailing "+" whenever no
@@ -2516,32 +2491,10 @@ export default function Results() {
     },
     {
       label: 'Surgery',
-      present: prediction?.severity?.level >= 4 ||
-        String(structuredValuationDrivers.surgeryStatus || '').toLowerCase().includes('surgery'),
+      // A catastrophic severity level is not a surgery; only the surgery answer is.
+      present: ['completed', 'scheduled'].includes(String(structuredValuationDrivers.surgeryStatus || '').toLowerCase()),
     },
   ]
-  const attorneyAcceptanceProbability = underwriting?.attorneyAcceptance?.probability ?? buildAttorneyAcceptanceProbability({
-    settlementHigh: displaySettlementHigh,
-    settlementLow: displaySettlementLow,
-    liabilityPercent,
-    severityPercent,
-    completenessPercent: readinessDetails.percent,
-    hasMedicalRecords,
-    hasMedicalBills,
-    policyLimitConstrained,
-  })
-  const attorneyAcceptanceLabel = scoreLabel(attorneyAcceptanceProbability, {
-    high: t('results.snapshotGrades.veryLikely'),
-    medium: t('results.snapshotGrades.possible'),
-    low: t('results.snapshotGrades.uncertain'),
-  })
-  const attorneyAcceptanceDrivers = [
-    liabilityOutlook === 'strong' && 'Strong liability',
-    severityPercent >= 70 && 'Severe injuries',
-    venueCounty && `${venueCounty} venue`,
-    insuranceRecoveryPercent >= 70 && 'Insurance available',
-    hasMedicalRecords && 'Treatment records available',
-  ].filter(Boolean).slice(0, 4) as string[]
   const rankedSnapshotAttorneys = rankedAttorneyCards.slice(0, 3)
   // The same score that widened the settlement band, so the row explaining the
   // band and the band itself cannot disagree. `evidenceCompletionPercent` is a
@@ -2625,7 +2578,7 @@ export default function Results() {
       ? t('results.summaryBullets.additionalEvidence')
       : t('results.summaryBullets.coreDocsPresent')
   ]))
-  const totalEconomicLoss = documentedMedicalCharges + documentedWageLoss + documentedOutOfPocket
+  const totalEconomicLoss = reportedMedicalCharges + reportedWageLoss + reportedOutOfPocket
   const venueFriendlinessScore = venueState === 'CA'
     ? /los angeles/i.test(String(venueCounty || '')) ? 4 : 3
     : 3
@@ -2722,11 +2675,11 @@ export default function Results() {
   // making the case worth more — and future medical care in particular is a decision
   // for a doctor, so nothing here should read as a reason to seek more treatment.
   const missingEstimateInputs = [
-    documentedMedicalCharges <= 0 && {
+    reportedMedicalCharges <= 0 && {
       label: t('results.calc.inputMedicalBillTotal'),
       helper: t('results.calc.inputMedicalBillTotalHelper'),
     },
-    documentedWageLoss <= 0 && {
+    reportedWageLoss <= 0 && {
       label: t('results.calc.inputLostWages'),
       helper: t('results.calc.inputLostWagesHelper'),
     },
@@ -2785,7 +2738,15 @@ export default function Results() {
       { label: 'Fault / Liability', value: liabilitySnapshotLabel, tone: toneFromPct(liabilityPercent), desc: liabilitySummary || 'Based on the reported facts.' },
       { label: 'Injury Severity', value: severitySnapshotLabel, tone: toneFromPct(severityPercent), desc: severitySnapshotDesc },
       { label: 'Treatment History', value: treatmentStrengthLevel, tone: treatmentStrengthLevel === 'High' ? 'strong' : treatmentStrengthLevel === 'Medium' ? 'moderate' : 'weak', desc: treatment.length > 0 ? `${treatment.length} treatment record${treatment.length === 1 ? '' : 's'} on file.` : 'No treatment records yet.' },
-      { label: 'Lost Income', value: documentedWageLoss > 0 ? 'Documented' : 'Not added', tone: documentedWageLoss > 0 ? 'moderate' : 'weak', desc: documentedWageLoss > 0 ? `${formatCurrency(documentedWageLoss)} in lost wages reported.` : 'Add wage-loss proof to strengthen this.' },
+      {
+        label: 'Lost Income',
+        value: hasWageLossProof ? 'Documented' : reportedWageLoss > 0 ? 'Reported' : 'Not added',
+        tone: hasWageLossProof ? 'moderate' : 'weak',
+        desc: [
+          reportedWageLoss > 0 ? `${formatCurrency(reportedWageLoss)} in lost wages reported.` : '',
+          hasWageLossProof ? '' : 'Add wage-loss proof to strengthen this.',
+        ].filter(Boolean).join(' '),
+      },
       { label: 'Insurance Coverage', value: insuranceRecoveryPercent >= 75 ? 'Sufficient' : insuranceRecoveryPercent >= 50 ? 'Developing' : 'Unclear', tone: toneFromPct(insuranceRecoveryPercent), desc: insuranceRecoveryLabel },
       { label: 'Documentation', value: scoreLabel(documentationScore, { high: 'Strong', medium: 'Developing', low: 'Low' }), tone: toneFromPct(documentationScore), desc: `${documentationScore}% of key documents added.` },
       { label: 'Venue (Location)', value: venueFriendlinessScore >= 4 ? 'Favorable' : 'Moderate', tone: venueFriendlinessScore >= 4 ? 'strong' : 'moderate', desc: formatVenueLabel(venueState, venueCounty) || 'Venue unavailable' },
@@ -2880,7 +2841,7 @@ export default function Results() {
       medicalTreatmentStrength: treatmentStrengthLevel,
       medicalRecordsOnFile: hasMedicalRecords,
       medicalBillsDocumented: hasMedicalBills,
-      medicalBillsText: documentedMedicalCharges > 0 ? formatCurrency(documentedMedicalCharges) : null,
+      medicalBillsText: reportedMedicalCharges > 0 ? formatCurrency(reportedMedicalCharges) : null,
       medicalSummary,
       treatmentTimeline,
       attorneyInterestWord,
@@ -3269,7 +3230,7 @@ Checklist:
   const valueDriverRows: { label: string; level: ConsumerConfidenceLevel }[] = [
     { label: 'Severity of injuries', level: severityImpactLevel },
     { label: 'Medical treatment', level: treatmentStrengthLevel },
-    { label: 'Lost income', level: documentedWageLoss > 0 ? 'Medium' : 'Low' },
+    { label: 'Lost income', level: reportedWageLoss > 0 ? 'Medium' : 'Low' },
     { label: 'Pain & suffering', level: severityImpactLevel },
     { label: 'Liability strength', level: liabilityStrengthLevel },
   ]
@@ -3339,7 +3300,7 @@ Checklist:
   const keyDocsComplete = hasMedicalRecords && hasInjuryPhotos && hasWageLossProof
   const rawDocReadinessBoost =
     (!hasMedicalRecords ? 25 : 0) +
-    (!hasWageLossProof ? (documentedWageLoss > 0 ? 8 : 5) : 0) +
+    (!hasWageLossProof ? (reportedWageLoss > 0 ? 8 : 5) : 0) +
     (!hasInjuryPhotos ? 7 : 0)
   const docReadinessBoost = Math.min(rawDocReadinessBoost, Math.max(0, 100 - readinessDetails.percent))
   const docStepDesc = hasMedicalRecords
@@ -3421,9 +3382,9 @@ Checklist:
   const painSufferingLow = Math.round(displaySettlementLow * 0.4)
   const painSufferingHigh = Math.round(displaySettlementHigh * 0.6)
   const overviewDamageRows = [
-    { label: t('results.calc.ovMedicalSpecials'), value: documentedMedicalCharges > 0 ? formatCurrency(documentedMedicalCharges) : t('results.calc.ovNotProvided') },
+    { label: t('results.calc.ovMedicalSpecials'), value: reportedMedicalCharges > 0 ? formatCurrency(reportedMedicalCharges) : t('results.calc.ovNotProvided') },
     { label: t('results.calc.ovFutureMedical'), value: futureMedicalEstimateHigh > 0 ? `${formatCurrency(futureMedicalEstimateLow)} – ${formatCurrency(futureMedicalEstimateHigh)}` : t('results.calc.ovNotCalculated') },
-    { label: t('results.calc.ovLostWages'), value: documentedWageLoss > 0 ? formatCurrency(documentedWageLoss) : t('results.calc.ovNotProvided') },
+    { label: t('results.calc.ovLostWages'), value: reportedWageLoss > 0 ? formatCurrency(reportedWageLoss) : t('results.calc.ovNotProvided') },
     { label: t('results.calc.ovReducedEarning'), value: t('results.calc.ovNotCalculated') },
     { label: t('results.calc.ovPainSuffering'), value: `${formatCurrency(painSufferingLow)} – ${formatCurrency(painSufferingHigh)}` },
   ]
@@ -3637,10 +3598,10 @@ Checklist:
   ]
 
   const medEconomicRows = [
-    { label: t('results.calc.medEconMedicalBills'), value: documentedMedicalCharges },
-    { label: t('results.calc.medEconLostWages'), value: documentedWageLoss },
+    { label: t('results.calc.medEconMedicalBills'), value: reportedMedicalCharges },
+    { label: t('results.calc.medEconLostWages'), value: reportedWageLoss },
     { label: t('results.calc.medEconPropertyDamage'), value: Number(damagesObj.property_damage || damagesObj.estimated_property_damage || 0) },
-    { label: t('results.calc.medEconOutOfPocket'), value: documentedOutOfPocket },
+    { label: t('results.calc.medEconOutOfPocket'), value: reportedOutOfPocket },
   ]
   const medEconomicTotal = medEconomicRows.reduce((sum, row) => sum + (Number(row.value) || 0), 0)
 
@@ -4620,7 +4581,16 @@ Checklist:
                   { icon: Scale, label: t('results.chrome.faultLiability'), value: liabilitySnapshotLabel, tone: liabilityOutlook === 'strong' ? 'strong' : liabilityOutlook === 'moderate' ? 'moderate' : 'weak', desc: liabilitySummary || t('results.chrome.basedOnFacts') },
                   { icon: Activity, label: t('results.chrome.injurySeverity'), value: severitySnapshotLabel, tone: severityPercent >= 66 ? 'strong' : severityPercent >= 40 ? 'moderate' : 'weak', desc: severitySnapshotDesc },
                   { icon: Calendar, label: t('results.chrome.treatmentHistory'), value: treatmentStrengthLevel === 'High' ? t('results.shared.high') : treatmentStrengthLevel === 'Medium' ? t('results.shared.medium') : t('results.shared.low'), tone: treatmentStrengthLevel === 'High' ? 'strong' : treatmentStrengthLevel === 'Medium' ? 'moderate' : 'weak', desc: treatment.length > 0 ? `${treatment.length} ${t('results.chrome.treatmentRecords')}` : t('results.chrome.noTreatmentRecords') },
-                  { icon: DollarSign, label: t('results.chrome.lostIncome'), value: documentedWageLoss > 0 ? t('results.chrome.documented') : t('results.chrome.notAdded'), tone: documentedWageLoss > 0 ? 'moderate' : 'weak', desc: documentedWageLoss > 0 ? `${formatCurrency(documentedWageLoss)} ${t('results.chrome.wageLossReported')}` : t('results.chrome.addWageLoss') },
+                  {
+                    icon: DollarSign,
+                    label: t('results.chrome.lostIncome'),
+                    value: hasWageLossProof ? t('results.chrome.documented') : reportedWageLoss > 0 ? t('results.chrome.reported') : t('results.chrome.notAdded'),
+                    tone: hasWageLossProof ? 'moderate' : 'weak',
+                    desc: [
+                      reportedWageLoss > 0 ? `${formatCurrency(reportedWageLoss)} ${t('results.chrome.wageLossReported')}` : '',
+                      hasWageLossProof ? '' : t('results.chrome.addWageLoss'),
+                    ].filter(Boolean).join(' '),
+                  },
                   { icon: Shield, label: t('results.chrome.insuranceCoverage'), value: insuranceRecoveryPercent >= 75 ? t('results.chrome.sufficient') : insuranceRecoveryPercent >= 50 ? t('results.chrome.developing') : t('results.chrome.unclear'), tone: insuranceRecoveryPercent >= 75 ? 'strong' : insuranceRecoveryPercent >= 50 ? 'moderate' : 'weak', desc: insuranceRecoveryLabel },
                   { icon: FileText, label: t('results.chrome.documentation'), value: scoreLabel(documentationScore, { high: t('results.chrome.docStrong'), medium: t('results.chrome.docDeveloping'), low: t('results.chrome.docLow') }), tone: documentationScore >= 66 ? 'strong' : documentationScore >= 40 ? 'moderate' : 'weak', desc: `${documentationScore}% ${t('results.chrome.docsAdded')}` },
                   { icon: MapPin, label: t('results.chrome.venueLocation'), value: venueFriendlinessScore >= 4 ? t('results.chrome.favorable') : t('results.chrome.moderate'), tone: venueFriendlinessScore >= 4 ? 'strong' : 'moderate', desc: formatVenueLabel(venueState, venueCounty) || t('results.chrome.venueUnavailable') },
@@ -5238,7 +5208,11 @@ Checklist:
               </div>
               <p className="text-xs font-semibold text-amber-600">{severitySnapshotLabel}</p>
               <p className="mt-0.5 text-[10px] leading-4 text-slate-400">
-                {t('results.medical.severityScore')} {hasSeverityScore ? `${medSeverityPct} / 100` : '\u2014'}
+                {!hasSeverityScore
+                  ? '\u2014'
+                  : severityConfirmedByRecords
+                    ? t('results.medical.severityFromRecords')
+                    : t('results.medical.severityFromAnswers')}
               </p>
               <InfoDisclosure
                 caption={t('results.medical.injurySeverityTipCaption')}
