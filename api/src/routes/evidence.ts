@@ -996,6 +996,21 @@ router.get('/:fileId', authMiddleware, async (req: any, res) => {
   }
 })
 
+/**
+ * Whether a caller without an account may change a guest-case file. The file id
+ * is not a credential: it has to belong to a case whose claim token the caller
+ * holds. Sends the refusal itself when the case check fails.
+ */
+async function guestMayChangeFile(
+  file: { assessmentId: string | null; user: { email: string } | null },
+  req: any,
+  res: any,
+  route: string,
+): Promise<boolean> {
+  if (!file.assessmentId || !isGuestCaseUserEmail(file.user?.email || '')) return false
+  return enforceAssessmentReadAccess({ assessmentId: file.assessmentId, user: null, res, route, access: 'write' })
+}
+
 // Process evidence file (OCR, NLP)
 router.post('/:fileId/process', uploadLimiter, optionalAuthMiddleware, async (req: any, res) => {
   try {
@@ -1004,7 +1019,7 @@ router.post('/:fileId/process', uploadLimiter, optionalAuthMiddleware, async (re
 
     const evidenceFile = await prisma.evidenceFile.findUnique({
       where: { id: fileId },
-      select: { id: true, userId: true, user: { select: { email: true } } }
+      select: { id: true, userId: true, assessmentId: true, user: { select: { email: true } } }
     })
 
     if (!evidenceFile) {
@@ -1012,12 +1027,14 @@ router.post('/:fileId/process', uploadLimiter, optionalAuthMiddleware, async (re
     }
 
     // Access control: authenticated users may only process their own files.
-    // Guests (no token) finishing the intake flow may process files owned by a
-    // guest-case user — matching the upload endpoint, which is also guest-open.
+    // Guests finishing the intake flow need the claim token for the file's
+    // case, the same credential the upload endpoint asks for.
     const isOwner = !!authedUserId && evidenceFile.userId === authedUserId
-    const isGuestOwnedFile = !authedUserId && isGuestCaseUserEmail(evidenceFile.user?.email || '')
-    if (!isOwner && !isGuestOwnedFile) {
-      return res.status(404).json({ error: 'Evidence file not found' })
+    if (!isOwner) {
+      if (authedUserId || !(await guestMayChangeFile(evidenceFile, req, res, 'evidence.process'))) {
+        if (!res.headersSent) res.status(404).json({ error: 'Evidence file not found' })
+        return
+      }
     }
 
     try {
@@ -1129,9 +1146,11 @@ router.delete('/:fileId', optionalAuthMiddleware, async (req: any, res) => {
     // plaintiff's own file can have a different userId. Allow deletion when the
     // file belongs to an assessment the authenticated user owns (#19).
     const ownsAssessment = !!authedUserId && evidenceFile.assessment?.userId === authedUserId
-    const isGuestOwnedFile = !authedUserId && isGuestCaseUserEmail(evidenceFile.user?.email || '')
-    if (!isOwner && !ownsAssessment && !isGuestOwnedFile) {
-      return res.status(404).json({ error: 'Evidence file not found' })
+    if (!isOwner && !ownsAssessment) {
+      if (authedUserId || !(await guestMayChangeFile(evidenceFile, req, res, 'evidence.delete'))) {
+        if (!res.headersSent) res.status(404).json({ error: 'Evidence file not found' })
+        return
+      }
     }
 
     // Delete physical file

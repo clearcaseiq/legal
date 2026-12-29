@@ -199,6 +199,7 @@ describe('complete prediction lineage and attorney disagreement scenario', () =>
       assessmentId: assessment.id,
       assignedAttorneyId: 'attorney-profile-1',
       assignmentType: 'direct',
+      routingLocked: true,
     } as any)
     vi.mocked(prisma.attorneyCaseReview.upsert).mockImplementation(async (args: any) => {
       const key = `${args.where.attorneyId_predictionId.attorneyId}:${args.where.attorneyId_predictionId.predictionId}`

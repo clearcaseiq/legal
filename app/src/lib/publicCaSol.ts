@@ -1,9 +1,8 @@
 /**
- * Client-side California SOL helper for the public deadline tool.
+ * Labels and general filing periods for the public deadline pages.
  *
- * Filing periods mirror `api/src/lib/solRules.ts` for common CA claim types.
- * Government-claim presentation (≈6 months) is an educational overlay — the
- * backend SOL calculator does not yet model public-entity notice clocks.
+ * Deadlines themselves come from the API (`/sol/calculate`); nothing here
+ * calculates a date.
  */
 
 export type CaSolClaimType =
@@ -48,53 +47,13 @@ export const CA_SOL_CLAIM_OPTIONS: {
 /** Educational default for CA public-entity claim presentation. */
 export const CA_GOVERNMENT_CLAIM_MONTHS = 6
 
-export type PublicSolResult = {
-  claimType: CaSolClaimType
-  claimLabel: string
-  incidentDate: string
-  filingDeadline: Date
-  daysRemaining: number
-  years: number
-  status: 'ok' | 'warning' | 'critical' | 'expired'
-  ruleNote?: string
-  governmentDeadline: Date | null
-  governmentDaysRemaining: number | null
-  governmentStatus: 'ok' | 'warning' | 'critical' | 'expired' | null
-}
+export type SolWindowStatus = 'ok' | 'warning' | 'critical' | 'expired'
 
-function parseDateOnly(value: string): Date | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
-  const [y, m, d] = value.split('-').map(Number)
-  const date = new Date(y, m - 1, d)
-  if (Number.isNaN(date.getTime())) return null
-  return date
-}
-
-function addYears(date: Date, years: number): Date {
-  const next = new Date(date)
-  next.setFullYear(next.getFullYear() + years)
-  return next
-}
-
-function addMonths(date: Date, months: number): Date {
-  const next = new Date(date)
-  next.setMonth(next.getMonth() + months)
-  return next
-}
-
-function daysUntil(deadline: Date): number {
-  const start = new Date()
-  start.setHours(0, 0, 0, 0)
-  const end = new Date(deadline)
-  end.setHours(0, 0, 0, 0)
-  return Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24))
-}
-
-function statusFromDays(days: number): PublicSolResult['status'] {
-  if (days < 0) return 'expired'
-  if (days <= 90) return 'critical'
-  if (days <= 365) return 'warning'
-  return 'ok'
+/** Colour and wording band for a day count the API returned. */
+export function windowStatus(daysRemaining: number): SolWindowStatus {
+  if (daysRemaining < 0) return 'expired'
+  if (daysRemaining <= 90) return 'critical'
+  return daysRemaining <= 365 ? 'warning' : 'ok'
 }
 
 export function formatDisplayDate(date: Date): string {
@@ -105,50 +64,7 @@ export function formatDisplayDate(date: Date): string {
   })
 }
 
-export function computeCaliforniaSol(input: {
-  incidentDate: string
-  claimType: CaSolClaimType
-  againstGovernment: boolean
-}): PublicSolResult | { error: string } {
-  const incident = parseDateOnly(input.incidentDate)
-  if (!incident) return { error: 'Enter a valid incident date.' }
-
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  if (incident > today) return { error: 'Incident date cannot be in the future.' }
-
-  const option = CA_SOL_CLAIM_OPTIONS.find((row) => row.value === input.claimType)
-  if (!option) return { error: 'Choose a claim type.' }
-
-  const filingDeadline = addYears(incident, option.years)
-  const daysRemaining = daysUntil(filingDeadline)
-
-  let governmentDeadline: Date | null = null
-  let governmentDaysRemaining: number | null = null
-  let governmentStatus: PublicSolResult['governmentStatus'] = null
-
-  if (input.againstGovernment) {
-    governmentDeadline = addMonths(incident, CA_GOVERNMENT_CLAIM_MONTHS)
-    governmentDaysRemaining = daysUntil(governmentDeadline)
-    governmentStatus = statusFromDays(governmentDaysRemaining)
-  }
-
-  return {
-    claimType: input.claimType,
-    claimLabel: option.label,
-    incidentDate: input.incidentDate,
-    filingDeadline,
-    daysRemaining,
-    years: option.years,
-    status: statusFromDays(daysRemaining),
-    ruleNote: option.note,
-    governmentDeadline,
-    governmentDaysRemaining,
-    governmentStatus,
-  }
-}
-
-export function statusLabel(status: PublicSolResult['status'] | NonNullable<PublicSolResult['governmentStatus']>): string {
+export function statusLabel(status: SolWindowStatus): string {
   switch (status) {
     case 'expired':
       return 'May be past the general deadline'

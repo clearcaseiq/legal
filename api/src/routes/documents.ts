@@ -120,12 +120,15 @@ async function resolveAttorney(
 
   const lead = await prisma.leadSubmission.findUnique({
     where: { id: leadId },
-    select: { id: true, assessmentId: true, assignedAttorneyId: true, assessment: { select: { lawFirmId: true } } },
+    select: { id: true, assessmentId: true, assignedAttorneyId: true, routingLocked: true, assessment: { select: { lawFirmId: true } } },
   })
   if (!lead) return null
 
+  // Routing assigns the lead and stamps the firm when it offers the case; both
+  // name the holder only once acceptance has locked it.
+  const held = lead.routingLocked === true
   const access = await resolveMemberAccess(prisma as any, req.user as any).catch(() => null)
-  const ownAssignment = Boolean(own && lead.assignedAttorneyId === own.id)
+  const ownAssignment = Boolean(held && own && lead.assignedAttorneyId === own.id)
   const acceptedIntro = own
     ? await prisma.introduction.findFirst({
         where: { assessmentId: lead.assessmentId, attorneyId: own.id, status: 'ACCEPTED' },
@@ -146,18 +149,21 @@ async function resolveAttorney(
 
   let firmCase = false
   if (access?.lawFirmId) {
+    // The stamp counts only with the holder in the firm: it can outlive a rival firm's acceptance.
     const firmRelationship =
-      lead.assessment?.lawFirmId === access.lawFirmId ||
       Boolean(
-        lead.assignedAttorneyId &&
-          (await (prisma as any).firmMember.findFirst({
+        held &&
+          lead.assignedAttorneyId &&
+          ((await (prisma as any).firmMember.findFirst({
             where: {
               lawFirmId: access.lawFirmId,
               attorneyId: lead.assignedAttorneyId,
               status: 'active',
             },
             select: { id: true },
-          })),
+          })) ||
+            (lead.assessment?.lawFirmId === access.lawFirmId &&
+              (await prisma.attorney.count({ where: { id: lead.assignedAttorneyId, lawFirmId: access.lawFirmId } })) > 0)),
       ) ||
       Boolean(
         await prisma.introduction.findFirst({

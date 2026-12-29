@@ -2,6 +2,7 @@
  * ClearCaseIQ API client for attorney mobile app.
  * Uses SecureStore for auth token (biometric-protected).
  */
+import type { LegalVerification } from './legalVerification'
 import type { AttorneyCalendarEvent } from './calendar'
 import { normalizeScore } from './formatLead'
 import axios, { isAxiosError, type AxiosError, type InternalAxiosRequestConfig } from 'axios'
@@ -324,8 +325,13 @@ export async function getPlaintiffSettlementBenchmarks(assessmentId: string) {
   return data.benchmarks
 }
 
-export async function calculateCaseSOL(incidentDate: string, venue: { state: string; county?: string }, claimType: string) {
-  const { data } = await api.post('/v1/sol/calculate', { incidentDate, venue, claimType })
+export async function calculateCaseSOL(
+  incidentDate: string,
+  venue: { state: string; county?: string },
+  claimType: string,
+  facts?: Record<string, unknown>,
+) {
+  const { data } = await api.post('/v1/sol/calculate', { incidentDate, venue, claimType, facts })
   return data
 }
 
@@ -536,7 +542,7 @@ export type LeadQualityDetails = {
     required?: Array<{ name?: string; label?: string; uploaded?: boolean; critical?: boolean; category?: string }>
   }
   conflicts?: Array<{ id?: string; conflictType?: string; riskLevel?: string; isResolved?: boolean; details?: string }>
-  sol?: { isUrgent?: boolean; daysUntilExpiration?: number; daysRemaining?: number; deadline?: string; expiresAt?: string }
+  sol?: { isUrgent?: boolean; daysUntilExpiration?: number; daysRemaining?: number; deadline?: string; expiresAt?: string; verification?: LegalVerification }
 }
 
 /**
@@ -985,6 +991,8 @@ export type CoachInsight = {
   priority: 'critical' | 'high' | 'medium' | 'low'
   why: string
   impact: string
+  /** SOL insights only. */
+  authority?: { requiresAttorneyDeadlineVerification: boolean; verification?: LegalVerification }
 }
 
 export type CaseCoach = {
@@ -1020,7 +1028,7 @@ export async function getAttorneyProfilePreferences(): Promise<{
   const { data } = await api.get('/v1/attorney-dashboard/profile/preferences')
   return {
     attorneyId: data?.attorneyId,
-    defaultVenueState: data?.defaultVenueState || 'CA',
+    defaultVenueState: data?.defaultVenueState || '',
     venueStates: Array.isArray(data?.venueStates) && data.venueStates.length > 0 ? data.venueStates : ['CA'],
   }
 }
@@ -2635,6 +2643,8 @@ export type AttorneyDeadlineItem = {
   daysRemaining: number
   severity: 'expired' | 'critical' | 'warning' | 'safe'
   note?: string | null
+  /** SOL rows only. */
+  verification?: LegalVerification
 }
 
 /** Cross-case deadlines: live statute clocks per case plus dated deadline tasks. */

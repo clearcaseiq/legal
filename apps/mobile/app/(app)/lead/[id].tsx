@@ -1,3 +1,4 @@
+import { LegalVerificationNotice } from '../../../src/components/LegalVerificationNotice'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   View,
@@ -1370,6 +1371,7 @@ export default function LeadDetailScreen() {
           ) : (
             <Text style={styles.signalText}>Deadline not confirmed yet. Verify the incident date.</Text>
           )}
+          <LegalVerificationNotice verification={leadQuality?.sol?.verification} audience="attorney" />
           <Text style={styles.qualitySummary}>
             {isSolUrgent
               ? 'This deadline is close. Track it as a task now so it does not slip.'

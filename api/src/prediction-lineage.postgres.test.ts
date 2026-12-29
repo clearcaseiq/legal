@@ -29,6 +29,7 @@ describeQa('prediction lineage on dedicated QA PostgreSQL', () => {
   const attorneyId = `qa-lineage-attorney-${suffix}`
   const assessmentId = `qa-lineage-assessment-${suffix}`
   const leadId = `qa-lineage-lead-${suffix}`
+  const legacyAssessmentId = `qa-lineage-legacy-${suffix}`
   const userEmail = `qa-lineage-${suffix}@example.invalid`
   const attorneyEmail = `qa-lineage-attorney-${suffix}@example.invalid`
   let legacyPredictionCount = 0
@@ -67,6 +68,14 @@ describeQa('prediction lineage on dedicated QA PostgreSQL', () => {
       SELECT current_database()
     `
     expect(database).toBe(expectedDatabase)
+    // A prediction from before lineage existed. A new database has none, so the
+    // suite brings its own instead of relying on rows left in a shared one.
+    await prisma.assessment.create({
+      data: { id: legacyAssessmentId, claimType: 'auto', venueState: 'CA', facts: '{}' },
+    })
+    await prisma.prediction.create({
+      data: { assessmentId: legacyAssessmentId, modelVersion: 'legacy', viability: '{}', bands: '{}', explain: '{}' },
+    })
     legacyPredictionCount = await prisma.prediction.count({
       where: {
         assessmentRevision: null,
@@ -130,7 +139,8 @@ describeQa('prediction lineage on dedicated QA PostgreSQL', () => {
 
   afterAll(async () => {
     await prisma.attorneyCaseReview.deleteMany({ where: { caseId: assessmentId } })
-    await prisma.prediction.deleteMany({ where: { assessmentId } })
+    await prisma.prediction.deleteMany({ where: { assessmentId: { in: [assessmentId, legacyAssessmentId] } } })
+    await prisma.assessment.deleteMany({ where: { id: legacyAssessmentId } })
     await prisma.leadSubmission.deleteMany({ where: { assessmentId } })
     await prisma.evidenceFile.deleteMany({ where: { assessmentId } })
     await prisma.assessment.deleteMany({ where: { id: assessmentId } })

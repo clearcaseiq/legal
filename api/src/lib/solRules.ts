@@ -1,6 +1,8 @@
 // Statute of Limitations rules for different states and claim types
 export interface SOLRule {
   years: number
+  /** Set when the period is stated in days; used instead of `years`. */
+  days?: number
   discoveryRule?: boolean
   minorTolling?: boolean
   notes?: string
@@ -82,6 +84,9 @@ const WORKERS_COMP_YEARS: Record<StateCode, number> = {
   WY: 1,
 }
 
+/** Periods stated in days. Rounding 200 days to seven months overstated Kansas by about two weeks. */
+const WORKERS_COMP_DAYS: Partial<Record<StateCode, number>> = { KS: 200, NV: 90 }
+
 const GENERAL_NOTES: Partial<Record<StateCode, string>> = {
   AZ: 'Public-entity claims may require earlier notice.',
   CO: 'Auto accident claims commonly use a three-year deadline.',
@@ -139,7 +144,7 @@ function buildRulesForState(state: StateCode): Record<string, SOLRule> {
     nursing_home_abuse: generalRule,
     wrongful_death: rule(WRONGFUL_DEATH_YEARS[state], { notes: 'Wrongful death deadlines may run from date of death rather than injury.' }),
     high_severity_surgery: generalRule,
-    workers: rule(WORKERS_COMP_YEARS[state], { notes: WORKERS_NOTES }),
+    workers: rule(WORKERS_COMP_YEARS[state], { notes: WORKERS_NOTES, days: WORKERS_COMP_DAYS[state] }),
   }
 }
 
@@ -152,165 +157,11 @@ export function normalizeClaimTypeForSOL(claimType: string): string {
   return CLAIM_TYPE_ALIASES[raw] || raw
 }
 
-function addFractionalYears(date: Date, years: number): Date {
-  const wholeYears = Math.trunc(years)
-  const fractional = years - wholeYears
-  const result = new Date(date)
-  result.setFullYear(result.getFullYear() + wholeYears)
-  if (fractional !== 0) {
-    result.setMonth(result.getMonth() + Math.round(fractional * 12))
-  }
-  return result
-}
-
-function parseDateInput(value?: string | null): Date | null {
-  if (!value) return null
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? null : parsed
-}
-
-function calculateAgeAtDate(birthDate: Date, targetDate: Date): number {
-  let age = targetDate.getFullYear() - birthDate.getFullYear()
-  const monthDiff = targetDate.getMonth() - birthDate.getMonth()
-  if (monthDiff < 0 || (monthDiff === 0 && targetDate.getDate() < birthDate.getDate())) {
-    age -= 1
-  }
-  return age
-}
-
-export function calculateSOL(incidentDate: string, venue: { state: string; county?: string }, claimType: string): {
-  expiresAt: Date
-  yearsRemaining: number
-  daysRemaining: number
-  rule: SOLRule
-} {
-  const incident = new Date(incidentDate)
-  const normalizedState = String(venue.state || '').toUpperCase()
-  const normalizedClaimType = normalizeClaimTypeForSOL(claimType)
-  const rule = SOL_RULES[normalizedState]?.[normalizedClaimType]
-  
-  if (!rule) {
-    throw new Error(`No SOL rule found for ${normalizedState} ${normalizedClaimType}`)
-  }
-  
-  const expiresAt = addFractionalYears(incident, rule.years)
-  
-  const now = new Date()
-  const msRemaining = expiresAt.getTime() - now.getTime()
-  const daysRemaining = Math.ceil(msRemaining / (1000 * 60 * 60 * 24))
-  const yearsRemaining = daysRemaining / 365.25
-  
-  return {
-    expiresAt,
-    yearsRemaining,
-    daysRemaining,
-    rule
-  }
-}
-
-export function deriveSOLStatus(params: {
-  incidentDate?: string | null
-  discoveryDate?: string | null
-  birthDate?: string | null
-  venue: { state: string; county?: string }
-  claimType: string
-}): {
-  status: 'ok' | 'expiring_soon' | 'expired' | 'unknown'
-  expiresAt?: Date
-  daysRemaining?: number
-  rule?: SOLRule
-  appliedDateType?: 'incident' | 'discovery' | 'minor_tolling'
-} {
-  const incidentDate = parseDateInput(params.incidentDate)
-  if (!incidentDate) return { status: 'unknown' }
-
-  const normalizedState = String(params.venue.state || '').toUpperCase()
-  const normalizedClaimType = normalizeClaimTypeForSOL(params.claimType)
-  const rule = SOL_RULES[normalizedState]?.[normalizedClaimType]
-  if (!rule) return { status: 'unknown' }
-
-  const discoveryDate = parseDateInput(params.discoveryDate)
-  const birthDate = parseDateInput(params.birthDate)
-
-  let anchorDate = incidentDate
-  let appliedDateType: 'incident' | 'discovery' | 'minor_tolling' = 'incident'
-
-  if (rule.discoveryRule && discoveryDate && discoveryDate > incidentDate) {
-    anchorDate = discoveryDate
-    appliedDateType = 'discovery'
-  }
-
-  let expiresAt = addFractionalYears(anchorDate, rule.years)
-  if (rule.minorTolling && birthDate) {
-    const ageAtIncident = calculateAgeAtDate(birthDate, incidentDate)
-    if (ageAtIncident < 18) {
-      const majorityDate = new Date(birthDate)
-      majorityDate.setFullYear(majorityDate.getFullYear() + 18)
-      const tolledExpiry = addFractionalYears(majorityDate, rule.years)
-      if (tolledExpiry > expiresAt) {
-        expiresAt = tolledExpiry
-        appliedDateType = 'minor_tolling'
-      }
-    }
-  }
-
-  const daysRemaining = Math.ceil((expiresAt.getTime() - Date.now()) / (1000 * 60 * 60 * 24))
-  const status =
-    daysRemaining < 0
-      ? 'expired'
-      : getSOLStatus(daysRemaining) === 'warning' || getSOLStatus(daysRemaining) === 'critical'
-        ? 'expiring_soon'
-        : 'ok'
-
-  return {
-    status,
-    expiresAt,
-    daysRemaining,
-    rule,
-    appliedDateType
-  }
-}
-
-/**
- * Derive SOL status straight from a case's stored facts.
- *
- * The incident, discovery and date-of-birth fields have accumulated several
- * spellings across intake versions, and the deadline is wrong the moment two
- * call sites disagree about which one to read. Both the pre-routing gate (via
- * normalizeCaseForRouting) and the SOL expiry sweep resolve them here so a case
- * cannot be "ok" on one path and "expired" on another.
- */
-export function deriveSOLStatusFromFacts(params: {
-  facts: Record<string, unknown>
-  claimType: string
-  venueState?: string | null
-  venueCounty?: string | null
-}): ReturnType<typeof deriveSOLStatus> {
-  const facts = params.facts || {}
-  const incident = (facts.incident as Record<string, unknown>) || {}
-  const venue = (facts.venue as Record<string, string>) || {}
-  const plaintiffContext = (facts.plaintiffContext as Record<string, unknown>) || {}
-
-  return deriveSOLStatus({
-    incidentDate: incident.date as string | undefined,
-    discoveryDate:
-      (incident.discoveryDate as string | undefined) ||
-      (incident.discoveredDate as string | undefined) ||
-      (facts.discoveryDate as string | undefined),
-    birthDate:
-      (plaintiffContext.dateOfBirth as string | undefined) ||
-      (plaintiffContext.birthDate as string | undefined) ||
-      (plaintiffContext.dob as string | undefined),
-    venue: {
-      state: (params.venueState || venue.state || 'CA') as string,
-      county: (params.venueCounty || venue.county) as string | undefined,
-    },
-    claimType: params.claimType,
-  })
-}
-
 export function getSOLStatus(daysRemaining: number): 'safe' | 'warning' | 'critical' {
   if (daysRemaining > 365) return 'safe'
   if (daysRemaining > 90) return 'warning'
   return 'critical'
 }
+
+// Calculation lives in deadline-engine.ts; this file holds only the general table.
+export { calculateSOL, deriveSOLStatus, deriveSOLStatusFromFacts } from './deadline-engine'

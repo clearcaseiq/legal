@@ -111,6 +111,7 @@ describe('reading a colleague case', () => {
       assignedAttorneyId: 'att-main',
       assignmentType: 'exclusive',
       status: 'retained',
+      routingLocked: true,
     } as any)
   })
 

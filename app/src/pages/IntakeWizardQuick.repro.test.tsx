@@ -189,7 +189,7 @@ it('three screens: what happened -> injuries & costs -> review', async () => {
 
   // Screen 1 holds the incident type and the date, ZIP and contact together.
   expect(document.body.textContent).toContain(en.intake.stepHeading_whatHappened)
-  expect(document.body.textContent).toContain(en.intake.required_summary.replace('{count}', '4'))
+  expect(document.body.textContent).toContain(en.intake.required_summary.replace('{count}', '3'))
   expect(document.getElementById('incident-exact-date')).toBeTruthy()
   expect(document.getElementById('contact-email')).toBeTruthy()
 
@@ -205,7 +205,8 @@ it('three screens: what happened -> injuries & costs -> review', async () => {
   await click(buttonWithText('Next'))
   await flush(100)
   expect(document.body.textContent).toContain(en.intake.error_enterDate)
-  expect(document.body.textContent).toContain(en.intake.contact_required)
+  // Contact is optional on this screen; the results page asks for it if skipped.
+  expect(document.body.textContent).not.toContain(en.intake.contact_required)
 
   await change(document.getElementById('incident-exact-date') as HTMLInputElement, localIsoToday())
   await change(document.getElementById('intake-zip') as HTMLInputElement, '94520')

@@ -3,30 +3,22 @@ import { useParams, Link } from 'react-router-dom'
 import { downloadDemandLetterDocx, generateDemandLetter, getAssessment } from '../lib/api'
 import { formatCurrency } from '../lib/formatters'
 import { formatClaimType } from '../lib/claimTypes'
+import { resolveClaimantContact } from '../lib/claimantContact'
 import { AlertCircle, CheckCircle, Download, FileText, ShieldCheck } from 'lucide-react'
 import { BackButton } from '../features/shared/ui'
+import { formatCalendarDate } from '../lib/calendarDate'
+import { selfHelpRisk } from '../lib/selfHelpRisk'
 
-function getDiySuitability(assessment: any) {
-  const facts = assessment?.facts || {}
-  const damages = facts?.damages || {}
-  const medicalCharges = Number(damages?.med_charges || 0)
-  const wageLoss = Number(damages?.wage_loss || 0)
-  const treatment = Array.isArray(facts?.treatment) ? facts.treatment : []
-  const flags = [
-    medicalCharges >= 25000 && 'Medical bills are high enough that attorney review may materially change strategy.',
-    wageLoss >= 10000 && 'Wage loss appears significant and may need stronger proof or expert support.',
-    treatment.length >= 4 && 'There may be ongoing treatment or a more complex medical timeline.',
-    /minor|child|death|fatal|surgery|fracture|permanent|disability|government|public entity/i.test(JSON.stringify(facts)) &&
-      'Your facts mention a risk factor such as a minor, serious injury, government entity, or permanent harm.',
-  ].filter(Boolean) as string[]
+const BILL_RANGE_TEXT: Record<string, string> = {
+  under_2500: 'Under $2,500',
+  '2500_10000': '$2,500 – $10,000',
+  '10000_50000': '$10,000 – $50,000',
+  over_50000: 'Over $50,000',
+}
 
-  if (flags.length >= 2) return { level: 'Attorney review strongly recommended', tone: 'red', flags }
-  if (flags.length === 1) return { level: 'Use caution', tone: 'amber', flags }
-  return {
-    level: 'Potential DIY fit',
-    tone: 'emerald',
-    flags: ['This appears more suitable for a self-help demand package, but review any release before signing.'],
-  }
+/** True when the bill figure on file is the claimant's own estimate rather than read from a bill. */
+function medicalIsEstimate(damages: any) {
+  return damages?.med_charges_source === 'self_reported' && !(Number(damages?.extracted_med_charges || 0) > 0)
 }
 
 export default function Demand() {
@@ -44,6 +36,10 @@ export default function Demand() {
       address: '',
       email: ''
     },
+    sender: {
+      name: '',
+      contact: ''
+    },
     message: ''
   })
 
@@ -54,10 +50,21 @@ export default function Demand() {
       try {
         const data = await getAssessment(assessmentId)
         setAssessment(data)
-        
+
+        // The letter is signed by the claimant; start from what intake already collected.
+        const contact = resolveClaimantContact({ facts: data.facts })
+        setFormData(prev => ({
+          ...prev,
+          sender: {
+            name: prev.sender.name || contact.fullName || '',
+            contact: prev.sender.contact || contact.phone || contact.email || '',
+          },
+        }))
+
         // Set default target amount based on damages
         const damages = data.facts?.damages
-        if (damages?.med_charges) {
+        // An estimate's midpoint is not an amount to anchor a demand on.
+        if (damages?.med_charges && !medicalIsEstimate(damages)) {
           setFormData(prev => ({
             ...prev,
             targetAmount: Math.round(damages.med_charges * 2) // 2x medical bills as starting point
@@ -84,7 +91,8 @@ export default function Demand() {
         formData.targetAmount,
         formData.recipient,
         formData.message,
-        'pro_se'
+        'pro_se',
+        formData.sender
       )
       setDemandLetter(result)
     } catch (err) {
@@ -147,13 +155,17 @@ export default function Demand() {
     )
   }
 
-  const suitability = getDiySuitability(assessment)
   const facts = assessment.facts || {}
+  const suitability = selfHelpRisk(facts)
+  const damages = facts?.damages || {}
+  const medicalEstimate = medicalIsEstimate(damages)
+  const evidenceSet = new Set<string>(Array.isArray(facts?.evidence) ? facts.evidence : [])
+  // Ticked only for documents on file. Intake answers are the claimant's account, not proof.
   const preparationItems = [
     { label: 'Confirm who should receive the demand', helper: 'Usually the insurance adjuster, insurer, or defendant contact.', done: !!formData.recipient.name && !!formData.recipient.address },
-    { label: 'Attach medical bills and records', helper: 'Bills support the amount; records explain the injury and treatment.', done: !!facts?.damages?.med_charges },
-    { label: 'Add wage loss proof', helper: 'Use pay stubs, employer letters, or tax records if claiming missed income.', done: !!facts?.damages?.wage_loss },
-    { label: 'Include photos or incident reports', helper: 'Scene photos, property damage, police reports, or witness details strengthen liability.', done: !!facts?.incident?.narrative },
+    { label: 'Attach medical bills and records', helper: 'Bills support the amount; records explain the injury and treatment.', done: !!damages.med_charges && !medicalEstimate },
+    { label: 'Add wage loss proof', helper: 'Use pay stubs, employer letters, or tax records if claiming missed income.', done: Number(damages.extracted_wage_loss || 0) > 0 },
+    { label: 'Include photos or incident reports', helper: 'Scene photos, property damage, police reports, or witness details strengthen liability.', done: evidenceSet.has('photos') || evidenceSet.has('police_report') },
     { label: 'Review before signing anything', helper: 'A settlement release can permanently end your claim.', done: false },
   ]
 
@@ -209,14 +221,21 @@ export default function Demand() {
               {assessment.venue.county && (
                 <div><span className="font-medium">County:</span> {assessment.venue.county}</div>
               )}
-              <div><span className="font-medium">Date:</span> {assessment.facts?.incident?.date}</div>
+              <div><span className="font-medium">Date:</span> {formatCalendarDate(assessment.facts?.incident?.date) ?? assessment.facts?.incident?.date}</div>
             </div>
           </div>
           <div>
             <h3 className="font-medium text-gray-900 mb-2">Damages</h3>
             <div className="space-y-2 text-sm">
-              {assessment.facts?.damages?.med_charges && (
-                <div><span className="font-medium">Medical Bills:</span> {formatCurrency(assessment.facts.damages.med_charges)}</div>
+              {damages.med_charges > 0 && (
+                medicalEstimate ? (
+                  <div>
+                    <span className="font-medium">Medical Bills (your estimate):</span>{' '}
+                    {BILL_RANGE_TEXT[damages.medical_bill_range] ?? `About ${formatCurrency(damages.med_charges)}`}
+                  </div>
+                ) : (
+                  <div><span className="font-medium">Medical Bills:</span> {formatCurrency(damages.med_charges)}</div>
+                )
               )}
               {assessment.facts?.damages?.med_paid && (
                 <div><span className="font-medium">Medical Paid:</span> {formatCurrency(assessment.facts.damages.med_paid)}</div>
@@ -277,6 +296,37 @@ export default function Demand() {
               <p className="mt-1 text-sm text-gray-600">
                 Choose the amount you want to request. This is your decision, not a guaranteed case value.
               </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div>
+                <label htmlFor="demand-sender-name" className="block text-sm font-medium text-gray-700 mb-2">
+                  Your Full Name *
+                </label>
+                <input
+                  id="demand-sender-name"
+                  type="text"
+                  autoComplete="name"
+                  value={formData.sender.name}
+                  onChange={(e) => setFormData(prev => ({ ...prev, sender: { ...prev.sender, name: e.target.value } }))}
+                  className="input"
+                  placeholder="As it should appear on the letter"
+                />
+                <p className="mt-1 text-sm text-gray-600">You sign this letter, and the insurer uses your name to find the claim.</p>
+              </div>
+              <div>
+                <label htmlFor="demand-sender-contact" className="block text-sm font-medium text-gray-700 mb-2">
+                  Phone or Email for Replies (optional)
+                </label>
+                <input
+                  id="demand-sender-contact"
+                  type="text"
+                  value={formData.sender.contact}
+                  onChange={(e) => setFormData(prev => ({ ...prev, sender: { ...prev.sender, contact: e.target.value } }))}
+                  className="input"
+                  placeholder="How the adjuster can reach you"
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -344,7 +394,7 @@ export default function Demand() {
             <div className="flex justify-end">
               <button
                 onClick={handleGenerate}
-                disabled={generating || !formData.targetAmount || !formData.recipient.name || !formData.recipient.address}
+                disabled={generating || !formData.targetAmount || !formData.sender.name.trim() || !formData.recipient.name || !formData.recipient.address}
                 className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {generating ? (

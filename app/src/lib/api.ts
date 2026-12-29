@@ -1,9 +1,30 @@
+import type { LegalVerification } from './legalVerification'
 import api from './http'
 import { trackFeature } from './attorneyActivity'
 import { clearStoredAuth } from './auth'
 import { apiDebug } from './debug'
-import { saveCaseClaimToken } from './pendingRegistration'
+import { getCaseClaimToken, saveCaseClaimToken } from './pendingRegistration'
+
+/**
+ * The claim token this browser got when it created the case. Without it a read
+ * by id alone comes back without the claimant's contact details.
+ */
+function caseClaimConfig(assessmentId: string) {
+  const token = getCaseClaimToken(assessmentId)
+  return token ? { headers: { 'x-case-claim': token } } : undefined
+}
 import type { AttorneyDashboardResponse } from '../../../shared/api-contracts'
+
+/** An ownerless case is only writable by the browser holding its claim token. */
+function caseClaimHeaders(assessmentId: string): Record<string, string> | undefined {
+  const token = getCaseClaimToken(assessmentId)
+  return token ? { 'X-Case-Claim': token } : undefined
+}
+
+function uploadClaimHeaders(formData: FormData): Record<string, string> {
+  const assessmentId = formData.get('assessmentId')
+  return (typeof assessmentId === 'string' && caseClaimHeaders(assessmentId)) || {}
+}
 import type { HeuristicsConfig } from './heuristics'
 import type { FieldMappingsConfig } from './field-mappings'
 import type { NotificationTimingConfig } from './notification-timing'
@@ -141,13 +162,13 @@ export const updateConsent = async (consentId: string, updates: {
 // ChatGPT Analysis API
 export const analyzeCaseWithChatGPT = async (assessmentId: string) => {
   apiDebug.log('Starting ChatGPT analysis for assessment:', assessmentId)
-  const response = await api.post(`/v1/chatgpt/analyze/${assessmentId}`)
+  const response = await api.post(`/v1/chatgpt/analyze/${assessmentId}`, undefined, caseClaimConfig(assessmentId))
   apiDebug.log('ChatGPT analysis completed:', response.data)
   return response.data
 }
 
 export const getChatGPTAnalysis = async (assessmentId: string) => {
-  const response = await api.get(`/v1/chatgpt/analysis/${assessmentId}`)
+  const response = await api.get(`/v1/chatgpt/analysis/${assessmentId}`, caseClaimConfig(assessmentId))
   return response.data
 }
 
@@ -214,7 +235,7 @@ export async function updateAssessment(id: string, patch: any) {
 }
 
 export async function getAssessment(id: string) {
-  const { data } = await api.get(`/v1/assessments/${id}`)
+  const { data } = await api.get(`/v1/assessments/${id}`, caseClaimConfig(id))
   return data
 }
 
@@ -288,7 +309,11 @@ export async function saveEvidenceNote(
   label: string,
   note: string,
 ): Promise<{ category: string; note: string | null; updatedAt: string | null }> {
-  const { data } = await api.put(`/v1/assessments/${assessmentId}/evidence-notes`, { category, label, note })
+  const { data } = await api.put(
+    `/v1/assessments/${assessmentId}/evidence-notes`,
+    { category, label, note },
+    { headers: caseClaimHeaders(assessmentId) },
+  )
   return data
 }
 
@@ -529,7 +554,9 @@ export async function submitCaseForReview(
     otpCode?: string
   }
 ) {
-  const { data } = await api.post(`/v1/assessments/${assessmentId}/submit-for-review`, contactInfo || {})
+  const { data } = await api.post(`/v1/assessments/${assessmentId}/submit-for-review`, contactInfo || {}, {
+    headers: caseClaimHeaders(assessmentId),
+  })
   return data
 }
 
@@ -556,19 +583,19 @@ export interface PendingAttorneyBatch {
  * beyond the plaintiff's own picks is contacted without this step.
  */
 export async function getPendingAttorneyBatch(assessmentId: string): Promise<PendingAttorneyBatch | null> {
-  const { data } = await api.get(`/v1/assessments/${assessmentId}/routing/pending-batch`)
+  const { data } = await api.get(`/v1/assessments/${assessmentId}/routing/pending-batch`, { headers: caseClaimHeaders(assessmentId) })
   return data?.pending ?? null
 }
 
 export async function approvePendingAttorneyBatch(assessmentId: string, approvedAttorneyIds: string[]) {
   const { data } = await api.post(`/v1/assessments/${assessmentId}/routing/pending-batch/approve`, {
     approvedAttorneyIds,
-  })
+  }, { headers: caseClaimHeaders(assessmentId) })
   return data
 }
 
 export async function declinePendingAttorneyBatch(assessmentId: string) {
-  const { data } = await api.post(`/v1/assessments/${assessmentId}/routing/pending-batch/decline`, {})
+  const { data } = await api.post(`/v1/assessments/${assessmentId}/routing/pending-batch/decline`, {}, { headers: caseClaimHeaders(assessmentId) })
   return data
 }
 
@@ -642,8 +669,13 @@ export async function listFiles(assessmentId: string) {
 }
 
 // SOL API
-export async function calculateSOL(incidentDate: string, venue: { state: string; county?: string }, claimType: string) {
-  const { data } = await api.post('/v1/sol/calculate', { incidentDate, venue, claimType })
+export async function calculateSOL(
+  incidentDate: string,
+  venue: { state: string; county?: string },
+  claimType: string,
+  known: { defendantType?: 'private' | 'government'; facts?: Record<string, unknown> } = {},
+) {
+  const { data } = await api.post('/v1/sol/calculate', { incidentDate, venue, claimType, ...known })
   return data
 }
 
@@ -685,9 +717,14 @@ export async function generateDemandLetter(
   targetAmount: number,
   recipient: any,
   message?: string,
-  mode?: 'represented' | 'pro_se'
+  mode?: 'represented' | 'pro_se',
+  sender?: { name?: string; contact?: string }
 ) {
-  const { data } = await api.post('/v1/demands/generate', { assessmentId, targetAmount, recipient, message, mode })
+  const { data } = await api.post(
+    '/v1/demands/generate',
+    { assessmentId, targetAmount, recipient, message, mode, sender },
+    { headers: caseClaimHeaders(assessmentId) },
+  )
   return data
 }
 
@@ -1410,6 +1447,7 @@ export async function getSimilarCaseOutcomes(assessmentId: string) {
 export async function uploadEvidenceFile(formData: FormData) {
   const { data } = await api.post('/v1/evidence/upload', formData, {
     headers: {
+      ...uploadClaimHeaders(formData),
       'Content-Type': 'multipart/form-data'
     }
   })
@@ -1419,6 +1457,7 @@ export async function uploadEvidenceFile(formData: FormData) {
 export async function uploadMultipleEvidenceFiles(formData: FormData) {
   const { data } = await api.post('/v1/evidence/upload-multiple', formData, {
     headers: {
+      ...uploadClaimHeaders(formData),
       'Content-Type': 'multipart/form-data'
     }
   })
@@ -1451,8 +1490,9 @@ export async function getEvidenceFile(fileId: string) {
   return data
 }
 
-export async function processEvidenceFile(fileId: string) {
-  const { data } = await api.post(`/v1/evidence/${fileId}/process`)
+export async function processEvidenceFile(fileId: string, assessmentId?: string) {
+  const headers = assessmentId ? caseClaimHeaders(assessmentId) : undefined
+  const { data } = await api.post(`/v1/evidence/${fileId}/process`, undefined, { headers })
   return data
 }
 
@@ -1494,8 +1534,9 @@ export async function createEvidenceAnnotation(fileId: string, payload: {
   return data
 }
 
-export async function deleteEvidenceFile(fileId: string) {
-  const { data } = await api.delete(`/v1/evidence/${fileId}`)
+export async function deleteEvidenceFile(fileId: string, assessmentId?: string) {
+  const headers = assessmentId ? caseClaimHeaders(assessmentId) : undefined
+  const { data } = await api.delete(`/v1/evidence/${fileId}`, { headers })
   return data
 }
 
@@ -1915,7 +1956,9 @@ export async function submitPlaintiffSatisfaction(
   assessmentId: string,
   payload: { satisfaction: number; notes?: string }
 ) {
-  const { data } = await api.post(`/v1/case-insights/assessments/${assessmentId}/satisfaction`, payload)
+  const { data } = await api.post(`/v1/case-insights/assessments/${assessmentId}/satisfaction`, payload, {
+    headers: caseClaimHeaders(assessmentId),
+  })
   return data
 }
 
@@ -2341,6 +2384,8 @@ export interface AttorneyDeadlineItem {
   daysRemaining: number
   severity: 'expired' | 'critical' | 'warning' | 'safe'
   note?: string | null
+  /** SOL rows only. */
+  verification?: LegalVerification
 }
 
 // Cross-case deadlines radar: live statute-of-limitations per case + dated
@@ -3431,7 +3476,7 @@ export interface CaseIntelligence {
     attorneyInterest: number
     liability: { grade: string; score: number }
     caseStrength: number
-    sol: { daysRemaining: number | null; expiresAt: string | null; status: string }
+    sol: { daysRemaining: number | null; expiresAt: string | null; status: string; verification?: LegalVerification }
     medical: string
     evidence: string
     documentation?: { score: number; grade: string }
@@ -3451,6 +3496,8 @@ export interface CoachCitation {
   url?: string | null
   excerpt?: string | null
   source?: string | null
+  lastVerified?: string | null
+  attorneyReviewStatus?: 'pending' | 'approved' | 'rejected' | null
 }
 
 export interface CoachInsight {
@@ -3465,6 +3512,17 @@ export interface CoachInsight {
   actions: CaseIntelligenceGapAction[]
   /** Primary-authority cites from the Legal Knowledge Engine (SOL insights). */
   citations?: CoachCitation[]
+  /** SOL authority verification status, present even when nothing could be cited. */
+  authority?: {
+    status: 'attorney_approved' | 'source_checked' | 'not_verified'
+    attorneyReviewStatus: 'pending' | 'approved' | 'rejected' | null
+    requiresAttorneyDeadlineVerification: boolean
+    reasons: string[]
+    message: string | null
+    deadlineNotice: string
+    governmentClaimNotice?: string | null
+    verification?: LegalVerification
+  }
   autoTaskId?: string
   autoTaskCreated?: boolean
 }

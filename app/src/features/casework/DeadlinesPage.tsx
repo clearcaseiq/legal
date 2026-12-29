@@ -1,3 +1,5 @@
+import LegalVerificationNotice from '../../components/LegalVerificationNotice'
+import { splitSharedReasons } from '../../lib/legalVerification'
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { getAttorneyDeadlines, type AttorneyDeadlineItem } from '../../lib/api'
@@ -121,6 +123,11 @@ export default function DeadlinesPage() {
     }
   }, [items, bucket])
 
+  const reasons = useMemo(
+    () => splitSharedReasons(items.filter((i) => i.kind === 'sol').map((i) => i.verification)),
+    [items],
+  )
+
   const toggle = (key: Bucket) => setBucket((prev) => (prev === key ? 'all' : key))
 
   const atRisk = counts.expired + counts.critical
@@ -140,6 +147,13 @@ export default function DeadlinesPage() {
                 <Badge tone={kb.tone}>{kb.label}</Badge>
               </div>
               {r.note ? <p className="mt-0.5 truncate text-xs text-slate-400">{r.note}</p> : null}
+              {r.kind === 'sol'
+                ? reasons.own(r.verification).map((reason) => (
+                    <p key={reason.code} className="mt-0.5 whitespace-normal text-xs text-amber-700">
+                      Verify: {reason.text}
+                    </p>
+                  ))
+                : null}
             </div>
           </div>
         )
@@ -180,6 +194,13 @@ export default function DeadlinesPage() {
             {counts.critical > 0 ? `${counts.critical} within 90 days` : null}. Review these first.
           </p>
         </div>
+      ) : null}
+
+      {!loading && !error && reasons.shared.length > 0 ? (
+        <LegalVerificationNotice
+          verification={{ required: true, plaintiffNotice: null, reasons: reasons.shared }}
+          audience="attorney"
+        />
       ) : null}
 
       <StatGrid columns={6}>

@@ -301,7 +301,8 @@ export function normalizeImportedCase(
   return {
     externalId: getImportField(row, [...mapped('externalId'), 'external id', 'case id', 'matter id', ...candidates.externalId]) || null,
     claimType: normalizeClaimType(claimType),
-    venueState: (getImportField(row, [...mapped('state'), 'venue state', 'state', 'jurisdiction state']) || 'CA').toUpperCase(),
+    // Blank when the file has no state: a guessed state gives a wrong filing deadline.
+    venueState: (getImportField(row, [...mapped('state'), 'venue state', 'state', 'jurisdiction state']) || '').toUpperCase(),
     venueCounty: getImportField(row, [...mapped('county'), 'venue county', 'county', 'jurisdiction county']) || null,
     plaintiffFirstName: firstName,
     plaintiffLastName: lastName,

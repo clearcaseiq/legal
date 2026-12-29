@@ -14,6 +14,7 @@ vi.mock('./lib/prisma', () => import('./test/universalPrismaMock'))
 
 import { buildApp } from './build-app'
 import { prisma, resetUniversalPrismaMock } from './test/universalPrismaMock'
+import { createClaimToken } from './lib/claim-token'
 
 // The inbound SMS webhook rejects anything it cannot verify, so reaching the
 // handler at all requires a signature. Pinning the URL keeps it deterministic.
@@ -146,6 +147,7 @@ describe('HTTP API route coverage (mocked prisma)', () => {
 
     const res = await request(app)
       .post('/v1/demands/generate')
+      .set('X-Case-Claim', createClaimToken('assess-1'))
       .send({
         assessmentId: 'assess-1',
         targetAmount: 30000,

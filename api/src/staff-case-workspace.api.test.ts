@@ -38,6 +38,7 @@ const lead = (overrides: Record<string, unknown> = {}) =>
     assignedAttorneyId: 'att-main',
     assignmentType: 'exclusive',
     status: 'retained',
+    routingLocked: true,
     ...overrides,
   } as any)
 

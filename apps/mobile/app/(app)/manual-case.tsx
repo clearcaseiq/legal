@@ -25,7 +25,7 @@ const FALLBACK_STATES = ['CA', 'TX', 'FL', 'NY', 'GA', 'IL', 'AZ', 'NV']
 
 export default function ManualCaseScreen() {
   const [claimType, setClaimType] = useState<string>('auto')
-  const [venueState, setVenueState] = useState('CA')
+  const [venueState, setVenueState] = useState('')
   const [venueCounty, setVenueCounty] = useState('')
   const [incidentDate, setIncidentDate] = useState('')
   const [datePickerOpen, setDatePickerOpen] = useState(false)
@@ -53,11 +53,11 @@ export default function ManualCaseScreen() {
       .then((preferences) => {
         const states = preferences.venueStates || []
         setAttorneyVenueStates(states)
-        setVenueState(preferences.defaultVenueState || states[0] || 'CA')
+        setVenueState(preferences.defaultVenueState || states[0] || '')
       })
       .catch(() => {
-        setAttorneyVenueStates(['CA'])
-        setVenueState('CA')
+        setAttorneyVenueStates([])
+        setVenueState('')
       })
   }, [])
 

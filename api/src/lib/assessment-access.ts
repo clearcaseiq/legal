@@ -14,12 +14,14 @@
  *
  *  - Owned by a user: the caller must be that user, an attorney the case was
  *    routed to, a member of the firm holding it, or an admin.
- *  - Not yet owned: the id is the only credential, so the read is allowed. That
- *    is a capability URL and is treated as one — see `noIndexAssessmentResponse`.
+ *  - Not yet owned: the id alone allows a read until the case is sent for
+ *    review. That is a capability URL and is treated as one — see
+ *    `noIndexAssessmentResponse`. After submission, and for every write, the
+ *    claim token minted for the browser that created the case is required.
  *  - Just submitted by a guest: submit moves the case onto a passwordless
  *    intake account and returns a claim token. That token keeps read access
  *    for the browser that sent the case, so "view the full report" does not
- *    bounce them to login. It does not authorize writes.
+ *    bounce them to login. It does not authorize writes to an owned case.
  *
  * Kept separate from the route handlers so the plaintiff, attorney and mobile
  * read paths cannot drift into different answers about who may see a case.
@@ -61,25 +63,31 @@ export async function canAccessAssessment(
       userId: true,
       lawFirmId: true,
       user: { select: { email: true } },
-      leadSubmission: { select: { assignedAttorneyId: true, assignmentType: true, status: true } },
+      leadSubmission: { select: { assignedAttorneyId: true, assignmentType: true, status: true, routingLocked: true } },
     },
   })
   if (!assessment) return { allowed: false, status: 404, message: 'Assessment not found' }
 
   // Pre-account intake. The id is the credential; nothing more can be checked.
-  if (!assessment.userId) return { allowed: true, anonymous: true }
-
   // Uploading evidence during anonymous intake attaches the assessment to a
   // synthetic guest-case user (`guest+<id>@caseiq.local`) so the file has an
   // owner row. That is not a real account, so the case is still reachable by id
   // alone — treat it as anonymous rather than locking the guest out with a 401
   // the moment they add a document (the pre-account funnel must keep working).
-  if (assessment.user?.email && isGuestCaseUserEmail(assessment.user.email)) {
-    return { allowed: true, anonymous: true }
-  }
+  const ownerless = !assessment.userId || (!!assessment.user?.email && isGuestCaseUserEmail(assessment.user.email))
+
+  // Once the case is sent for review its id is shown to attorneys with an offer,
+  // so it no longer stands in for the claimant. Reads then take the claim token
+  // (accepted by `enforceAssessmentAccess`) or a caller the checks below admit.
+  // Writes already require the claim token for every ownerless case.
+  if (ownerless && !(mode === 'read' && assessment.leadSubmission)) return { allowed: true, anonymous: true }
 
   if (!user) {
-    return { allowed: false, status: 401, message: 'Authentication required' }
+    return {
+      allowed: false,
+      status: 401,
+      message: ownerless ? 'Sign in, or continue from the browser that started this case' : 'Authentication required',
+    }
   }
   if (user.role === 'admin') return { allowed: true }
   if (assessment.userId === user.id) return { allowed: true }
@@ -117,24 +125,20 @@ export async function canAccessAssessment(
     }),
   ])
 
+  // The routing engine sets assignedAttorneyId and stamps the firm when it
+  // *offers* a case, and decline/expiry never clear either. Both only mean the
+  // case is held once it is locked, which acceptance, an attorney's own case
+  // and a signed retainer set and routing never does.
   const lead = assessment.leadSubmission
+  const held = !lead || lead.routingLocked === true
   if (attorney) {
-    if (lead?.assignedAttorneyId === attorney.id) return { allowed: true }
-    // A live marketplace offer permits the deidentified review experience, but
-    // it is not authority to mutate the claimant's case. Only an accepted
-    // relationship may write before the assignment record catches up.
-    //
-    // Terminal offers must confer no access at all. Without the status filter,
-    // attorneys retained access to the case and its evidence after declining or
-    // after the response window expired.
+    if (held && lead?.assignedAttorneyId === attorney.id) return { allowed: true }
+    // Only an accepted relationship reaches the case itself. A pending offer is
+    // reviewed through the attorney dashboard's de-identified lead preview;
+    // these reads and writes serve the identified case, its documents and
+    // insights. Terminal offers confer no access at all.
     const intro = await prisma.introduction.findFirst({
-      where: {
-        assessmentId,
-        attorneyId: attorney.id,
-        status: mode === 'write'
-          ? 'ACCEPTED'
-          : { in: ['PENDING', 'ACCEPTED'] },
-      },
+      where: { assessmentId, attorneyId: attorney.id, status: 'ACCEPTED' },
       select: { id: true, status: true },
     })
     if (intro) return { allowed: true }
@@ -144,9 +148,56 @@ export async function canAccessAssessment(
   // denormalized profile data and can outlive suspension/removal from the firm;
   // treating it as membership let a stale profile keep reading firm cases.
   const firmIds = new Set(memberships.map((m) => m.lawFirmId))
-  if (assessment.lawFirmId && firmIds.has(assessment.lawFirmId)) return { allowed: true }
+  if (held && assessment.lawFirmId && firmIds.has(assessment.lawFirmId)) {
+    // A stamp left by an offer to another firm survives a rival's acceptance.
+    if (!lead?.assignedAttorneyId) return { allowed: true }
+    const holderInFirm = await prisma.attorney.count({
+      where: {
+        id: lead.assignedAttorneyId,
+        OR: [
+          { lawFirmId: assessment.lawFirmId },
+          { firmMemberships: { some: { lawFirmId: assessment.lawFirmId, status: 'active' } } },
+        ],
+      },
+    })
+    if (holderInFirm > 0) return { allowed: true }
+  }
 
   return { allowed: false, status: 403, message: 'Not authorized to view this assessment' }
+}
+
+/**
+ * Whether the caller may change the claimant's own intake answers (estimates,
+ * treatment status, notes).
+ *
+ * Before submission an ownerless case is written with the claim token minted
+ * for the browser that started it, so the anonymous funnel keeps working
+ * without the id itself being a credential. Once it is sent for review only the
+ * signed-in owner may write, even when a phone-only submission left the case on
+ * its guest owner.
+ */
+export async function canWriteClaimantIntake(
+  assessmentId: string,
+  user: { id: string } | null | undefined,
+  claimToken?: string | null,
+): Promise<AssessmentAccessResult> {
+  const assessment = await prisma.assessment.findUnique({
+    where: { id: assessmentId },
+    select: { id: true, userId: true, user: { select: { email: true } }, leadSubmission: { select: { id: true } } },
+  })
+  if (!assessment) return { allowed: false, status: 404, message: 'Assessment not found' }
+  if (assessment.userId && user?.id === assessment.userId) return { allowed: true }
+
+  const ownerless = !assessment.userId || isGuestCaseUserEmail(assessment.user?.email || '')
+  if (!ownerless) return { allowed: false, status: 403, message: 'Unauthorized to update this assessment' }
+  if (assessment.leadSubmission) {
+    return { allowed: false, status: 401, message: 'Sign in to update a case that has been sent for review' }
+  }
+  const token = claimToken?.trim()
+  if (!token || verifyClaimToken(token) !== assessmentId) {
+    return { allowed: false, status: 401, message: 'Sign in, or continue from the browser that started this case' }
+  }
+  return { allowed: true, anonymous: true }
 }
 
 /** Backward-compatible read-only entry point for callers that only fetch data. */
@@ -185,25 +236,41 @@ export async function enforceAssessmentReadAccess(params: {
   /** Signed claim token from the browser that submitted this case. Read only. */
   claimToken?: string | null
 }): Promise<boolean> {
-  const decision = await canAccessAssessment(
-    params.assessmentId,
-    params.user,
-    params.access ?? 'read',
-  )
+  return (await enforceAssessmentAccess(params)).allowed
+}
+
+export interface EnforcedAssessmentAccess {
+  allowed: boolean
+  /**
+   * The caller reached the case by its id alone: no owner, assignment, firm or
+   * claim token stands behind the read. The claimant's contact details are not
+   * theirs to see.
+   */
+  idOnly: boolean
+}
+
+/** `enforceAssessmentReadAccess`, also saying whether the caller holds anything beyond the id. */
+export async function enforceAssessmentAccess(params: Parameters<typeof enforceAssessmentReadAccess>[0]): Promise<EnforcedAssessmentAccess> {
+  const access = params.access ?? 'read'
+  const decision = await canAccessAssessment(params.assessmentId, params.user, access)
+  const claimToken = (params.claimToken ?? (params.res as any).req?.get?.('x-case-claim'))?.trim()
+  const claimMatches = !!claimToken && verifyClaimToken(claimToken) === params.assessmentId
+
   if (decision.allowed) {
+    // An ownerless case's id travels in URLs and to attorneys; it is not proof
+    // of being the claimant. Changing the case takes the token minted for the
+    // browser that started it.
+    if (decision.anonymous && access === 'write' && !claimMatches) {
+      params.res.status(401).json({ error: 'Sign in, or continue from the browser that started this case' })
+      return { allowed: false, idOnly: false }
+    }
     if (decision.anonymous) noIndexAssessmentResponse(params.res)
-    return true
+    return { allowed: true, idOnly: Boolean(decision.anonymous) && !claimMatches }
   }
 
-  const claimToken = params.claimToken?.trim()
-  if (
-    (params.access ?? 'read') === 'read' &&
-    decision.status !== 404 &&
-    claimToken &&
-    verifyClaimToken(claimToken) === params.assessmentId
-  ) {
+  if (access === 'read' && decision.status !== 404 && claimMatches) {
     noIndexAssessmentResponse(params.res)
-    return true
+    return { allowed: true, idOnly: false }
   }
 
   if (decision.status === 403) {
@@ -214,5 +281,26 @@ export async function enforceAssessmentReadAccess(params: {
     })
   }
   params.res.status(decision.status || 403).json({ error: decision.message || 'Not authorized' })
-  return false
+  return { allowed: false, idOnly: false }
+}
+
+const CONTACT_FIELDS = ['firstName', 'lastName', 'fullName', 'name', 'email', 'phone', 'preferredContactMethod', 'address', 'dateOfBirth']
+
+/**
+ * The case facts without the claimant's name and contact details, for a caller
+ * who reached the case by id alone. The id travels in links, emails and
+ * browser history; the person's email and phone should not travel with it.
+ */
+export function withoutClaimantContact<T>(facts: T): T {
+  if (!facts || typeof facts !== 'object') return facts
+  const out: any = { ...(facts as any) }
+  if (out.plaintiffContext && typeof out.plaintiffContext === 'object') {
+    out.plaintiffContext = { ...out.plaintiffContext }
+    for (const field of CONTACT_FIELDS) delete out.plaintiffContext[field]
+  }
+  if (out.intakeData && typeof out.intakeData === 'object' && 'contact' in out.intakeData) {
+    const { contact: _contact, ...rest } = out.intakeData
+    out.intakeData = rest
+  }
+  return out
 }

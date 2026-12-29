@@ -1,3 +1,5 @@
+import { splitSharedReasons } from '../../src/lib/legalVerification'
+import { LegalVerificationNotice } from '../../src/components/LegalVerificationNotice'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { FlatList, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
@@ -58,6 +60,10 @@ export default function DeadlinesScreen() {
 
   const counts = useMemo(() => deadlineCounts(items), [items])
   const rows = useMemo(() => filterDeadlines(items, bucket), [items, bucket])
+  const reasons = useMemo(
+    () => splitSharedReasons(items.filter((i) => i.kind === 'sol').map((i) => i.verification)),
+    [items],
+  )
   const atRisk = counts.expired + counts.critical
 
   if (loading) return <ScreenState title="Loading deadlines" message="Computing statute clocks across your cases." loading />
@@ -86,6 +92,12 @@ export default function DeadlinesScreen() {
                 {counts.critical ? ` ${counts.critical} within 90 days` : ''}. Review these first.
               </Text>
             </View>
+          ) : null}
+          {!error && reasons.shared.length > 0 ? (
+            <LegalVerificationNotice
+              verification={{ required: true, plaintiffNotice: null, reasons: reasons.shared }}
+              audience="attorney"
+            />
           ) : null}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.stats}>
             {STATS.map((s) => {
@@ -135,6 +147,11 @@ export default function DeadlinesScreen() {
                 {[item.clientName, item.claimType ? formatClaimType(item.claimType) : 'Case', formatDate(item.dueDate)].join(' · ')}
               </Text>
               {item.note ? <Text style={styles.rowNote} numberOfLines={1}>{item.note}</Text> : null}
+              {item.kind === 'sol'
+                ? reasons.own(item.verification).map((reason) => (
+                    <Text key={reason.code} style={styles.rowVerify}>Verify: {reason.text}</Text>
+                  ))
+                : null}
             </View>
             <Text style={[styles.countdown, c.tone === 'danger' ? styles.danger : c.tone === 'warning' ? styles.warning : null]}>{c.text}</Text>
           </TouchableOpacity>
@@ -193,6 +210,7 @@ const styles = StyleSheet.create({
   kind: { fontSize: 11, fontWeight: '800', color: colors.primaryDark, textTransform: 'uppercase' },
   rowMeta: { marginTop: 3, fontSize: 13, color: colors.textSecondary },
   rowNote: { marginTop: 2, fontSize: 12, color: colors.muted },
+  rowVerify: { marginTop: 2, fontSize: 12, lineHeight: 16, color: colors.warning },
   countdown: { fontSize: 13, fontWeight: '700', color: colors.textSecondary },
   danger: { color: colors.danger },
   warning: { color: colors.warning },

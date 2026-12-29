@@ -1,0 +1,14 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::302524629649:user/clearcaseiq-release-operator" },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": { "sts:RoleSessionName": "impact-assessment" },
+        "DateLessThan": { "aws:CurrentTime": "REPLACE_WITH_EXPIRY_UTC" }
+      }
+    }
+  ]
+}

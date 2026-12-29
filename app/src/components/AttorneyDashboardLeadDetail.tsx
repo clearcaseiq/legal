@@ -1,3 +1,4 @@
+import LegalVerificationNotice from './LegalVerificationNotice'
 import type { ReactNode } from 'react'
 import { useLeadTimeline } from '../hooks/useLeadTimeline'
 import { Calendar, MessageSquare, Phone } from 'lucide-react'
@@ -748,6 +749,12 @@ export default function AttorneyDashboardLeadDetail({
                       : undefined
                   }
                   solDeadline={solDeadlineStrForHeader ?? undefined}
+                />
+                <LegalVerificationNotice
+                  verification={statute?.verification}
+                  audience="attorney"
+                  compact
+                  className="my-3"
                 />
                 <div className="rounded-lg border border-gray-200 p-3 mb-4 bg-gray-50">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

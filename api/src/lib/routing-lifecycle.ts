@@ -914,7 +914,24 @@ export async function claimCaseForAttorney(
       lastContactAt: new Date(),
     },
   })
-  return claimed.count > 0
+  if (claimed.count === 0) return false
+  await stampHoldingFirm(assessmentId, attorneyId, client as any)
+  return true
+}
+
+/**
+ * Firm-level visibility for the firm that now holds the case: a multi-attorney
+ * firm gets the assessment stamp so its members can work it. Routing used to
+ * stamp at offer time, which opened an unpaid case to the offeree's whole firm
+ * and left the stamp behind when they declined or a rival firm accepted, so the
+ * stamp is (re)written here and cleared for a solo holder.
+ */
+async function stampHoldingFirm(assessmentId: string, attorneyId: string, client: any): Promise<void> {
+  if (!client.attorney?.findUnique || !client.assessment?.update) return
+  const holder = await client.attorney.findUnique({ where: { id: attorneyId }, select: { lawFirmId: true } })
+  const firmId = holder?.lawFirmId ?? null
+  const multiAttorneyFirm = firmId ? (await client.attorney.count({ where: { lawFirmId: firmId, isActive: true } })) >= 2 : false
+  await client.assessment.update({ where: { id: assessmentId }, data: { lawFirmId: multiAttorneyFirm ? firmId : null } })
 }
 
 /**

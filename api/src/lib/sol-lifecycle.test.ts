@@ -7,7 +7,15 @@ const prismaMock = vi.hoisted(() => ({
 }))
 vi.mock('./prisma', () => ({ prisma: prismaMock }))
 
-import { amendSolDate, foldSolEvents, recordSolOutcome, restoreSolMonitoring, solDeadlineEntry, type SolEvent } from './sol-lifecycle'
+import {
+  amendSolDate,
+  docketDate,
+  foldSolEvents,
+  recordSolOutcome,
+  restoreSolMonitoring,
+  solDeadlineEntry,
+  type SolEvent,
+} from './sol-lifecycle'
 
 let clock = 0
 const at = () => new Date(Date.UTC(2026, 0, 1) + clock++ * 60_000)
@@ -282,5 +290,23 @@ describe('Deadlines board entry', () => {
   it('comes back when a resolved case is reopened', () => {
     const life = foldSolEvents([ev('verified', { solDate: d('2028-03-10') }), ev('resolved'), ev('reopened')])
     expect(ymd(solDeadlineEntry(life, rules, now)?.dueDate)).toBe('2028-03-10')
+  })
+
+  it('dockets the earliest plausible reading until an attorney dates it', () => {
+    const ranged = { ...rules, earliestAt: d('2027-03-10') }
+    const calculated = solDeadlineEntry(foldSolEvents([ev('calculated', { solDate: d('2027-03-10') })]), ranged, now)
+    expect(ymd(calculated?.dueDate)).toBe('2027-03-10')
+    expect(calculated?.attorneyDated).toBe(false)
+
+    const verified = solDeadlineEntry(foldSolEvents([ev('verified', { solDate: d('2028-03-10') })]), ranged, now)
+    expect(ymd(verified?.dueDate)).toBe('2028-03-10')
+    expect(verified?.attorneyDated).toBe(true)
+  })
+
+  it('docketDate never picks a later reading over an earlier one', () => {
+    expect(ymd(docketDate({ expiresAt: d('2028-03-10'), earliestAt: d('2027-03-10') }))).toBe('2027-03-10')
+    expect(ymd(docketDate({ expiresAt: d('2028-03-10'), earliestAt: d('2029-01-01') }))).toBe('2028-03-10')
+    expect(ymd(docketDate({ expiresAt: d('2028-03-10') }))).toBe('2028-03-10')
+    expect(docketDate({})).toBeNull()
   })
 })

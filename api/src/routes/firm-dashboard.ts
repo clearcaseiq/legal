@@ -88,6 +88,25 @@ const ACTIVE_LEAD_STATUSES = ['contacted', 'consulted', 'retained']
  * and caseStage but leaves the lead at 'retained', so the lead status alone
  * kept closed cases in Active Cases.
  */
+/**
+ * Assessment-rooted terms for "this firm holds the case": its attorney holds the
+ * locked lead, or one of its attorneys accepted the offer. Not the assessment's
+ * firm stamp, nor an offer at any status: routing stamps the firm and creates
+ * offers before anyone accepts, and both outlive a rival firm's acceptance.
+ */
+function firmHoldsCaseOr(lawFirmId: string): any[] {
+  return [
+    { leadSubmission: { routingLocked: true, assignedAttorney: { lawFirmId } } },
+    { leadSubmission: { routingLocked: true, assignedAttorney: { firmMemberships: { some: { lawFirmId, status: 'active' } } } } },
+    { introductions: { some: { status: 'ACCEPTED', attorney: { lawFirmId } } } },
+  ]
+}
+
+async function firmHoldsCase(assessmentId: string, lawFirmId: string): Promise<boolean> {
+  const row = await (prisma as any).assessment.findFirst({ where: { id: assessmentId, OR: firmHoldsCaseOr(lawFirmId) }, select: { id: true } })
+  return !!row
+}
+
 function isActiveFirmCase(assessment: any): boolean {
   const lead = assessment?.leadSubmission
   if (!ACTIVE_LEAD_STATUSES.includes(lead?.status)) return false
@@ -1183,9 +1202,10 @@ router.post('/cases/:assessmentId/assignments', authMiddleware as any, async (re
       )
     ).some(Boolean)
     const belongsToFirm =
-      assessment.lawFirmId === context.lawFirmId ||
-      (await ownedByActiveMember(assessment.leadSubmission?.assignedAttorneyId, context.lawFirmId)) ||
-      acceptedIntroduction
+      (assessment.leadSubmission?.routingLocked === true &&
+        (await ownedByActiveMember(assessment.leadSubmission?.assignedAttorneyId, context.lawFirmId))) ||
+      acceptedIntroduction ||
+      (await firmHoldsCase(assessmentId, context.lawFirmId))
 
     if (!belongsToFirm) {
       return res.status(403).json({ error: 'This case does not belong to your firm' })
@@ -1336,11 +1356,7 @@ router.patch('/cases/:assessmentId/office', authMiddleware as any, async (req: a
     })
     if (!assessment) return res.status(404).json({ error: 'Case not found' })
 
-    const belongsToFirm =
-      assessment.lawFirmId === context.lawFirmId ||
-      assessment.leadSubmission?.assignedAttorney?.lawFirmId === context.lawFirmId ||
-      assessment.introductions?.some((intro: any) => intro.attorney?.lawFirmId === context.lawFirmId) ||
-      (await ownedByActiveMember(assessment.leadSubmission?.assignedAttorneyId, context.lawFirmId))
+    const belongsToFirm = await firmHoldsCase(assessmentId, context.lawFirmId)
     if (!belongsToFirm) return res.status(403).json({ error: 'This case does not belong to your firm' })
 
     let resolvedOfficeId: string | null = null
@@ -1770,19 +1786,7 @@ router.get('/cases/:assessmentId', authMiddleware as any, async (req: any, res: 
     }
     const { assessmentId } = req.params
     const assessment = await (prisma as any).assessment.findFirst({
-      where: {
-        id: assessmentId,
-        OR: [
-          { lawFirmId: context.lawFirmId },
-          { leadSubmission: { assignedAttorney: { lawFirmId: context.lawFirmId } } },
-          {
-            leadSubmission: {
-              assignedAttorney: { firmMemberships: { some: { lawFirmId: context.lawFirmId, status: 'active' } } },
-            },
-          },
-          { introductions: { some: { attorney: { lawFirmId: context.lawFirmId } } } },
-        ],
-      },
+      where: { id: assessmentId, OR: firmHoldsCaseOr(context.lawFirmId) },
       include: {
         leadSubmission: { select: { id: true, status: true, lifecycleState: true, assignedAttorneyId: true, assignedAttorney: { select: { id: true, name: true } } } },
         user: { select: { firstName: true, lastName: true, email: true, phone: true } },
@@ -3685,9 +3689,10 @@ router.get('/templates/case-values', authMiddleware as any, async (req: any, res
     if (!leadId) return res.status(400).json({ error: 'leadId is required' })
     const lead = await prisma.leadSubmission.findUnique({
       where: { id: leadId },
-      select: { assignedAttorneyId: true, assignedAttorney: { select: { lawFirmId: true } } },
+      select: { assignedAttorneyId: true, routingLocked: true, assignedAttorney: { select: { lawFirmId: true } } },
     })
-    if (!lead?.assignedAttorney || lead.assignedAttorney.lawFirmId !== context.lawFirmId) {
+    // Routing assigns the lead when it offers the case; it is the firm's once locked.
+    if (!lead?.routingLocked || !lead.assignedAttorney || lead.assignedAttorney.lawFirmId !== context.lawFirmId) {
       return res.status(404).json({ error: 'Case not found' })
     }
     if (!requireFirmPermission(context, 'view_all_cases') && lead.assignedAttorneyId !== context.attorney?.id) {

@@ -71,7 +71,12 @@ describe('runSolExpirySweep', () => {
     expect(vi.mocked(prisma.leadSubmission.updateMany)).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'lead-1', routingLocked: false },
-        data: expect.objectContaining({ lifecycleState: 'not_routable_yet' }),
+        data: expect.objectContaining({ lifecycleState: 'manual_review_needed' }),
+      }),
+    )
+    expect(vi.mocked(prisma.assessment.update)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ manualReviewStatus: 'pending', manualReviewReason: 'sol_expired_unverified' }),
       }),
     )
   })
@@ -99,8 +104,17 @@ describe('runSolExpirySweep', () => {
     await runSolExpirySweep()
 
     const eventTypes = routingEventMock.mock.calls.map((call) => call[3])
-    expect(eventTypes).toContain('not_routable_yet')
+    expect(eventTypes).toContain('manual_review_needed')
     expect(eventTypes).not.toContain('escalated')
+  })
+
+  it('does not hold a case again while it waits for a reviewer', async () => {
+    vi.mocked(prisma.leadSubmission.findMany).mockResolvedValue([
+      lead({ lifecycleState: 'manual_review_needed' }),
+    ] as any)
+
+    expect(await runSolExpirySweep()).toMatchObject({ held: 0 })
+    expect(vi.mocked(prisma.assessment.update)).not.toHaveBeenCalled()
   })
 
   it('leaves a case the attorney already owns in place and notifies them once', async () => {

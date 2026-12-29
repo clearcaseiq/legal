@@ -43,6 +43,7 @@ import { buildApp } from './build-app'
 import { prisma } from './lib/prisma'
 import { notifyAttorneyInApp } from './lib/case-notifications'
 import { resetUniversalPrismaMock } from './test/universalPrismaMock'
+import { createClaimToken } from './lib/claim-token'
 
 const OWNED = {
   id: 'asm-1',
@@ -106,15 +107,27 @@ describe('evidence category notes', () => {
     expect(prisma.assessment.update).not.toHaveBeenCalled()
   })
 
-  it('lets an anonymous visitor note a case that has no account yet', async () => {
+  it('lets the browser that started an account-less case note it, with its claim token', async () => {
     vi.mocked(prisma.assessment.findUnique).mockResolvedValue({ ...OWNED, userId: null, leadSubmission: null } as any)
 
     const res = await request(app)
       .put('/v1/assessments/asm-1/evidence-notes')
+      .set('X-Case-Claim', createClaimToken('asm-1'))
       .send({ category: 'medical_records', label: 'Medical records', note: 'Still treating.' })
 
     expect(res.status).toBe(200)
     expect(notifyAttorneyInApp).not.toHaveBeenCalled()
+  })
+
+  it('refuses an anonymous note on an account-less case by id alone', async () => {
+    vi.mocked(prisma.assessment.findUnique).mockResolvedValue({ ...OWNED, userId: null, leadSubmission: null } as any)
+
+    const res = await request(app)
+      .put('/v1/assessments/asm-1/evidence-notes')
+      .send({ category: 'medical_records', label: 'Medical records', note: 'Overwritten.' })
+
+    expect(res.status).toBe(401)
+    expect(prisma.assessment.update).not.toHaveBeenCalled()
   })
 
   it('rejects notes over 1000 characters', async () => {

@@ -59,15 +59,20 @@ async function canAccessAssessment(
     select: { userId: true }
   })
   if (!assessment) return false
-  if (includeOwner && (!assessment.userId || assessment.userId === userId)) return true
+  // A case with no owner has no signed-in claimant to match; being signed in is
+  // not a claim on it.
+  if (includeOwner && assessment.userId && assessment.userId === userId) return true
 
   const attorney = userEmail ? await prisma.attorney.findFirst({ where: { email: userEmail } }) : null
   if (!attorney) return isFirmMemberOnAssessment(assessmentId, userId)
 
+  // Demand letters name the claimant. A pending, declined or expired offer is
+  // reviewed through the de-identified preview and reaches none of this.
   const intro = await prisma.introduction.findFirst({
     where: {
       assessmentId,
-      attorneyId: attorney.id
+      attorneyId: attorney.id,
+      status: 'ACCEPTED',
     }
   })
   if (intro) return true
@@ -76,10 +81,12 @@ async function canAccessAssessment(
   // used to sit alongside the assignment check, and since "shared" is the default
   // every un-accepted lead in the table matched it for every caller. The
   // introduction check above already covers the attorney this case was routed to.
+  // Locked only: routing assigns the lead when it offers the case.
   const lead = await prisma.leadSubmission.findFirst({
     where: {
       assessmentId,
-      assignedAttorneyId: attorney.id
+      assignedAttorneyId: attorney.id,
+      routingLocked: true,
     }
   })
   if (lead) return true
@@ -239,7 +246,12 @@ const DemandRequest = z.object({
     )
   }),
   message: z.string().optional(),
-  mode: z.enum(['represented', 'pro_se']).optional()
+  mode: z.enum(['represented', 'pro_se']).optional(),
+  /** Who signs a self-help letter. Ignored for an attorney's letter. */
+  sender: z.object({
+    name: z.string().trim().max(120).optional(),
+    contact: z.string().trim().max(300).optional(),
+  }).optional(),
 })
 
 // Generate demand letter.
@@ -265,7 +277,7 @@ router.post('/generate', optionalAuthMiddleware, async (req: AuthRequest, res) =
       })
     }
 
-    const { assessmentId, targetAmount, recipient, message, mode } = parsed.data
+    const { assessmentId, targetAmount, recipient, message, mode, sender } = parsed.data
 
     const permitted = await enforceAssessmentReadAccess({
       assessmentId,
@@ -299,6 +311,7 @@ router.post('/generate', optionalAuthMiddleware, async (req: AuthRequest, res) =
       mode,
       treatmentLedger,
       analysis,
+      sender: mode === 'pro_se' ? sender : undefined,
     })
 
     // Store demand letter. A pro-se letter is tagged as such so the read routes

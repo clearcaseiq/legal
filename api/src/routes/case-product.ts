@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { authMiddleware, type AuthRequest } from '../lib/auth'
 import { canReadAssessment } from '../lib/assessment-access'
 import { buildCaseDeadlines } from '../lib/ca-deadlines'
+import { deadlineInputFromFacts } from '../lib/deadline-engine'
 import { applyLienNegotiation, LIEN_NEGOTIATION_KINDS } from '../lib/lien-negotiation'
 import { firmAllows, resolveMemberAccess } from '../lib/firm-access'
 import { getActorFirmContext } from '../lib/firm-context'
@@ -33,12 +34,11 @@ router.get('/:assessmentId/deadlines', authMiddleware, async (req: AuthRequest, 
     const facts = parseFacts(assessment.facts)
     const incidentDate = facts?.incident?.date
     if (!incidentDate) return res.status(400).json({ error: 'This case has no incident date, so deadlines cannot be calculated.' })
-    const publicEntity = Boolean(facts?.incident?.publicEntity || facts?.defendant?.government)
     const deadlines = buildCaseDeadlines({
       incidentDate: String(incidentDate),
       venueState: assessment.venueState,
       claimType: assessment.claimType,
-      publicEntity,
+      facts: deadlineInputFromFacts({ facts, claimType: assessment.claimType, venueState: assessment.venueState }),
     })
     res.json({ success: true, docketSync: false, deadlines })
   } catch (error) {

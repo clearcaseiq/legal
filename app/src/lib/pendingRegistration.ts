@@ -82,6 +82,30 @@ export function getCaseClaimToken(assessmentId: string | null | undefined): stri
   return readCaseClaimTokens()[assessmentId.trim()] || null
 }
 
+/**
+ * The claim token for the case a request names, matched on a whole path segment
+ * or query value so one case's token is never sent with another case's request.
+ */
+export function caseClaimTokenForRequest(url: string, params?: Record<string, unknown>): string | null {
+  const tokens = readCaseClaimTokens()
+  if (!Object.keys(tokens).length) return null
+  let parsed: URL
+  try {
+    parsed = new URL(url, 'http://local')
+  } catch {
+    return null
+  }
+  const candidates = [
+    ...parsed.pathname.split('/'),
+    ...parsed.searchParams.values(),
+    ...Object.values(params || {}).map((v) => (typeof v === 'string' ? v : '')),
+  ]
+  for (const value of candidates) {
+    if (value && tokens[value]) return tokens[value]
+  }
+  return null
+}
+
 const INTAKE_DRAFT_KEY = 'intake_quick_draft_v2'
 
 function hasResumableIntakeDraft(raw: string | null | undefined): boolean {
