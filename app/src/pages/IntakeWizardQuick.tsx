@@ -3678,7 +3678,7 @@ export default function IntakeWizardQuick() {
               placeholder="name@email.com"
               maxLength={254}
               aria-invalid={!!errors.contactEmail || !!errors.contact}
-              className="w-full min-w-0 !min-h-11 !rounded-full !text-base"
+              className={layout.contactInput}
             />
           </div>
           <div className="min-w-0">
@@ -3700,7 +3700,7 @@ export default function IntakeWizardQuick() {
               maxLength={20}
               aria-invalid={!!errors.contactPhone || !!errors.contact}
               aria-describedby="intake-sms-disclosure"
-              className="w-full min-w-0 !min-h-11 !rounded-full !text-base"
+              className={layout.contactInput}
             />
             {/* Changing this wording requires a new SMS_CONSENT_VERSION. */}
             <p id="intake-sms-disclosure" className="mt-1.5 whitespace-pre-line text-xs leading-snug text-slate-600 dark:text-slate-300">
@@ -4702,7 +4702,7 @@ export default function IntakeWizardQuick() {
                 <div id="intake-treatment">
                   <SectionHeader title={<>{tx(isDeceased ? 'treatment_heading_deceased' : 'treatment_heading')}<RequiredTag label={tx('required_tag')} missing={missingRequired.treatment} /></>} helper={tx(isDeceased ? 'treatment_helper_deceased' : 'treatment_helper')} />
                   <div className="mt-3">
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-2">
                       {MEDICAL_TREATMENT_OPTIONS.map(({ value }) => (
                         <ChoiceTile
                           key={value}
