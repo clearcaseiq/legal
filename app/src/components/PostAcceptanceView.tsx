@@ -538,7 +538,7 @@ export default function PostAcceptanceView({
             <span className="text-gray-500">Comparable cases:</span> {comparableCount != null ? comparableCount : '—'}
           </div>
           <div>
-            <span className="text-gray-500">Severity scoring:</span> {severity.label}
+            <span className="text-gray-500">Medical bills (reported or documented):</span> {severity.label}
           </div>
           {onRegenerateAnalysis && (
             <button

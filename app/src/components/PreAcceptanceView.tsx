@@ -13,7 +13,8 @@ import { ChevronDown, ChevronRight, Clock, Check, Info, RefreshCw, Sparkles, Ima
 import { useHeuristics } from '../contexts/HeuristicsContext'
 import { caseStrengthLabel } from '../lib/heuristics'
 import { useStatHints, StatHintsToggle } from '../features/shared/ui'
-import { getEvidenceObjectUrl, regenerateLeadSceneImage, getLead, runLeadConflictCheck } from '../lib/api'
+import { getEvidenceObjectUrl, regenerateLeadSceneImage, getLead, runLeadConflictCheck, getLeadIndicators, type CaseIndicator } from '../lib/api'
+import CaseIndicatorList from './CaseIndicatorList'
 import { formatClaimType } from '../lib/claimTypes'
 
 function escapeRegExp(s: string) {
@@ -148,6 +149,22 @@ export default function PreAcceptanceView({
   const [conflictCheck, setConflictCheck] = useState<any | null>(null)
   const [conflictDetails, setConflictDetails] = useState<any | null>(null)
   const [conflictAck, setConflictAck] = useState(false)
+  const [caseIndicators, setCaseIndicators] = useState<CaseIndicator[]>([])
+  const [indicatorsLoading, setIndicatorsLoading] = useState(false)
+
+  useEffect(() => {
+    const leadId = selectedLead?.id
+    if (!leadId) return
+    let cancelled = false
+    setIndicatorsLoading(true)
+    getLeadIndicators(leadId)
+      .then((list) => { if (!cancelled) setCaseIndicators(list) })
+      .catch(() => { if (!cancelled) setCaseIndicators([]) })
+      .finally(() => { if (!cancelled) setIndicatorsLoading(false) })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedLead?.id])
 
   useEffect(() => {
     if (!caseExpiresAt || accepted) return
@@ -381,24 +398,12 @@ export default function PreAcceptanceView({
         ? 'Accept if capacity and missing documents are manageable'
         : 'Review risks before accepting'
 
-  // Viability breakdown (Liability / Causation / Damages). Mirrors the parent logic:
-  // use the first positive of the component score, the prediction's sub-score, then the
-  // overall viability — so we never show a contradictory 0% next to a real case value.
-  const viabilityBreakdown = (() => {
-    const v = (viability || {}) as Record<string, any>
-    const overall = Number(selectedLead?.viabilityScore ?? v.overall ?? 0) || 0
-    const firstPositive = (...vals: any[]) => {
-      for (const val of vals) {
-        const n = Number(val)
-        if (Number.isFinite(n) && n > 0) return n
-      }
-      return 0
-    }
-    return {
-      liability: firstPositive(selectedLead?.liabilityScore, v.liability, overall),
-      causation: firstPositive(selectedLead?.causationScore, v.causation, overall),
-      damages: firstPositive(selectedLead?.damagesScore, v.damages, overall),
-    }
+  // Causation and damages are no longer shown as percentages: the stored scores are
+  // heuristics, and borrowing the overall score when one was missing showed a number
+  // nobody computed. `caseIndicators` says what is known and where it came from.
+  const liabilityPercent = (() => {
+    const n = Number(selectedLead?.liabilityScore ?? (viability as any)?.liability ?? 0)
+    return Number.isFinite(n) && n > 0 ? n : 0
   })()
 
   return (
@@ -708,50 +713,32 @@ export default function PreAcceptanceView({
                 )}
               </div>
 
-              {/* Viability Breakdown */}
+              {/* Liability and case facts */}
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <label className="block text-sm font-medium text-slate-700">Viability Breakdown</label>
+                  <label className="block text-sm font-medium text-slate-700">Liability and Case Facts</label>
                   <StatHintsToggle showHints={showHints} onToggle={toggleHints} />
                 </div>
-                <div className="mt-3 grid grid-cols-3 gap-3">
-                  <div className="group relative rounded-lg border border-blue-100 bg-blue-50/60 p-3 text-center" tabIndex={showHints ? 0 : -1}>
+                <div className="mt-3 grid gap-3 sm:grid-cols-[10rem_1fr]">
+                  <div className="group relative self-start rounded-lg border border-blue-100 bg-blue-50/60 p-3 text-center" tabIndex={showHints ? 0 : -1}>
                     <div className="flex items-center justify-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                       Liability
                       {showHints && <Info className="h-3 w-3 opacity-60" aria-hidden />}
                     </div>
-                    <div className="mt-1 text-xl font-bold text-blue-600">{viabilityBreakdown.liability > 0 ? formatPercentage(viabilityBreakdown.liability) : '—'}</div>
+                    <div className="mt-1 text-xl font-bold text-blue-600">{liabilityPercent > 0 ? formatPercentage(liabilityPercent) : '—'}</div>
                     {showHints && (
                       <span role="tooltip" className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 w-72 -translate-x-1/2 rounded-lg bg-slate-900 px-3 py-2 text-left text-xs font-medium leading-5 text-white opacity-0 shadow-lg shadow-slate-900/20 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
-                        How clearly the defendant is at fault. Scored 0–100% by the case model from the reported fault, incident facts (traffic/product/premises details), and supporting evidence like police reports or witness statements.
+                        A model estimate of how clearly the other party is at fault, from the reported fault, incident facts and supporting evidence such as a police report or witnesses. It is an estimate, not a legal assessment.
                         <span className="absolute left-1/2 top-full h-2 w-2 -translate-x-1/2 -translate-y-1 rotate-45 bg-slate-900" aria-hidden />
                       </span>
                     )}
                   </div>
-                  <div className="group relative rounded-lg border border-emerald-100 bg-emerald-50/60 p-3 text-center" tabIndex={showHints ? 0 : -1}>
-                    <div className="flex items-center justify-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                      Causation
-                      {showHints && <Info className="h-3 w-3 opacity-60" aria-hidden />}
-                    </div>
-                    <div className="mt-1 text-xl font-bold text-emerald-600">{viabilityBreakdown.causation > 0 ? formatPercentage(viabilityBreakdown.causation) : '—'}</div>
+                  <div>
+                    <CaseIndicatorList indicators={caseIndicators} loading={indicatorsLoading} />
                     {showHints && (
-                      <span role="tooltip" className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 w-72 -translate-x-1/2 rounded-lg bg-slate-900 px-3 py-2 text-left text-xs font-medium leading-5 text-white opacity-0 shadow-lg shadow-slate-900/20 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
-                        How strongly the incident, not a pre-existing condition, caused the injuries. Scored 0–100% from the treatment timeline (time-to-first-visit, continuity of care) and medical records; long gaps or prior conditions lower it.
-                        <span className="absolute left-1/2 top-full h-2 w-2 -translate-x-1/2 -translate-y-1 rotate-45 bg-slate-900" aria-hidden />
-                      </span>
-                    )}
-                  </div>
-                  <div className="group relative rounded-lg border border-purple-100 bg-purple-50/60 p-3 text-center" tabIndex={showHints ? 0 : -1}>
-                    <div className="flex items-center justify-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                      Damages
-                      {showHints && <Info className="h-3 w-3 opacity-60" aria-hidden />}
-                    </div>
-                    <div className="mt-1 text-xl font-bold text-purple-600">{viabilityBreakdown.damages > 0 ? formatPercentage(viabilityBreakdown.damages) : '—'}</div>
-                    {showHints && (
-                      <span role="tooltip" className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 w-72 -translate-x-1/2 rounded-lg bg-slate-900 px-3 py-2 text-left text-xs font-medium leading-5 text-white opacity-0 shadow-lg shadow-slate-900/20 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
-                        The severity and monetary value of the harm. Scored 0–100% from injury severity, documented medical specials/bills, and treatment intensity. Each sub-score is clamped to ≥5%, and if a component is missing it falls back to the overall viability score.
-                        <span className="absolute left-1/2 top-full h-2 w-2 -translate-x-1/2 -translate-y-1 rotate-45 bg-slate-900" aria-hidden />
-                      </span>
+                      <p className="mt-2 text-xs text-slate-500">
+                        Each fact shows its source. Verified means a document was read; self-reported means only the claimant's answer supports it. Nothing here is an attorney's or physician's assessment.
+                      </p>
                     )}
                   </div>
                 </div>

@@ -48,6 +48,7 @@ import {
   getLeadExpenses,
   type CaseTimeResponse,
   type LeadEvidenceFile,
+  type CaseIndicator,
   type LeadQualityDetails,
   type NegotiationEvent,
   type TaskSummaryItem,
@@ -336,22 +337,13 @@ export default function LeadDetailScreen() {
   const viabilityBreakdown = leadQuality?.viabilityBreakdown || {}
   const viabilityPercent = normalizePercent(lead?.viabilityScore ?? viabilityBreakdown.overall ?? prediction.viability?.overall)
   const liabilityPercent = normalizePercent(lead?.liabilityScore ?? viabilityBreakdown.liability ?? prediction.viability?.liability)
-  // The damages score measures money, not injury, so it is not a severity fallback.
-  const severityRaw =
-    prediction.severity?.score ??
-    (typeof prediction.severity?.level === 'number' ? prediction.severity.level / 4 : undefined)
-  const hasSeverity = severityRaw !== undefined && severityRaw !== null
-  const severityPercent = normalizePercent(severityRaw)
   const caseCompletenessPercent = checklistItems.length
     ? Math.round((checklistUploaded / checklistItems.length) * 100)
     : Math.max(0, Math.min(100, Math.round(Number(leadQuality?.readinessScore || viabilityPercent || 0))))
   const caseStrengthLabel = scoreLabel(viabilityPercent, 'Strong', 'Moderate', 'Needs work')
   const liabilityLabel = scoreLabel(liabilityPercent, 'Moderate-Strong', 'Mixed', 'Needs proof')
-  const severityLabel = hasSeverity ? scoreLabel(severityPercent, 'Moderate-Severe', 'Moderate', 'Developing') : 'Not scored yet'
-  const hasMriSignal = hasTextSignal(facts, leadQuality, ['mri', 'imaging'])
-  const hasInjectionSignal = hasTextSignal(facts, leadQuality, ['injection', 'epidural'])
-  const hasSurgerySignal = hasTextSignal(facts, leadQuality, ['surgery', 'fusion'])
-  const hasTreatmentDurationSignal = Array.isArray(facts?.treatment) && facts.treatment.length >= 2
+  const caseIndicators = leadQuality?.indicators || []
+  const injuryIndicator = caseIndicators.find((item) => item.key === 'injury_classification')
 
   const status = (lead?.status || '').toLowerCase()
   const lifecycleState = (lead?.lifecycleState || '').toLowerCase()
@@ -1198,7 +1190,11 @@ export default function LeadDetailScreen() {
           <View style={styles.snapshotGrid}>
             <SnapshotMetric label="Case Strength" value={`${viabilityPercent}/100`} helper={caseStrengthLabel} />
             <SnapshotMetric label="Liability" value={`${liabilityPercent}%`} helper={liabilityLabel} />
-            <SnapshotMetric label="Injury Severity" value={hasSeverity ? `${severityPercent}%` : '—'} helper={severityLabel} />
+            <SnapshotMetric
+              label="Injury"
+              value={injuryIndicator?.value || 'Not classified'}
+              helper={injuryIndicator?.sourceLabel || 'No source yet'}
+            />
             <SnapshotMetric label="Settlement Value" value={formatRange(settlementLow, settlementHigh)} helper="Modeled range" />
             <SnapshotMetric label="Trial Value" value={formatRange(trialLow, trialHigh)} helper="Litigation exposure" />
           </View>
@@ -1212,11 +1208,12 @@ export default function LeadDetailScreen() {
             </View>
           </View>
           <View style={styles.signalBlock}>
-            <Text style={styles.signalTitle}>Severity factors</Text>
-            <FactorRow label="MRI findings" present={hasMriSignal} />
-            <FactorRow label="Treatment duration" present={hasTreatmentDurationSignal} />
-            <FactorRow label="Injections" present={hasInjectionSignal} />
-            <FactorRow label="Surgery" present={hasSurgerySignal} />
+            <Text style={styles.signalTitle}>Case facts</Text>
+            {caseIndicators.length > 0 ? (
+              caseIndicators.map((item) => <IndicatorRow key={item.key} item={item} />)
+            ) : (
+              <Text style={styles.qualitySummary}>Case facts are not available for this case yet.</Text>
+            )}
           </View>
           {leadQuality?.recommendation?.rationale ? (
             <Text style={[styles.qualitySummary, styles.snapshotRationale]}>{leadQuality.recommendation.rationale}</Text>
@@ -1881,15 +1878,18 @@ function fmtFull(iso?: string | null) {
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
-function FactorRow({ label, present }: { label: string; present: boolean }) {
+function IndicatorRow({ item }: { item: CaseIndicator }) {
   return (
     <View style={styles.factorRow}>
       <Ionicons
-        name={present ? 'checkmark-circle-outline' : 'close-circle-outline'}
+        name={item.attention ? 'alert-circle-outline' : 'information-circle-outline'}
         size={16}
-        color={present ? colors.success : colors.muted}
+        color={item.attention ? colors.warning : colors.muted}
       />
-      <Text style={styles.factorText}>{label}</Text>
+      <Text style={styles.factorText}>
+        {item.label}: {item.value}
+        {item.sourceLabel ? <Text style={styles.snapshotHelper}> · {item.sourceLabel}</Text> : null}
+      </Text>
     </View>
   )
 }
@@ -1917,16 +1917,6 @@ function scoreLabel(score: number, high: string, medium: string, low: string) {
   if (score >= 75) return high
   if (score >= 45) return medium
   return low
-}
-
-function hasTextSignal(facts: any, quality: LeadQualityDetails | null, keywords: string[]) {
-  const haystack = JSON.stringify({
-    facts,
-    strengths: quality?.strengths || [],
-    risks: quality?.risks || [],
-    recommendation: quality?.recommendation?.rationale || '',
-  }).toLowerCase()
-  return keywords.some((keyword) => haystack.includes(keyword.toLowerCase()))
 }
 
 function formatNegotiationType(value?: string | null) {

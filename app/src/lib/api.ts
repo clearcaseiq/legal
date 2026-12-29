@@ -2023,6 +2023,21 @@ export async function getLead(leadId: string, config?: PollConfig) {
   return data
 }
 
+/** A fact about the case and where it came from (see `api/src/lib/case-indicators.ts`). */
+export type CaseIndicator = {
+  key: string
+  label: string
+  value: string
+  source: 'verified' | 'uploaded_unverified' | 'self_reported' | 'missing' | 'withheld'
+  sourceLabel: string
+  attention?: boolean
+}
+
+export async function getLeadIndicators(leadId: string): Promise<CaseIndicator[]> {
+  const { data } = await api.get(`/v1/attorney-dashboard/leads/${leadId}/quality`)
+  return Array.isArray(data?.qualityDetails?.indicators) ? data.qualityDetails.indicators : []
+}
+
 export async function updateLeadStatus(leadId: string, status: 'contacted' | 'consulted' | 'retained') {
   const { data } = await api.post(`/v1/attorney-dashboard/leads/${leadId}/status`, { status })
   return data
