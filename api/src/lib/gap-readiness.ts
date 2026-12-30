@@ -258,15 +258,19 @@ export function computeReadiness(gaps: TrackedGap[]): CaseReadiness {
   return { status, counts, outstanding: outstanding.length, awaitingVerification, setAside, completeness, topPriorities }
 }
 
-export async function loadGapOverrides(assessmentId: string): Promise<Map<string, GapOverride>> {
+export async function loadGapOverrides(
+  assessmentId: string,
+  tx?: Pick<typeof prisma, 'auditLog'>,
+): Promise<Map<string, GapOverride>> {
   try {
-    const rows = await prisma.auditLog.findMany({
+    const rows = await (tx ?? prisma).auditLog.findMany({
       where: { entityType: GAP_AUDIT_ENTITY, entityId: assessmentId },
       orderBy: { createdAt: 'asc' },
       select: { action: true, metadata: true, createdAt: true },
     })
     return parseGapOverrides(rows)
-  } catch {
+  } catch (error) {
+    if (tx) throw error
     return new Map()
   }
 }

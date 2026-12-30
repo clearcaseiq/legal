@@ -112,14 +112,18 @@ export function planDuplicateFolds(
 export async function enrichTaskWithFinding(
   task: { id?: string; status?: string; notes?: string | null },
   why: string | undefined,
+  tx?: Pick<typeof prisma, 'caseTask'>,
 ): Promise<void> {
   const finding = String(why || '').trim()
   if (!task.id || !finding || task.status === 'done') return
   if ((task.notes || '').includes(ROSE_FINDING_PREFIX) || (task.notes || '').includes(finding)) return
   const notes = task.notes ? `${task.notes}\n${ROSE_FINDING_PREFIX} ${finding}` : `${ROSE_FINDING_PREFIX} ${finding}`
-  await prisma.caseTask
+  await (tx ?? prisma).caseTask
     .updateMany({ where: { id: task.id, status: { not: 'done' } }, data: { notes } })
-    .catch((e: any) => logger.warn('Task enrich failed', { taskId: task.id, error: e?.message }))
+    .catch((e: any) => {
+      if (tx) throw e
+      logger.warn('Task enrich failed', { taskId: task.id, error: e?.message })
+    })
   task.notes = notes
 }
 

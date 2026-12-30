@@ -12,6 +12,7 @@
  *  - Retention-gated: no-ops for pre-retention (intake-only) cases so it never
  *    creates premature tasks on a lead no attorney is working.
  */
+import type { Prisma } from '@prisma/client'
 import { prisma } from './prisma'
 import { logger } from './logger'
 import { recordCaseChange } from './data-authority'
@@ -85,14 +86,23 @@ function coachTaskDueDate(priority: CoachPriority): Date {
   return addDays(new Date(), days)
 }
 
+type CoachTaskDb = Pick<Prisma.TransactionClient, 'auditLog' | 'caseTask'>
+
+// Legacy callers log and continue on a failed write; a transaction-bound
+// caller must roll back and retry instead of acknowledging incomplete work.
+function coachDbFallback<T>(strict: boolean, value: T, error: unknown): T {
+  if (strict) throw error
+  return value
+}
+
 async function writeCoachAudit(args: {
   userId?: string | null
   attorneyId?: string | null
   entityId: string
   metadata: Record<string, unknown>
-}) {
+}, db: CoachTaskDb = prisma, strict = false) {
   try {
-    await prisma.auditLog.create({
+    await db.auditLog.create({
       data: {
         userId: args.userId || null,
         attorneyId: args.attorneyId || null,
@@ -103,6 +113,7 @@ async function writeCoachAudit(args: {
       },
     })
   } catch (error: any) {
+    if (strict) throw error
     logger.warn('Coach auto-task audit write failed', { entityId: args.entityId, error: error?.message })
   }
 }
@@ -118,16 +129,20 @@ async function writeCoachAudit(args: {
  * Retained means: accepted introduction, OR lead status past intake
  * (contacted / consulted / retained).
  */
-export async function isCaseRetained(assessmentId: string): Promise<boolean> {
-  const intro = await prisma.introduction
+export async function isCaseRetained(
+  assessmentId: string,
+  tx?: Pick<Prisma.TransactionClient, 'introduction' | 'leadSubmission'>,
+): Promise<boolean> {
+  const db = tx ?? prisma
+  const intro = await db.introduction
     .findFirst({
       where: { assessmentId, status: { in: RETAINED_INTRO_STATUSES } },
       select: { id: true },
     })
-    .catch(() => null)
+    .catch((error: unknown) => coachDbFallback(!!tx, null, error))
   if (intro) return true
   // Acquired / shared leads the attorney has actually taken past marketplace review.
-  const activeLead = await prisma.leadSubmission
+  const activeLead = await db.leadSubmission
     .findFirst({
       where: {
         assessmentId,
@@ -135,7 +150,7 @@ export async function isCaseRetained(assessmentId: string): Promise<boolean> {
       },
       select: { id: true },
     })
-    .catch(() => null)
+    .catch((error: unknown) => coachDbFallback(!!tx, null, error))
   return !!activeLead
 }
 
@@ -144,7 +159,11 @@ export async function isCaseRetained(assessmentId: string): Promise<boolean> {
  * paralegal-type teammate from the same firm. Returns nulls when no person can
  * be resolved (caller falls back to role-only assignment).
  */
-export async function resolveCaseAssignees(assessmentId: string): Promise<CaseAssignees> {
+export async function resolveCaseAssignees(
+  assessmentId: string,
+  tx?: Pick<Prisma.TransactionClient, 'introduction' | 'leadSubmission' | 'firmMember'>,
+): Promise<CaseAssignees> {
+  const db = tx ?? prisma
   const empty: CaseAssignees = {
     lawFirmId: null,
     attorneyId: null,
@@ -156,37 +175,37 @@ export async function resolveCaseAssignees(assessmentId: string): Promise<CaseAs
   }
   const attorneySelect = { id: true, name: true, email: true, lawFirmId: true, claimedByUserId: true } as const
 
-  const intro = await prisma.introduction
+  const intro = await db.introduction
     .findFirst({
       where: { assessmentId, status: { in: RETAINED_INTRO_STATUSES } },
       orderBy: { respondedAt: 'desc' },
       include: { attorney: { select: attorneySelect } },
     })
-    .catch(() => null)
+    .catch((error: unknown) => coachDbFallback(!!tx, null, error))
 
   // Fall back to the acquired/assigned attorney when there's no ACCEPTED intro.
   let attorney = intro?.attorney ?? null
   if (!attorney) {
-    const submission = await prisma.leadSubmission
+    const submission = await db.leadSubmission
       .findFirst({
         where: { assessmentId, assignedAttorneyId: { not: null } },
         include: { assignedAttorney: { select: attorneySelect } },
       })
-      .catch(() => null)
+      .catch((error: unknown) => coachDbFallback(!!tx, null, error))
     attorney = submission?.assignedAttorney ?? null
   }
   if (!attorney) return empty
 
   let members: Array<{ userId: string | null; role: string; name: string }> = []
   if (attorney.lawFirmId) {
-    const dir = await (prisma as any).firmMember
+    const dir = await db.firmMember
       .findMany({
         where: { lawFirmId: attorney.lawFirmId, status: { in: ['active', 'invited'] } },
         include: { user: { select: { firstName: true, lastName: true, email: true } } },
       })
-      .catch(() => [])
-    members = (dir as any[]).map((m) => ({
-      userId: m.userId as string | null,
+      .catch((error: unknown) => coachDbFallback(!!tx, [], error))
+    members = dir.map((m) => ({
+      userId: m.userId,
       role: String(m.role || ''),
       name: [m.user?.firstName, m.user?.lastName].filter(Boolean).join(' ').trim() || m.user?.email || 'Member',
     }))
@@ -225,31 +244,23 @@ async function generateCoachTasks(params: {
   actor?: CoachActor | null
   trigger?: string
   assignees?: CaseAssignees | null
+  tx?: CoachTaskDb
 }): Promise<{ created: number; pending: string[] }> {
-  const { assessmentId, coach, attorneyId, actor, trigger, assignees } = params
-  const setAside = await loadGapOverrides(assessmentId)
+  const { assessmentId, coach, attorneyId, actor, trigger, assignees, tx } = params
+  const db = tx ?? prisma
+  const setAside = await loadGapOverrides(assessmentId, tx)
   const candidates = coach.insights
     .filter((i) => COACH_AUTO_TASK_PRIORITIES.includes(i.priority))
     .filter((i) => !(i.key.startsWith('gap_') && setAside.has(i.key.slice(4))))
     .slice(0, COACH_AUTO_TASK_LIMIT)
   if (candidates.length === 0) return { created: 0, pending: [] }
 
-  const existing = await prisma.caseTask
+  const existing = await db.caseTask
     .findMany({
       where: { assessmentId },
       select: { id: true, title: true, checkpointType: true, notes: true, taskType: true, status: true },
     })
-    .catch(
-      () =>
-        [] as Array<{
-          id: string
-          title: string
-          checkpointType: string | null
-          notes: string | null
-          taskType: string | null
-          status: string
-        }>,
-    )
+    .catch((error: unknown) => coachDbFallback(!!tx, [], error))
   // Open tasks first, so an objective is enriched on its live task rather than a closed one.
   const existingRows: Array<TaskIdentitySource & { id?: string; status?: string }> = existing
     .map((t) => ({ id: t.id, title: t.title, checkpointType: t.checkpointType, notes: t.notes, status: t.status }))
@@ -274,7 +285,7 @@ async function generateCoachTasks(params: {
     if (covering) {
       insight.autoTaskCreated = true
       if (covering.id) insight.autoTaskId = covering.id
-      await enrichTaskWithFinding(covering, insight.why)
+      await enrichTaskWithFinding(covering, insight.why, tx)
       continue
     }
     // Route to a real person when we can resolve one; for shared/acquired leads
@@ -288,7 +299,7 @@ async function generateCoachTasks(params: {
       person.userId = actor.id
       person.name = createdByName
     }
-    const record = await prisma.caseTask
+    const record = await db.caseTask
       .create({
         data: {
           assessmentId,
@@ -314,6 +325,7 @@ async function generateCoachTasks(params: {
         select: { id: true },
       })
       .catch((e: any) => {
+        if (tx) throw e
         logger.warn('Coach auto-task create failed', { assessmentId, title, error: e?.message })
         return null
       })
@@ -335,13 +347,29 @@ async function generateCoachTasks(params: {
         trigger: trigger || 'coach',
         assignedUserId: person.userId,
       },
-    })
+    }, db, !!tx)
   }
 
-  if (created > 0) {
+  if (created > 0 && !tx) {
     logger.info('Case coach auto-generated tasks', { assessmentId, created, trigger: trigger || 'coach' })
   }
   return { created, pending }
+}
+
+/**
+ * Materialize the ranked recommendation tasks inside the queue transaction.
+ * The worker uses the current retained case and assignees, not a stale actor
+ * carried by the event. Demand drafting and notifications are separate flows.
+ */
+export async function reconcileRankedCoachTasks(tx: Prisma.TransactionClient, assessmentId: string) {
+  const assessment = await tx.assessment.findUnique({ where: { id: assessmentId }, select: { closedAt: true } })
+  if (!assessment || assessment.closedAt || !(await isCaseRetained(assessmentId, tx))) {
+    return { created: 0, pending: [] as string[] }
+  }
+  const coach = await buildCaseCoach(assessmentId, { readOnly: true, db: tx })
+  if (!coach) return { created: 0, pending: [] as string[] }
+  const assignees = await resolveCaseAssignees(assessmentId, tx)
+  return generateCoachTasks({ assessmentId, coach, attorneyId: assignees.attorneyId, assignees, trigger: 'durable_event', tx })
 }
 
 async function caseLabelFor(assessmentId: string): Promise<string | null> {
