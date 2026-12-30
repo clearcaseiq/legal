@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Prisma } from '@prisma/client'
 
 vi.mock('./prisma', () => import('../test/universalPrismaMock'))
 vi.mock('./case-coach-loop', () => ({
@@ -222,6 +223,28 @@ describe('syncQuestionTasks', () => {
     await syncQuestionTasks('asm-1', [question('a', { answer: 'Yes' }), question('b')])
 
     expect(updatedData()).toMatchObject({ status: 'open', completedAt: null })
+  })
+
+  it('updates the grouped work slot on both status transitions inside the transaction', async () => {
+    const tx = {
+      caseTask: {
+        findMany: vi.fn(),
+        update: vi.fn().mockResolvedValue({ id: 'group-1' }),
+      },
+    }
+    const opts = { tx: tx as unknown as Prisma.TransactionClient }
+    const group = (status: string, done: boolean) => [{
+      id: 'group-1', sourceTemplateStepId: QUESTION_GROUP_KEY, status, createdById: null,
+      subtasks: JSON.stringify([{ id: 'base:a', title: 'Question a?', done }]),
+    }]
+    tx.caseTask.findMany.mockResolvedValueOnce(group('open', false)).mockResolvedValueOnce(group('done', true))
+    await syncQuestionTasks('asm-1', [question('a', { answer: 'Yes' })], opts)
+    await syncQuestionTasks('asm-1', [question('a', { answer: 'Yes' }), question('b')], opts)
+    expect(tx.caseTask.update.mock.calls.map(([patch]) => [patch.data.status, patch.data.openWorkSlot])).toEqual([
+      ['done', null], ['open', `src:${QUESTION_GROUP_KEY}`],
+    ])
+    expect(prisma.caseTask.update).not.toHaveBeenCalled()
+    expect(notifyTaskReviewers).not.toHaveBeenCalled()
   })
 
   it('keeps a group closed by hand closed when the checklist changes', async () => {

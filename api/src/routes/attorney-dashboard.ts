@@ -263,7 +263,9 @@ import {
   listQuestionTaskProposals,
   syncQuestionTaskProposals,
 } from '../lib/question-task-proposals'
-import { syncCaseCoachTasks, resolveCaseAssignees } from '../lib/case-coach-loop'
+import { resolveCaseAssignees } from '../lib/case-coach-loop'
+import { scheduleCoachTaskSync } from '../lib/case-coach-task-sync'
+import { enqueueCoachTaskSync } from '../lib/case-coach-task-sync-queue'
 import { buildCaseCoach } from '../lib/case-coach'
 import {
   diffTaskEdits,
@@ -5826,21 +5828,12 @@ router.post('/ai-case-manager/run', authMiddleware, async (req: any, res) => {
     const byAssessment = await attorneyCaseloadByAssessment(attorney.id)
     const assessmentIds = [...byAssessment.keys()]
 
-    // Run in the background so the request returns immediately; sequential with a
-    // small delay to bound load (mirrors the periodic sweep).
-    void (async () => {
-      for (const assessmentId of assessmentIds) {
-        try {
-          await syncCaseCoachTasks(assessmentId, { attorneyId: attorney.id, actor: req.user, trigger: 'manual' })
-        } catch (e: any) {
-          logger.warn('AI Case Manager manual run case failed', { assessmentId, error: e?.message })
-        }
-        await new Promise((r) => setTimeout(r, 50))
-      }
-      logger.info('AI Case Manager manual run completed', { attorneyId: attorney.id, count: assessmentIds.length })
-    })()
-
-    res.json({ ok: true, queued: assessmentIds.length })
+    let queued = 0
+    for (const assessmentId of assessmentIds) {
+      if (await scheduleCoachTaskSync(assessmentId, 'manual')) queued++
+    }
+    if (!queued && assessmentIds.length) return res.status(503).json({ error: 'Case task queue is unavailable' })
+    res.json({ ok: true, queued, ...(queued < assessmentIds.length ? { notQueued: assessmentIds.length - queued } : {}) })
   } catch (error: any) {
     logger.error('Failed to run AI Case Manager', { error: error.message })
     res.status(500).json({ error: 'Failed to run AI Case Manager' })
@@ -8919,15 +8912,16 @@ router.post('/leads/:leadId/evidence/:fileId/review', authMiddleware, firmGate('
     }
 
     if (reviewed) {
-      void syncCaseCoachTasks(lead.assessmentId, { attorneyId: attorney?.id, actor: req.user, trigger: 'evidence_verified' })
       reconcileTasksAfterEvent(lead.assessmentId, 'evidence_verified')
     } else {
-      void reopenTasksAfterEvidenceWithdrawn(lead.assessmentId, file.category, file.originalName)
+      await reopenTasksAfterEvidenceWithdrawn(lead.assessmentId, file.category, file.originalName)
         .then(() => reconcileTasksAfterEvent(lead.assessmentId, 'evidence_withdrawn'))
         .catch((e: any) => logger.warn('Reopen after evidence withdrawn failed', { fileId, error: e?.message }))
     }
 
-    await scheduleCaseAiEvent(caseAiEventScope(req, auth), reviewed ? 'evidence_verified' : 'evidence_withdrawn')
+    const event = reviewed ? 'evidence_verified' : 'evidence_withdrawn'
+    await scheduleCoachTaskSync(lead.assessmentId, event)
+    await scheduleCaseAiEvent(caseAiEventScope(req, auth), event)
     res.json(updated)
   } catch (error: any) {
     logger.error('Failed to review evidence file', { error: error.message, leadId: req.params.leadId, fileId: req.params.fileId })
@@ -14517,7 +14511,7 @@ router.put('/leads/:leadId/intelligence/questions/answer', authMiddleware, async
         where: { assessmentId: lead.assessmentId, questionKey },
       })
       // Reopen the backing question task since it's unanswered again.
-      void syncSingleQuestionTask(lead.assessmentId, questionKey, false)
+      await syncSingleQuestionTask(lead.assessmentId, questionKey, false)
       await applyQuestionAnswerToCaseFacts(lead.assessmentId, questionKey, null, {
         questionText,
         section,
@@ -14525,6 +14519,8 @@ router.put('/leads/:leadId/intelligence/questions/answer', authMiddleware, async
         actorId: req.user?.id || null,
         actorName: answeredByName,
       })
+      await scheduleCoachTaskSync(lead.assessmentId, 'answer_cleared')
+      await scheduleCaseAiEvent(caseAiEventScope(req, auth), 'answer_cleared')
       return res.json({ answer: null })
     }
 
@@ -14550,7 +14546,7 @@ router.put('/leads/:leadId/intelligence/questions/answer', authMiddleware, async
     })
 
     // Complete the backing question task now that it's answered.
-    void syncSingleQuestionTask(lead.assessmentId, questionKey, true)
+    await syncSingleQuestionTask(lead.assessmentId, questionKey, true)
 
     // Await full question→facts write-through (liability, medical, damages,
     // insurance, AI free-text) so Overview summary moves with the answer.
@@ -14568,13 +14564,7 @@ router.put('/leads/:leadId/intelligence/questions/answer', authMiddleware, async
       pending: [] as Awaited<ReturnType<typeof listQuestionTaskProposals>>,
     }))
 
-    // Loop: a new answer is "new info" — re-run the coach to assign what's next.
-    void syncCaseCoachTasks(lead.assessmentId, {
-      attorneyId: auth.attorney?.id,
-      actor: req.user,
-      trigger: 'answer_saved',
-    })
-
+    await scheduleCoachTaskSync(lead.assessmentId, 'answer_saved')
     await scheduleCaseAiEvent(caseAiEventScope(req, auth), 'answer_saved')
     res.json({
       answer: {
@@ -14841,15 +14831,18 @@ router.post('/leads/:leadId/intelligence/gaps/:gapKey/state', authMiddleware, as
       ? `${req.user.firstName || ''} ${req.user.lastName || ''}`.trim() || req.user.email || null
       : null
 
-    await prisma.auditLog.create({
-      data: {
-        userId: req.user?.id || null,
-        attorneyId: attorney?.id ?? null,
-        action: gapOverrideAction(state),
-        entityType: GAP_AUDIT_ENTITY,
-        entityId: lead.assessmentId,
-        metadata: JSON.stringify({ gapKey, reason: reason || null, until, byName }),
-      },
+    await prisma.$transaction(async (tx) => {
+      await tx.auditLog.create({
+        data: {
+          userId: req.user?.id || null,
+          attorneyId: attorney?.id ?? null,
+          action: gapOverrideAction(state),
+          entityType: GAP_AUDIT_ENTITY,
+          entityId: lead.assessmentId,
+          metadata: JSON.stringify({ gapKey, reason: reason || null, until, byName }),
+        },
+      })
+      await enqueueCoachTaskSync(tx, lead.assessmentId)
     })
     await scheduleCaseAiEvent(caseAiEventScope(req, auth), 'gap_state_changed')
     res.json({ ok: true, gapKey, state, until })
@@ -14878,22 +14871,21 @@ router.get('/leads/:leadId/coach', authMiddleware, async (req: any, res) => {
   }
 })
 
-// Explicit refresh retains the original task/review behavior without making a
-// view an automation trigger. Provider work, when registered, uses the queue.
+// Explicit run admits durable task and provider work; the response never
+// waits for reconciliation or depends on a provider.
 router.post('/leads/:leadId/coach/run', authMiddleware, async (req: any, res) => {
   try {
     const auth = await getAuthorizedLead(req, req.params.leadId, { staffCan: 'manage' })
     if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
     if ('assistance' in auth && auth.assistance) return res.status(403).json({ error: 'Not authorized to run the Case Coach' })
-    const coach = await syncCaseCoachTasks(auth.lead.assessmentId, {
-      attorneyId: auth.attorney?.id,
-      actor: req.user,
-      trigger: 'manual',
-    })
+    const coach = await buildCaseCoach(auth.lead.assessmentId, { readOnly: true })
     if (!coach) return res.status(404).json({ error: 'Case data not available yet' })
+    if (!(await scheduleCoachTaskSync(auth.lead.assessmentId, 'manual'))) {
+      return res.status(503).json({ error: 'Case task queue is unavailable' })
+    }
     await scheduleCaseAiEvent(caseAiEventScope(req, auth), 'manual')
     res.setHeader('Cache-Control', 'no-store')
-    res.json({ coach: deterministicCaseCoach(coach) })
+    res.json({ coach: deterministicCaseCoach(coach), queued: true })
   } catch (error: any) {
     logger.error('Failed to run the Case Coach', { error: error.message })
     res.status(500).json({ error: 'Failed to run the Case Coach' })
@@ -15023,7 +15015,10 @@ router.post('/leads/:leadId/workflow/apply', authMiddleware, async (req: any, re
     if (!result.created && result.reason === 'no_workflow') {
       return res.status(400).json({ error: 'Your firm has not applied a workflow yet' })
     }
-    if (result.created) await scheduleCaseAiEvent(caseAiEventScope(req, auth), 'workflow_applied')
+    if (result.created) {
+      await scheduleCoachTaskSync(lead.assessmentId, 'workflow_applied')
+      await scheduleCaseAiEvent(caseAiEventScope(req, auth), 'workflow_applied')
+    }
 
     const cw = await (prisma as any).caseWorkflow.findUnique({
       where: { assessmentId: lead.assessmentId },
@@ -16485,11 +16480,7 @@ router.patch('/leads/:leadId/tasks/:id', authMiddleware, async (req: any, res) =
 
     // Loop: completing a task is "new info" — re-run the coach to assign what's next.
     if (status === 'done' && existing.status !== 'done') {
-      void syncCaseCoachTasks(record.assessmentId, {
-        attorneyId: auth.attorney?.id,
-        actor: req.user,
-        trigger: 'task_completed',
-      })
+      await scheduleCoachTaskSync(record.assessmentId, 'task_completed')
       await scheduleCaseAiEvent(caseAiEventScope(req, auth), 'task_completed')
     }
 

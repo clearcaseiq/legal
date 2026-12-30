@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { PrismaClient } from '@prisma/client'
 import { Client } from 'pg'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { createCoachTaskSyncQueue, enqueueCoachTaskSync } from './case-coach-task-sync-queue'
+import { createCoachTaskSyncQueue, enqueueCoachTaskSync, recoverCoachTaskSync } from './case-coach-task-sync-queue'
 
 const connection = process.env.CASE_AI_TEST_DATABASE_URL
 describe.skipIf(!connection)('deterministic coach task queue on disposable PostgreSQL', () => {
@@ -22,6 +22,7 @@ describe.skipIf(!connection)('deterministic coach task queue on disposable Postg
     await pg.query(`CREATE SCHEMA "${schema}"; SET search_path TO "${schema}";`)
     await pg.query('CREATE TABLE assessments (id TEXT PRIMARY KEY, writes INTEGER NOT NULL DEFAULT 0)')
     await pg.query(await readFile(resolve(__dirname, '../../prisma/migrations/20261230201000_case_coach_task_sync/migration.sql'), 'utf8'))
+    await pg.query('CREATE TABLE synthetic_outbox (assessment_id TEXT NOT NULL)')
     url.searchParams.set('schema', schema)
     db = new PrismaClient({ datasourceUrl: url.toString() })
   })
@@ -93,6 +94,7 @@ describe.skipIf(!connection)('deterministic coach task queue on disposable Postg
     await enqueueCoachTaskSync(db, id)
     const reconcile = vi.fn<Parameters<typeof createCoachTaskSyncQueue>[1]>().mockImplementation(async (tx, assessmentId) => {
       await tx.$executeRaw`UPDATE assessments SET writes = writes + 1 WHERE id = ${assessmentId}`
+      await tx.$executeRaw`INSERT INTO synthetic_outbox (assessment_id) VALUES (${assessmentId})`
       throw new Error('synthetic task write failed')
     })
     const worker = createCoachTaskSyncQueue(db, reconcile)
@@ -100,6 +102,9 @@ describe.skipIf(!connection)('deterministic coach task queue on disposable Postg
     for (let attempt = 1; attempt <= 4; attempt++) {
       if (attempt > 1) await db.caseCoachTaskSync.update({ where, data: { availableAt: new Date(0) } })
       expect(await worker.runNext()).toBe(attempt === 4 ? 'failed' : 'retry')
+      const beforeRecovery = await db.caseCoachTaskSync.findUnique({ where })
+      await recoverCoachTaskSync(db, id)
+      expect(await db.caseCoachTaskSync.findUnique({ where })).toEqual(beforeRecovery)
       expect(await worker.runNext()).toBe('idle')
       expect(await writes(id)).toBe(0)
     }
@@ -107,8 +112,25 @@ describe.skipIf(!connection)('deterministic coach task queue on disposable Postg
     await enqueueCoachTaskSync(db, id)
     reconcile.mockImplementation(async (tx, assessmentId) => {
       await tx.$executeRaw`UPDATE assessments SET writes = writes + 1 WHERE id = ${assessmentId}`
+      await tx.$executeRaw`INSERT INTO synthetic_outbox (assessment_id) VALUES (${assessmentId})`
     })
     expect(await worker.runNext()).toBe('done')
+    expect(await writes(id)).toBe(1)
+    expect(await db.$queryRaw`SELECT assessment_id FROM synthetic_outbox`).toEqual([{ assessment_id: id }])
+  })
+
+  it('recovers missing work without retrying committed writes after a separate follow-up fails', async () => {
+    const id = 'missing-admission'
+    await add(id)
+    await recoverCoachTaskSync(db, id)
+    const followUp = vi.fn().mockRejectedValue(new Error('synthetic stage sync failure'))
+    const worker = createCoachTaskSyncQueue(db, async (tx, assessmentId) => {
+      await tx.$executeRaw`UPDATE assessments SET writes = writes + 1 WHERE id = ${assessmentId}`
+    }, followUp)
+    await expect(worker.runNext()).rejects.toThrow('synthetic stage sync failure')
+    expect(await worker.runNext()).toBe('idle')
+    expect(followUp).toHaveBeenCalledTimes(1)
+    expect(followUp).toHaveBeenCalledWith(id)
     expect(await writes(id)).toBe(1)
   })
 })

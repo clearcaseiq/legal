@@ -28,6 +28,16 @@ export async function enqueueCoachTaskSync(tx: Pick<Tx, '$executeRaw'>, assessme
   `
 }
 
+/** Recovery sweep fills a missing queue row without resetting a live retry or a
+ * terminal generation. A fresh material mutation can revive a terminal row. */
+export async function recoverCoachTaskSync(tx: Pick<Tx, '$executeRaw'>, assessmentId: string) {
+  await tx.$executeRaw`
+    INSERT INTO "case_coach_task_sync" ("assessmentId", "generation")
+    VALUES (${assessmentId}, ${randomUUID()})
+    ON CONFLICT ("assessmentId") DO NOTHING
+  `
+}
+
 /**
  * The callback must keep every write inside the supplied transaction and must
  * not call providers, send notifications, or start asynchronous side effects.
@@ -37,12 +47,14 @@ export async function enqueueCoachTaskSync(tx: Pick<Tx, '$executeRaw'>, assessme
 export function createCoachTaskSyncQueue(
   db: PrismaClient,
   reconcile: (tx: Tx, assessmentId: string) => Promise<void>,
+  afterCommit?: (assessmentId: string) => Promise<void>,
 ) {
   return {
     async runNext(): Promise<'idle' | 'done' | 'retry' | 'failed' | 'superseded'> {
       let claimed: Pending | undefined
+      let completed: string | null
       try {
-        return await db.$transaction(async (tx): Promise<'idle' | 'done'> => {
+        completed = await db.$transaction(async (tx): Promise<string | null> => {
           const [job] = await tx.$queryRaw<Pending[]>`
             SELECT "assessmentId", "generation", "attempts"
             FROM "case_coach_task_sync"
@@ -50,11 +62,11 @@ export function createCoachTaskSyncQueue(
             ORDER BY "availableAt", "assessmentId"
             LIMIT 1 FOR UPDATE SKIP LOCKED
           `
-          if (!job) return 'idle'
+          if (!job) return null
           claimed = job
           await reconcile(tx, job.assessmentId)
           await tx.caseCoachTaskSync.delete({ where: { assessmentId: job.assessmentId } })
-          return 'done'
+          return job.assessmentId
         }, { timeout: TX_TIMEOUT_MS, isolationLevel: 'Serializable' })
       } catch (error) {
         if (!claimed) throw error
@@ -74,6 +86,11 @@ export function createCoachTaskSyncQueue(
         `
         return updated === 0 ? 'superseded' : terminal ? 'failed' : 'retry'
       }
+      if (completed === null) return 'idle'
+      // Outside the transaction and retry path: callers must not re-run the
+      // committed task writes because an independent follow-up failed.
+      if (afterCommit) await afterCommit(completed)
+      return 'done'
     },
   }
 }

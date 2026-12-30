@@ -1,10 +1,9 @@
 /**
  * AI Case Coach — the self-driving loop.
  *
- * `syncCaseCoachTasks` re-runs the deterministic Case Coach for one case and
- * auto-assigns its top next-best actions as tasks. It is safe to call
- * fire-and-forget on ANY "new info" event (document upload, answer saved, task
- * completed) so the loop advances without a human opening the Coach panel.
+ * The durable task worker runs `reconcileCoachTaskEvent` after authorized case
+ * changes. It materializes deterministic recommendations for retained cases
+ * without a dashboard read or model call. The sweep handles separate upkeep.
  *
  * Guarantees:
  *  - Idempotent + dismissal-safe: dedupes against ALL tasks (any status) by
@@ -19,12 +18,12 @@ import { recordCaseChange } from './data-authority'
 import { buildCaseCoach, type CaseCoachResult, type CoachPriority } from './case-coach'
 import type { GapAction } from './case-intelligence'
 import { deliverDirectNotification } from './platform-notifications'
-import { isReviewGateEnabled, notifyDemandDraftReviewers, notifyTaskReviewers } from './task-review'
+import { isReviewGateEnabled, notifyDemandDraftReviewers, persistTaskReviewNotifications } from './task-review'
 import { AI_AUTHOR_NAME } from './ai-author'
 import { findCoveringTask, resolveTaskWorkKey, type TaskIdentitySource } from './task-identity'
 import { closeTasksAnsweredByVerifiedEvidence, loadGapOverrides } from './gap-readiness'
 import { consolidateDuplicateTasks, enrichTaskWithFinding } from './task-dedupe'
-import { reconcileOpenWorkSlots } from './task-work-slot'
+import { computeWorkIdentity, reconcileOpenWorkSlots } from './task-work-slot'
 import {
   DemandGenerationBusyError,
   DemandLeaseLostError,
@@ -299,6 +298,7 @@ async function generateCoachTasks(params: {
       person.userId = actor.id
       person.name = createdByName
     }
+    const identity = tx ? computeWorkIdentity({ title, checkpointType: workKey, createdById: actor?.id }) : null
     const record = await db.caseTask
       .create({
         data: {
@@ -320,6 +320,7 @@ async function generateCoachTasks(params: {
             : 'Case Coach suggestion.',
           createdById: actor?.id || null,
           createdByName,
+          ...(identity ? { workKey: identity.workKey, workRef: identity.workRef, openWorkSlot: identity.slot } : {}),
           escalationLevel: 'none',
         },
         select: { id: true },
@@ -370,6 +371,23 @@ export async function reconcileRankedCoachTasks(tx: Prisma.TransactionClient, as
   if (!coach) return { created: 0, pending: [] as string[] }
   const assignees = await resolveCaseAssignees(assessmentId, tx)
   return generateCoachTasks({ assessmentId, coach, attorneyId: assignees.attorneyId, assignees, trigger: 'durable_event', tx })
+}
+
+/** All material-event task writes and review delivery records commit together. */
+export async function reconcileCoachTaskEvent(tx: Prisma.TransactionClient, assessmentId: string) {
+  const assessment = await tx.assessment.findUnique({ where: { id: assessmentId }, select: { closedAt: true } })
+  if (!assessment || assessment.closedAt || !(await isCaseRetained(assessmentId, tx))) return
+  await closeTasksAnsweredByVerifiedEvidence(assessmentId, tx)
+  await consolidateDuplicateTasks(assessmentId, tx)
+  const { pending } = await reconcileRankedCoachTasks(tx, assessmentId)
+  const { syncBaselineQuestionTasks } = await import('./question-tasks')
+  const questions = await syncBaselineQuestionTasks(assessmentId, { tx, requireRetained: false, deferNotify: true })
+  if (pending.length || questions.length) {
+    const assignees = await resolveCaseAssignees(assessmentId, tx)
+    await persistTaskReviewNotifications(tx, {
+      assessmentId, lawFirmId: assignees.lawFirmId, attorneyUserId: assignees.attorneyUserId, taskTitles: [...pending, ...questions],
+    })
+  }
 }
 
 async function caseLabelFor(assessmentId: string): Promise<string | null> {
@@ -589,89 +607,26 @@ async function autoDraftDemandNow(
 }
 
 /**
- * One loop iteration: rebuild the coach and auto-assign the next tasks. Returns
- * the (task-flagged) coach so callers can also render it. No-ops task creation
- * for non-retained cases unless `requireRetained: false` is passed.
+ * Legacy demand/readiness maintenance. It remains separate from the durable
+ * task transaction so document processing and demand providers are never
+ * invoked by the local task worker.
  */
-export async function syncCaseCoachTasks(
-  assessmentId: string,
-  opts?: {
-    attorneyId?: string | null
-    actor?: CoachActor | null
-    trigger?: string
-    requireRetained?: boolean
-  }
-): Promise<CaseCoachResult | null> {
+export async function runCaseCoachMaintenance(assessmentId: string): Promise<void> {
+  if (!(await isCaseRetained(assessmentId))) return
   const coach = await buildCaseCoach(assessmentId)
-  if (!coach) return null
-
-  const requireRetained = opts?.requireRetained !== false
-  if (requireRetained && !(await isCaseRetained(assessmentId))) {
-    // Not being worked yet (intake-only) — never create premature tasks.
-    return coach
-  }
+  if (!coach) return
   const assignees = await resolveCaseAssignees(assessmentId)
-  const pendingTitles: string[] = []
-
-  await closeTasksAnsweredByVerifiedEvidence(assessmentId).catch((e: any) =>
-    logger.warn('Verified-evidence task close failed', { assessmentId, error: e?.message }),
-  )
-  await consolidateDuplicateTasks(assessmentId).catch((e: any) =>
-    logger.warn('Duplicate task fold failed', { assessmentId, error: e?.message }),
-  )
   await reconcileOpenWorkSlots(prisma as any, assessmentId).catch((e: any) =>
     logger.warn('Open work slot reconcile failed', { assessmentId, error: e?.message }),
   )
-
-  const coachTasks = await generateCoachTasks({
-    assessmentId,
-    coach,
-    attorneyId: opts?.attorneyId || assignees.attorneyId,
-    actor: opts?.actor,
-    trigger: opts?.trigger,
-    assignees,
-  }).catch((e: any) => {
-    logger.warn('Coach task sync failed', { assessmentId, error: e?.message })
-    return { created: 0, pending: [] as string[] }
-  })
-  pendingTitles.push(...coachTasks.pending)
 
   await announceDemandReadyOnce(assessmentId, coach, assignees).catch((e: any) =>
     logger.warn('Demand-ready announce failed', { assessmentId, error: e?.message }),
   )
 
-  await autoDraftDemandOnce(assessmentId, coach, assignees, opts?.actor).catch((e: any) =>
+  await autoDraftDemandOnce(assessmentId, coach, assignees).catch((e: any) =>
     logger.warn('Demand auto-draft failed', { assessmentId, error: e?.message }),
   )
-
-  // Also (re)materialize baseline Intelligent Questions as tasks so they appear
-  // in the Tasks queue proactively — no need to open the questions panel first.
-  // Dynamic import avoids a static import cycle with question-tasks. Defer the
-  // reviewer notification so coach + question tasks are announced together.
-  try {
-    const { syncBaselineQuestionTasks } = await import('./question-tasks')
-    const qPending = await syncBaselineQuestionTasks(assessmentId, {
-      actor: opts?.actor,
-      requireRetained: false,
-      deferNotify: true,
-    })
-    pendingTitles.push(...(qPending || []))
-  } catch (e: any) {
-    logger.warn('Question-task sync failed', { assessmentId, error: e?.message })
-  }
-
-  // One consolidated review notification per event when the gate is on and new
-  // pending tasks were actually created (idempotent — re-runs create nothing).
-  if (isReviewGateEnabled() && pendingTitles.length > 0) {
-    const caseLabel = await caseLabelFor(assessmentId)
-    await notifyTaskReviewers({
-      assessmentId,
-      lawFirmId: assignees.lawFirmId,
-      taskTitles: pendingTitles,
-      caseLabel,
-      actor: opts?.actor,
-    }).catch((e: any) => logger.warn('Reviewer notify failed', { assessmentId, error: e?.message }))
-  }
 
   // Advance the case lifecycle stage from the new signals (monotonic,
   // retained-only). Dynamic import avoids a static cycle with case-stage.
@@ -682,7 +637,4 @@ export async function syncCaseCoachTasks(
     logger.warn('Case stage sync failed', { assessmentId, error: e?.message })
   }
 
-  // Provider work is admitted by authorized case-event handlers. System
-  // sweeps and actorless reconciliation must not infer an egress principal.
-  return coach
 }

@@ -15,6 +15,7 @@ import { prisma } from './prisma'
 import { logger } from './logger'
 import { AI_AUTHOR_NAME } from './ai-author'
 import { isSameUnitOfWork } from './task-identity'
+import { computeWorkIdentity } from './task-work-slot'
 
 export const ROSE_FINDING_PREFIX = 'Rose finding:'
 const WORKFLOW_KEY_PREFIX = 'wfitem:'
@@ -127,15 +128,23 @@ export async function enrichTaskWithFinding(
   task.notes = notes
 }
 
-async function tasksWithActivity(ids: string[]): Promise<Set<string>> {
+type DedupeDb = Pick<typeof prisma, 'caseTask' | 'timeEntry' | 'caseCommentThread' | 'auditLog'>
+
+function dedupeFallback<T>(tx: DedupeDb | undefined, value: T, error: unknown): T {
+  if (tx) throw error
+  return value
+}
+
+async function tasksWithActivity(ids: string[], tx?: DedupeDb): Promise<Set<string>> {
   if (!ids.length) return new Set()
+  const db = tx ?? prisma
   const [entries, threads] = await Promise.all([
-    prisma.timeEntry
+    db.timeEntry
       .findMany({ where: { caseTaskId: { in: ids } }, select: { caseTaskId: true } })
-      .catch(() => [] as Array<{ caseTaskId: string | null }>),
-    prisma.caseCommentThread
+      .catch((error: unknown) => dedupeFallback(tx, [], error)),
+    db.caseCommentThread
       .findMany({ where: { caseTaskId: { in: ids } } as any, select: { caseTaskId: true } as any })
-      .catch(() => [] as Array<{ caseTaskId: string | null }>),
+      .catch((error: unknown) => dedupeFallback(tx, [], error)),
   ])
   return new Set(
     [...entries, ...(threads as Array<{ caseTaskId: string | null }>)]
@@ -144,8 +153,9 @@ async function tasksWithActivity(ids: string[]): Promise<Set<string>> {
   )
 }
 
-export async function consolidateDuplicateTasks(assessmentId: string): Promise<number> {
-  const rows: DedupeRow[] = await prisma.caseTask
+export async function consolidateDuplicateTasks(assessmentId: string, tx?: DedupeDb): Promise<number> {
+  const db = tx ?? prisma
+  const rows = await db.caseTask
     .findMany({
       where: { assessmentId, mergedIntoId: null },
       select: {
@@ -160,17 +170,18 @@ export async function consolidateDuplicateTasks(assessmentId: string): Promise<n
         createdById: true,
         assignedUserId: true,
         sourceTemplateStepId: true,
+        workRef: true,
         milestoneType: true,
         createdAt: true,
       },
     })
-    .catch(() => [] as DedupeRow[])
+    .catch((error: unknown) => dedupeFallback(tx, [], error))
   if (planDuplicateFolds(rows).length === 0) return 0
-  const busy = await tasksWithActivity(rows.filter((r) => r.status !== 'done').map((r) => r.id))
+  const busy = await tasksWithActivity(rows.filter((r) => r.status !== 'done').map((r) => r.id), tx)
   const folds = planDuplicateFolds(rows, busy)
   let merged = 0
   for (const { dupe, keeper } of folds) {
-    const closed = await prisma.caseTask
+    const closed = await db.caseTask
       .updateMany({
         where: { id: dupe.id, mergedIntoId: null, status: { not: 'done' } },
         data: {
@@ -180,9 +191,10 @@ export async function consolidateDuplicateTasks(assessmentId: string): Promise<n
           reviewStatus: null,
           assignedUserId: null,
           assignedTo: null,
+          ...(tx ? { openWorkSlot: null } : {}),
         },
       })
-      .catch(() => ({ count: 0 }))
+      .catch((error: unknown) => dedupeFallback(tx, { count: 0 }, error))
     if (!closed.count) continue
     merged += 1
 
@@ -191,14 +203,24 @@ export async function consolidateDuplicateTasks(assessmentId: string): Promise<n
     if (dupeLink && !workflowLink(keeper)) carry.sourceTemplateStepId = dupeLink
     if (dupe.milestoneType && !keeper.milestoneType) carry.milestoneType = dupe.milestoneType
     if (Object.keys(carry).length) {
-      await prisma.caseTask
-        .update({ where: { id: keeper.id }, data: carry })
-        .catch((e: any) => logger.warn('Duplicate fold: carry-over failed', { keeperId: keeper.id, error: e?.message }))
+      const current = rows.find((row) => row.id === keeper.id)
+      const identity = tx && carry.sourceTemplateStepId
+        ? computeWorkIdentity({ ...keeper, sourceTemplateStepId: carry.sourceTemplateStepId, workRef: current?.workRef })
+        : null
+      await db.caseTask
+        .update({
+          where: { id: keeper.id },
+          data: { ...carry, ...(identity ? { workKey: identity.workKey, workRef: identity.workRef, openWorkSlot: identity.slot } : {}) },
+        })
+        .catch((e: any) => {
+          if (tx) throw e
+          logger.warn('Duplicate fold: carry-over failed', { keeperId: keeper.id, error: e?.message })
+        })
       Object.assign(keeper, carry)
     }
-    if (isRoseTask(dupe)) await enrichTaskWithFinding(keeper, findingFrom(dupe.notes))
+    if (isRoseTask(dupe)) await enrichTaskWithFinding(keeper, findingFrom(dupe.notes), tx)
 
-    await prisma.auditLog
+    await db.auditLog
       .create({
         data: {
           action: 'task_merged_away',
@@ -212,8 +234,8 @@ export async function consolidateDuplicateTasks(assessmentId: string): Promise<n
           }),
         },
       })
-      .catch(() => undefined)
+      .catch((error: unknown) => dedupeFallback(tx, undefined, error))
   }
-  if (merged) logger.info('Folded duplicate tasks into existing objectives', { assessmentId, merged })
+  if (merged && !tx) logger.info('Folded duplicate tasks into existing objectives', { assessmentId, merged })
   return merged
 }

@@ -314,10 +314,13 @@ export async function findOpenTaskForWork(
 const VERIFIED_CLOSE_NOTE = 'Auto-completed — verified '
 const RECEIVED_CLOSE_NOTE = 'Auto-completed — received '
 
-async function provenOnCase(assessmentId: string) {
-  const files = await prisma.evidenceFile
+async function provenOnCase(assessmentId: string, tx?: Pick<typeof prisma, 'evidenceFile'>) {
+  const files = await (tx ?? prisma).evidenceFile
     .findMany({ where: { assessmentId }, select: PROOF_FILE_SELECT })
-    .catch(() => null)
+    .catch((error: unknown) => {
+      if (tx) throw error
+      return null
+    })
   return files ? provenCategories(files as any) : null
 }
 
@@ -374,15 +377,22 @@ export async function reopenTasksAfterEvidenceWithdrawn(
  * tier: a collection task by a usable received file, a review task only by a
  * file someone has verified (evidence-proof.ts).
  */
-export async function closeTasksAnsweredByVerifiedEvidence(assessmentId: string): Promise<number> {
+export async function closeTasksAnsweredByVerifiedEvidence(
+  assessmentId: string,
+  tx?: Pick<typeof prisma, 'caseTask' | 'evidenceFile'>,
+): Promise<number> {
+  const db = tx ?? prisma
   const [tasks, proven] = await Promise.all([
-    prisma.caseTask
+    db.caseTask
       .findMany({
         where: { assessmentId, mergedIntoId: null, status: { not: 'done' } },
         select: { id: true, title: true, checkpointType: true, notes: true, taskType: true },
       })
-      .catch(() => [] as Array<{ id: string; title: string; checkpointType: string | null; notes: string | null; taskType: string }>),
-    provenOnCase(assessmentId),
+      .catch((error: unknown) => {
+        if (tx) throw error
+        return []
+      }),
+    provenOnCase(assessmentId, tx),
   ])
   if (!tasks.length || !proven) return 0
   let closed = 0
@@ -396,16 +406,20 @@ export async function closeTasksAnsweredByVerifiedEvidence(assessmentId: string)
       const hit = categories.find((c) => proven[tier].has(c))
       if (!hit) continue
       const note = `${tier === 'verification' ? VERIFIED_CLOSE_NOTE : RECEIVED_CLOSE_NOTE}${hit.replace(/_/g, ' ')} is on file.`
-      const updated = await prisma.caseTask
+      const updated = await db.caseTask
         .updateMany({
           where: { id: task.id, status: { not: 'done' } },
           data: {
             status: 'done',
             completedAt: new Date(),
             notes: task.notes ? `${task.notes}\n${note}` : note,
+            ...(tx ? { openWorkSlot: null } : {}),
           },
         })
-        .catch(() => ({ count: 0 }))
+        .catch((error: unknown) => {
+          if (tx) throw error
+          return { count: 0 }
+        })
       closed += updated.count
       task.taskType = '__closed__'
     }

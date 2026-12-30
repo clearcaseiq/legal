@@ -1,13 +1,14 @@
 import type { Prisma } from '@prisma/client'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildCaseCoach } from './case-coach'
-import { reconcileRankedCoachTasks } from './case-coach-loop'
+import { reconcileCoachTaskEvent, reconcileRankedCoachTasks } from './case-coach-loop'
+import { syncBaselineQuestionTasks } from './question-tasks'
 
 vi.mock('./case-coach', () => ({ buildCaseCoach: vi.fn() }))
-vi.mock('./task-review', () => ({
+vi.mock('./question-tasks', () => ({ syncBaselineQuestionTasks: vi.fn() }))
+vi.mock('./task-review', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./task-review')>(),
   isReviewGateEnabled: () => true,
-  notifyTaskReviewers: vi.fn(),
-  notifyDemandDraftReviewers: vi.fn(),
 }))
 
 function fixture() {
@@ -20,6 +21,9 @@ function fixture() {
       }),
     },
     leadSubmission: { findFirst: vi.fn().mockResolvedValue(null) },
+    evidenceFile: { findMany: vi.fn().mockResolvedValue([]) },
+    user: { findUnique: vi.fn().mockResolvedValue({ id: 'synthetic-user', email: 'reviewer@example.test' }) },
+    platformNotificationEvent: { createMany: vi.fn().mockResolvedValue({ count: 2 }) },
     auditLog: { findMany: vi.fn().mockResolvedValue([]), create: vi.fn().mockResolvedValue({}) },
     caseTask: { findMany: vi.fn().mockResolvedValue([]), create: vi.fn().mockResolvedValue({ id: 'synthetic-task' }) },
   }
@@ -29,6 +33,7 @@ function fixture() {
 describe('transaction-bound ranked coach task materialization', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(syncBaselineQuestionTasks).mockResolvedValue([])
     vi.mocked(buildCaseCoach).mockResolvedValue({
       assessmentId: 'synthetic-case',
       generatedAt: '2027-01-01',
@@ -88,5 +93,34 @@ describe('transaction-bound ranked coach task materialization', () => {
     delegates.auditLog.create.mockRejectedValue(new Error('synthetic DB failure'))
     await expect(reconcileRankedCoachTasks(tx, 'synthetic-case')).rejects.toThrow('synthetic DB failure')
     expect(delegates.caseTask.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('writes one case-detail-free review record per channel for both task sets', async () => {
+    const { delegates, tx } = fixture()
+    vi.mocked(syncBaselineQuestionTasks).mockResolvedValue(['PRIVATE_QUESTION_TITLE'])
+    await reconcileCoachTaskEvent(tx, 'synthetic-case')
+    expect(syncBaselineQuestionTasks).toHaveBeenCalledTimes(1)
+    expect(syncBaselineQuestionTasks).toHaveBeenCalledWith(
+      'synthetic-case', { tx, requireRetained: false, deferNotify: true },
+    )
+    expect(delegates.user.findUnique).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'synthetic-user', isActive: true },
+    }))
+    const [{ data }] = delegates.platformNotificationEvent.createMany.mock.calls[0]
+    expect(delegates.platformNotificationEvent.createMany).toHaveBeenCalledTimes(1)
+    expect(data).toMatchObject([
+      { channel: 'in_app', status: 'pending', userId: 'synthetic-user' },
+      { channel: 'email', status: 'pending', userId: 'synthetic-user' },
+    ])
+    expect(data[1].subject).toMatch(/Review 2 tasks/)
+    expect(data[1].body).not.toMatch(/PRIVATE_QUESTION_TITLE|Review evidence availability/)
+  })
+
+  it('fails the task transaction when the review delivery records cannot persist', async () => {
+    const { delegates, tx } = fixture()
+    delegates.platformNotificationEvent.createMany.mockRejectedValue(new Error('synthetic outbox failure'))
+    await expect(reconcileCoachTaskEvent(tx, 'synthetic-case')).rejects.toThrow('synthetic outbox failure')
+    expect(delegates.caseTask.create).toHaveBeenCalledTimes(1)
+    expect(delegates.auditLog.create).toHaveBeenCalledTimes(1)
   })
 })

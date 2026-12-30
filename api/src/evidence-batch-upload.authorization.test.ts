@@ -30,9 +30,8 @@ vi.mock('./lib/case-recalculation', async (importOriginal) => ({
   ...await importOriginal<typeof import('./lib/case-recalculation')>(),
   runCaseRecalculation: vi.fn(async () => undefined),
 }))
-vi.mock('./lib/case-coach-loop', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./lib/case-coach-loop')>(),
-  syncCaseCoachTasks: vi.fn(async () => null),
+vi.mock('./lib/case-coach-task-sync', () => ({
+  scheduleCoachTaskSync: vi.fn(async () => true),
 }))
 
 import { buildApp } from './build-app'
@@ -41,6 +40,7 @@ import { prisma } from './lib/prisma'
 import { resetUniversalPrismaMock } from './test/universalPrismaMock'
 import { buildCaseCoach } from './lib/case-coach'
 import { buildCaseIntelligence } from './lib/case-intelligence'
+import { scheduleCoachTaskSync } from './lib/case-coach-task-sync'
 import { deterministicCaseCoach, roseWordingInput } from './services/case-coach-narrator'
 
 const app = buildApp()
@@ -54,6 +54,7 @@ const attacker = {
 describe('POST /v1/evidence/upload-multiple authorization', () => {
   beforeEach(() => {
     resetUniversalPrismaMock()
+    vi.mocked(scheduleCoachTaskSync).mockClear()
     ensureCaseOwnerUserId.mockReset()
     vi.mocked(prisma.user.findUnique).mockResolvedValue(attacker as any)
     vi.mocked(prisma.assessment.findUnique).mockResolvedValue({
@@ -81,6 +82,7 @@ describe('POST /v1/evidence/upload-multiple authorization', () => {
     expect(res.status).toBe(403)
     expect(ensureCaseOwnerUserId).not.toHaveBeenCalled()
     expect(prisma.evidenceFile.create).not.toHaveBeenCalled()
+    expect(scheduleCoachTaskSync).not.toHaveBeenCalled()
 
     const leftovers = fs.existsSync(uploadDir)
       ? fs.readdirSync(uploadDir).filter((name) => name.includes(marker))
@@ -116,6 +118,8 @@ describe('POST /v1/evidence/upload-multiple authorization', () => {
         .attach('files', Buffer.from(documentText), 'synthetic-record.txt')
       expect(res.status).toBe(201)
       expect(evidenceFiles).toHaveLength(1)
+      expect(scheduleCoachTaskSync).toHaveBeenCalledTimes(1)
+      expect(scheduleCoachTaskSync).toHaveBeenCalledWith('assessment-1', 'document_upload')
       const intelligence = await buildCaseIntelligence('assessment-1', { readOnly: true })
       expect(intelligence?.known.find(({ key }) => key === 'evidence')?.value).toBe('Medical records')
 

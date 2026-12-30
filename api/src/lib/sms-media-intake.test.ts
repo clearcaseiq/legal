@@ -8,7 +8,7 @@ vi.mock('./evidence-processing', () => ({
   shouldAutoProcessEvidence: vi.fn().mockReturnValue(true),
 }))
 vi.mock('./case-recalculation', () => ({ runCaseRecalculation: vi.fn().mockResolvedValue(undefined) }))
-vi.mock('./case-coach-loop', () => ({ syncCaseCoachTasks: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('./case-coach-task-sync', () => ({ scheduleCoachTaskSync: vi.fn().mockResolvedValue(true) }))
 vi.mock('./document-request-status', () => ({
   syncPlaintiffDocumentRequestStatuses: vi.fn().mockResolvedValue(undefined),
 }))

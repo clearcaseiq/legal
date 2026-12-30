@@ -4,7 +4,7 @@ import { logger } from './logger'
 import { buildAiTelemetry } from './ai-telemetry'
 
 export type CaseAiOperation = 'coach_narrate' | 'workflow_adapt'
-export type CaseAiTrigger = 'manual' | 'answer_saved' | 'task_completed' | 'evidence_verified' | 'evidence_withdrawn' | 'workflow_applied' | 'gap_state_changed'
+export type CaseAiTrigger = 'manual' | 'answer_saved' | 'answer_cleared' | 'task_completed' | 'evidence_verified' | 'evidence_withdrawn' | 'workflow_applied' | 'gap_state_changed'
 export type CaseAiScope = {
   tenantId: string
   assessmentId: string
