@@ -23,6 +23,8 @@ import {
 } from './lib/esign/sign-envelope-service'
 import { runSignatureNotificationSweep } from './lib/esign/signature-notification-outbox'
 import { runAiCaseManagerSweep, isAiCaseManagerEnabled } from './lib/ai-case-manager-sweep'
+import { startCaseAiWorker } from './lib/case-ai-lifecycle'
+import { startCoachTaskSyncWorker } from './lib/case-coach-task-sync'
 import { runActivityCanarySweep, isActivityCanaryEnabled } from './lib/activity-canary-sweep'
 import { sweepRawUsageEvents } from './lib/attorney-usage'
 import { runErrorRateSweep, isErrorRateMonitorEnabled } from './lib/error-rate-monitor'
@@ -913,7 +915,11 @@ function startIntakeLeadIpPurgeLoop() {
   }, intervalMs)
 }
 
+let caseAiWorkerTimer: ReturnType<typeof startCaseAiWorker> = null
+let coachTaskSyncWorkerTimer: ReturnType<typeof startCoachTaskSyncWorker> | null = null
 function startBackgroundLoops() {
+  caseAiWorkerTimer = startCaseAiWorker()
+  coachTaskSyncWorkerTimer = startCoachTaskSyncWorker()
   startCorrectionRecalibrationLoop()
   startInsuranceFollowUpLoop()
   startIntakeLeadIpPurgeLoop()
@@ -973,6 +979,10 @@ const server = app.listen(ENV.PORT, ENV.HOST, () => {
 initRealtime(server)
 
 function stopBackgroundLoops() {
+  if (caseAiWorkerTimer) clearInterval(caseAiWorkerTimer)
+  caseAiWorkerTimer = null
+  if (coachTaskSyncWorkerTimer) clearInterval(coachTaskSyncWorkerTimer)
+  coachTaskSyncWorkerTimer = null
   if (calendarWebhookRenewalTimer) clearInterval(calendarWebhookRenewalTimer)
   if (appointmentEngagementTimer) clearInterval(appointmentEngagementTimer)
   if (notificationRetryTimer) clearInterval(notificationRetryTimer)

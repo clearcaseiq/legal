@@ -17,12 +17,14 @@
  * its question's stable key as the subtask id. That keeps the sync idempotent
  * and lets a saved answer tick off exactly one item.
  */
+import type { Prisma } from '@prisma/client'
 import { prisma } from './prisma'
 import { logger } from './logger'
 import { isCaseRetained, resolveCaseAssignees } from './case-coach-loop'
 import { buildCaseIntelligence } from './case-intelligence'
 import { buildBaselineQuestions } from './intake-questions'
 import { isReviewGateEnabled, notifyTaskReviewers } from './task-review'
+import { computeWorkIdentity } from './task-work-slot'
 
 export const QUESTION_TASK_TYPE = 'question'
 /** Sentinel in `sourceTemplateStepId` identifying the one grouped question task. */
@@ -102,17 +104,19 @@ function closedByHand(prior: QuestionSubtask[]): boolean {
 async function retireLegacyQuestionTasks(
   assessmentId: string,
   legacy: Array<{ id: string; status: string }>,
+  tx?: Prisma.TransactionClient,
 ): Promise<void> {
   if (legacy.length === 0) return
+  const db = tx ?? prisma
   const ids = legacy.map((t) => t.id)
 
   const [timed, threaded] = await Promise.all([
-    prisma.timeEntry
+    db.timeEntry
       .findMany({ where: { caseTaskId: { in: ids } } as any, select: { caseTaskId: true } as any })
-      .catch(() => [] as Array<{ caseTaskId: string | null }>),
-    prisma.caseCommentThread
+      .catch((error: unknown) => questionDbFallback(tx, [], error)),
+    db.caseCommentThread
       .findMany({ where: { caseTaskId: { in: ids } }, select: { caseTaskId: true } })
-      .catch(() => [] as Array<{ caseTaskId: string | null }>),
+      .catch((error: unknown) => questionDbFallback(tx, [], error)),
   ])
   const referenced = new Set(
     [...(timed as Array<{ caseTaskId: string | null }>), ...threaded]
@@ -122,26 +126,45 @@ async function retireLegacyQuestionTasks(
 
   const removable = ids.filter((id) => !referenced.has(id))
   if (removable.length > 0) {
-    await prisma.caseTask
+    await db.caseTask
       .deleteMany({ where: { id: { in: removable } } })
-      .catch((e: any) => logger.warn('Legacy question task delete failed', { assessmentId, error: e?.message }))
+      .catch((e: any) => {
+        if (tx) throw e
+        logger.warn('Legacy question task delete failed', { assessmentId, error: e?.message })
+      })
   }
 
   const keep = legacy.filter((t) => referenced.has(t.id) && t.status !== 'done' && t.status !== 'completed')
   if (keep.length > 0) {
-    await prisma.caseTask
+    await db.caseTask
       .updateMany({
         where: { id: { in: keep.map((t) => t.id) } },
-        data: { status: 'done', completedAt: new Date() },
+        data: { status: 'done', completedAt: new Date(), ...(tx ? { openWorkSlot: null } : {}) },
       })
-      .catch((e: any) => logger.warn('Legacy question task close failed', { assessmentId, error: e?.message }))
+      .catch((e: any) => {
+        if (tx) throw e
+        logger.warn('Legacy question task close failed', { assessmentId, error: e?.message })
+      })
   }
 
-  logger.info('Retired legacy per-question tasks', {
+  if (!tx) logger.info('Retired legacy per-question tasks', {
     assessmentId,
     deleted: removable.length,
     closed: keep.length,
   })
+}
+
+function questionDbFallback<T>(tx: Prisma.TransactionClient | undefined, value: T, error: unknown): T {
+  if (tx) throw error
+  return value
+}
+
+type QuestionTaskOptions = {
+  actor?: { id?: string | null; firstName?: string | null; lastName?: string | null; email?: string | null } | null
+  requireRetained?: boolean
+  /** The transaction caller persists any review notifications in its outbox. */
+  deferNotify?: boolean
+  tx?: Prisma.TransactionClient
 }
 
 /**
@@ -156,30 +179,28 @@ async function retireLegacyQuestionTasks(
 export async function syncQuestionTasks(
   assessmentId: string,
   questions: QuestionForTask[],
-  opts?: {
-    actor?: { id?: string | null; firstName?: string | null; lastName?: string | null; email?: string | null } | null
-    requireRetained?: boolean
-    /** When true, don't send the reviewer notification here (caller aggregates). */
-    deferNotify?: boolean
-  },
+  opts?: QuestionTaskOptions,
 ): Promise<string[]> {
+  const tx = opts?.tx
+  const db = tx ?? prisma
   const materializable = (questions || []).filter(isMaterializable).slice(0, MAX_QUESTION_SUBTASKS)
   if (materializable.length === 0) return []
 
   const requireRetained = opts?.requireRetained !== false
-  if (requireRetained && !(await isCaseRetained(assessmentId))) return []
+  if (requireRetained && !(await isCaseRetained(assessmentId, tx))) return []
 
-  const existing = await prisma.caseTask
+  const existing = await db.caseTask
     .findMany({
       where: { assessmentId, taskType: QUESTION_TASK_TYPE },
-      select: { id: true, sourceTemplateStepId: true, status: true, subtasks: true },
+      select: { id: true, sourceTemplateStepId: true, status: true, subtasks: true, createdById: true, mergedIntoId: true, workRef: true },
     })
-    .catch(() => [] as Array<{ id: string; sourceTemplateStepId: string | null; status: string; subtasks: string | null }>)
+    .catch((error: unknown) => questionDbFallback(tx, [], error))
 
   const group = existing.find((t) => t.sourceTemplateStepId === QUESTION_GROUP_KEY) || null
   await retireLegacyQuestionTasks(
     assessmentId,
     existing.filter((t) => t.id !== group?.id),
+    tx,
   )
 
   // A ticked item stays ticked. Saving an answer ticks it, and so does someone
@@ -222,24 +243,32 @@ export async function syncQuestionTasks(
           ? { status: 'open', completedAt: null }
           : null
 
-    // The coach loop re-runs this on every document upload, answer and case
-    // view, so skip the write (and the log line) when nothing actually moved.
+    // Repeated material events may yield identical questions.
     if (!statusChange && nextSubtasks === (group.subtasks ?? null)) return []
 
-    await prisma.caseTask
+    const identity = tx ? computeWorkIdentity({
+      ...group, title, sourceTemplateStepId: QUESTION_GROUP_KEY, status: statusChange?.status ?? group.status,
+    }) : null
+    await db.caseTask
       .update({
         where: { id: group.id },
-        data: { title, notes: QUESTION_TASK_NOTES, subtasks: nextSubtasks, ...(statusChange || {}) },
+        data: {
+          title, notes: QUESTION_TASK_NOTES, subtasks: nextSubtasks, ...(statusChange || {}),
+          ...(identity ? { workKey: identity.workKey, workRef: identity.workRef, openWorkSlot: identity.slot } : {}),
+        },
       })
-      .catch((e: any) => logger.warn('Question task update failed', { assessmentId, error: e?.message }))
-    logger.info('Synced Intelligent Question task', { assessmentId, total, answered })
+      .catch((e: any) => {
+        if (tx) throw e
+        logger.warn('Question task update failed', { assessmentId, error: e?.message })
+      })
+    if (!tx) logger.info('Synced Intelligent Question task', { assessmentId, total, answered })
     // An existing task was already announced when it was created; questions
     // added to its checklist later are deterministic baseline ones, so they do
     // not send the case manager back through review a second time.
     return []
   }
 
-  const assignees = await resolveCaseAssignees(assessmentId).catch(() => null)
+  const assignees = await resolveCaseAssignees(assessmentId, tx).catch((error: unknown) => questionDbFallback(tx, null, error))
   const createdByName = opts?.actor
     ? `${opts.actor.firstName || ''} ${opts.actor.lastName || ''}`.trim() || opts.actor.email || null
     : null
@@ -257,8 +286,12 @@ export async function syncQuestionTasks(
   // Human-in-the-loop gate: hold the new question task unassigned as 'pending'
   // review until a case manager approves it.
   const gate = isReviewGateEnabled()
+  const identity = tx ? computeWorkIdentity({
+    title, sourceTemplateStepId: QUESTION_GROUP_KEY, status: allAnswered ? 'done' : 'open',
+    createdById: opts?.actor?.id,
+  }) : null
 
-  const createdTask = await prisma.caseTask
+  const createdTask = await db.caseTask
     .create({
       data: {
         assessmentId,
@@ -276,21 +309,23 @@ export async function syncQuestionTasks(
         notes: QUESTION_TASK_NOTES,
         createdById: opts?.actor?.id || null,
         createdByName,
+        ...(identity ? { workKey: identity.workKey, workRef: identity.workRef, openWorkSlot: identity.slot } : {}),
         escalationLevel: 'none',
       },
     })
     .catch((e: any) => {
+      if (tx) throw e
       logger.warn('Question task create failed', { assessmentId, error: e?.message })
       return null
     })
   if (!createdTask) return []
 
-  logger.info('Created Intelligent Question task', { assessmentId, total, answered })
+  if (!tx) logger.info('Created Intelligent Question task', { assessmentId, total, answered })
 
   const pending = gate && !allAnswered ? [title] : []
 
   // Announce to reviewers unless the caller is aggregating (coach loop).
-  if (pending.length > 0 && !opts?.deferNotify) {
+  if (pending.length > 0 && !tx && !opts?.deferNotify) {
     const label = await caseLabelFor(assessmentId)
     await notifyTaskReviewers({
       assessmentId,
@@ -319,25 +354,23 @@ async function caseLabelFor(assessmentId: string): Promise<string | null> {
 /**
  * Proactively materialize baseline question tasks for a case WITHOUT needing the
  * Intelligent Questions panel to be opened. Rebuilds the deterministic baseline
- * from case intelligence, merges in any saved answers, then syncs. Safe to call
- * fire-and-forget from the event loop (doc upload, answer saved, task done).
+ * from case intelligence, merges in any saved answers, then syncs.
  */
 export async function syncBaselineQuestionTasks(
   assessmentId: string,
-  opts?: {
-    actor?: { id?: string | null; firstName?: string | null; lastName?: string | null; email?: string | null } | null
-    requireRetained?: boolean
-    deferNotify?: boolean
-  },
+  opts?: QuestionTaskOptions,
 ): Promise<string[]> {
-  const intel = await buildCaseIntelligence(assessmentId).catch(() => null)
+  const tx = opts?.tx
+  const db = tx ?? prisma
+  const intel = await buildCaseIntelligence(assessmentId, tx ? { readOnly: true, db: tx } : undefined)
+    .catch((error: unknown) => questionDbFallback(tx, null, error))
   if (!intel) return []
   const baseline = buildBaselineQuestions(intel)
   if (baseline.length === 0) return []
 
-  const saved = await prisma.caseQuestionAnswer
+  const saved = await db.caseQuestionAnswer
     .findMany({ where: { assessmentId }, select: { questionKey: true, answer: true } })
-    .catch(() => [] as Array<{ questionKey: string; answer: string | null }>)
+    .catch((error: unknown) => questionDbFallback(tx, [], error))
   const answerByKey = new Map(saved.map((a) => [a.questionKey, a.answer]))
 
   const questions: QuestionForTask[] = baseline.map((q) => {

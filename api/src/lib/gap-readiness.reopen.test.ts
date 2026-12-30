@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Prisma } from '@prisma/client'
 
 vi.mock('./prisma', () => ({
   prisma: {
@@ -68,5 +69,22 @@ describe('closeTasksAnsweredByVerifiedEvidence tiers', () => {
     const calls = vi.mocked(prisma.caseTask.updateMany).mock.calls.map((c: any) => [c[0].where.id, c[0].data.notes])
     expect(calls.map((c) => c[0]).sort()).toEqual(['c', 'r'])
     expect(calls.find((c) => c[0] === 'r')![1]).toContain('Auto-completed — verified police report')
+  })
+
+  it('releases the task slot in the worker transaction and propagates write failures', async () => {
+    const tx = {
+      evidenceFile: { findMany: vi.fn().mockResolvedValue([{ category: 'police_report', isVerified: true }]) },
+      caseTask: {
+        findMany: vi.fn().mockImplementation(async () => [coach('r', 'Review police report')]),
+        updateMany: vi.fn().mockResolvedValueOnce({ count: 1 }).mockRejectedValueOnce(new Error('synthetic write failure')),
+      },
+    }
+    const db = tx as unknown as Prisma.TransactionClient
+    await expect(closeTasksAnsweredByVerifiedEvidence('a1', db)).resolves.toBe(1)
+    expect(tx.caseTask.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'done', openWorkSlot: null }),
+    }))
+    expect(prisma.caseTask.updateMany).not.toHaveBeenCalled()
+    await expect(closeTasksAnsweredByVerifiedEvidence('a1', db)).rejects.toThrow('synthetic write failure')
   })
 })

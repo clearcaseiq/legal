@@ -8,6 +8,7 @@ vi.mock('./case-notifications', () => ({
 }))
 
 vi.mock('./prisma', () => import('../test/universalPrismaMock'))
+vi.mock('./case-coach-task-sync', () => ({ scheduleCoachTaskSync: vi.fn().mockResolvedValue(true) }))
 
 vi.mock('./routing-engine', () => ({
   runRoutingEngine: vi.fn().mockResolvedValue({
@@ -35,6 +36,7 @@ import {
   routeReleasedCaseRespectingConsumerSlate,
 } from './routing-lifecycle'
 import { prisma } from './prisma'
+import { scheduleCoachTaskSync } from './case-coach-task-sync'
 import { resetUniversalPrismaMock } from '../test/universalPrismaMock'
 import { runRoutingEngine } from './routing-engine'
 import { assertShareAuthorization, recordShareAuthorization } from './share-authorization'
@@ -117,6 +119,7 @@ describe('attorneyAcceptCase', () => {
     vi.mocked(sendPlaintiffAttorneyAccepted).mockClear()
     vi.mocked(sendPlaintiffManualReviewNeeded).mockClear()
     vi.mocked(sendPlaintiffNoAttorneyResponse).mockClear()
+    vi.mocked(scheduleCoachTaskSync).mockClear()
   })
 
   it('accepts pending intro, updates lead, records event, notifies plaintiff', async () => {
@@ -133,6 +136,8 @@ describe('attorneyAcceptCase', () => {
     expect(r.success).toBe(true)
     expect(prisma.introduction.updateMany).toHaveBeenCalled()
     expect(prisma.leadSubmission.updateMany).toHaveBeenCalled()
+    expect(scheduleCoachTaskSync).toHaveBeenCalledTimes(1)
+    expect(scheduleCoachTaskSync).toHaveBeenCalledWith('asm-1', 'attorney_accept')
     expect(sendPlaintiffAttorneyAccepted).toHaveBeenCalledWith(
       'asm-1',
       aid,
@@ -170,6 +175,7 @@ describe('attorneyAcceptCase', () => {
     expect(r.error).toMatch(/already been assigned/i)
     // The claimant must not be told a second firm took the case.
     expect(sendPlaintiffAttorneyAccepted).not.toHaveBeenCalled()
+    expect(scheduleCoachTaskSync).not.toHaveBeenCalled()
   })
 
   it('retires the other offers on the case once it is won', async () => {

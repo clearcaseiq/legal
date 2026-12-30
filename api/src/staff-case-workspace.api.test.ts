@@ -9,11 +9,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import request from 'supertest'
 
 vi.mock('./lib/prisma', () => import('./test/universalPrismaMock'))
+vi.mock('./lib/case-coach-task-sync', () => ({ scheduleCoachTaskSync: vi.fn() }))
+vi.mock('./lib/case-coach', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./lib/case-coach')>(),
+  buildCaseCoach: vi.fn(),
+}))
 
 import { buildApp } from './build-app'
 import { prisma } from './lib/prisma'
 import { resetUniversalPrismaMock } from './test/universalPrismaMock'
 import { generateToken } from './lib/auth'
+import { buildCaseCoach } from './lib/case-coach'
+import { scheduleCoachTaskSync } from './lib/case-coach-task-sync'
 
 const app = buildApp()
 const user = { id: 'staff-1', email: 'kia.intake@test.local', role: 'staff', isActive: true }
@@ -51,10 +58,59 @@ const staffed = (onTeam: boolean) =>
 
 beforeEach(() => {
   resetUniversalPrismaMock()
+  vi.mocked(scheduleCoachTaskSync).mockReset().mockResolvedValue(true)
+  vi.mocked(buildCaseCoach).mockReset().mockResolvedValue(null)
   vi.mocked(prisma.user.findUnique).mockResolvedValue(user as any)
   vi.mocked((prisma as any).attorney.findFirst).mockResolvedValue(null)
   vi.mocked((prisma as any).caseWorkflow.findUnique).mockResolvedValue({ lawFirmId: 'firm-1', items: [] } as any)
   lead()
+})
+
+describe('coach task admission', () => {
+  const coachPath = '/v1/attorney-dashboard/leads/lead-1/coach'
+
+  beforeEach(() => {
+    vi.mocked(buildCaseCoach).mockResolvedValue({
+      assessmentId: 'asm-1', generatedAt: '2027-01-01', modelVersion: 'deterministic',
+      headline: 'Review the case', insights: [],
+    })
+  })
+
+  it('serves repeated coach reads without admitting work or writing tasks', async () => {
+    asMember('intake_specialist')
+    for (let i = 0; i < 2; i++) {
+      const res = await request(app).get(coachPath).set(auth)
+      expect(res.status).toBe(200)
+    }
+    expect(scheduleCoachTaskSync).not.toHaveBeenCalled()
+    expect(prisma.caseTask.create).not.toHaveBeenCalled()
+    expect(buildCaseCoach).toHaveBeenLastCalledWith('asm-1', { readOnly: true })
+  })
+
+  it('refuses to queue work for read-only staff', async () => {
+    asMember('intake_specialist')
+    const res = await request(app).post(`${coachPath}/run`).set(auth)
+    expect(res.status).toBe(403)
+    expect(scheduleCoachTaskSync).not.toHaveBeenCalled()
+  })
+
+  it('admits authorized work without writing tasks inline', async () => {
+    asMember('case_manager')
+    const res = await request(app).post(`${coachPath}/run`).set(auth)
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({ queued: true, coach: { assessmentId: 'asm-1' } })
+    expect(scheduleCoachTaskSync).toHaveBeenCalledTimes(1)
+    expect(scheduleCoachTaskSync).toHaveBeenCalledWith('asm-1', 'manual')
+    expect(prisma.caseTask.create).not.toHaveBeenCalled()
+  })
+
+  it('does not report success when explicit queue admission fails', async () => {
+    asMember('case_manager')
+    vi.mocked(scheduleCoachTaskSync).mockResolvedValue(false)
+    const res = await request(app).post(`${coachPath}/run`).set(auth)
+    expect(res.status).toBe(503)
+    expect(res.body.queued).toBeUndefined()
+  })
 })
 
 describe('staff reading a firm case', () => {

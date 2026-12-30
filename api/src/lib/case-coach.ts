@@ -10,12 +10,12 @@
  *
  * Like Phase 0, every signal here is DETERMINISTIC — derived from the Case
  * Intelligence registry, the underwriting engine, and the raw facts. The
- * optional LLM layer (case-coach-narrator.ts) only rewrites the copy; it never
- * invents actions, numbers, or deadlines.
+ * optional LLM layer (case-coach-narrator.ts) only selects fixed wording; it
+ * never writes actions, numbers, or deadlines.
  */
 import { prisma } from './prisma'
 import { logger } from './logger'
-import { buildCaseIntelligence, type CaseGap, type GapAction, type GapCategory, type ValueImpact } from './case-intelligence'
+import { buildCaseIntelligence, type CaseGap, type CaseIntelligenceLoadOptions, type GapAction, type GapCategory, type ValueImpact } from './case-intelligence'
 import {
   deriveTreatmentPosture,
   evaluateDemandGate,
@@ -90,12 +90,6 @@ const PRIORITY_FROM_SCORE = (score: number): CoachPriority =>
 
 const IMPACT_RANK: Record<ValueImpact, number> = { high: 3, medium: 2, low: 1 }
 
-function formatMoney(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) return '$0'
-  if (value >= 1000) return `$${Math.round(value / 1000)}k`
-  return `$${Math.round(value)}`
-}
-
 /** Detect a plaintiff-side government/health payer that creates a lien/subrogation exposure. */
 function lienExposure(facts: Record<string, any>, insuranceDetails: Array<any>): boolean {
   const ins = facts?.insurance || {}
@@ -141,11 +135,12 @@ function gapToInsight(gap: CaseGap): CoachInsight {
   }
 }
 
-export async function buildCaseCoach(assessmentId: string): Promise<CaseCoachResult | null> {
-  const intel = await buildCaseIntelligence(assessmentId)
+export async function buildCaseCoach(assessmentId: string, options: CaseIntelligenceLoadOptions = {}): Promise<CaseCoachResult | null> {
+  const db = options.db ?? prisma
+  const intel = await buildCaseIntelligence(assessmentId, options)
   if (!intel) return null
 
-  const assessment = await prisma.assessment.findUnique({
+  const assessment = await db.assessment.findUnique({
     where: { id: assessmentId },
     include: { insuranceDetails: { where: { archivedAt: null } } },
   })
@@ -153,7 +148,7 @@ export async function buildCaseCoach(assessmentId: string): Promise<CaseCoachRes
   const insuranceDetails = (assessment as any)?.insuranceDetails || []
 
   // Suppress insights that already have an open task so the coach stays "fresh".
-  const openTasks = await prisma.caseTask.findMany({
+  const openTasks = await db.caseTask.findMany({
     where: { assessmentId, status: { in: ['open', 'in_progress'] } },
     select: { title: true },
   }).catch(() => [] as Array<{ title: string }>)
@@ -164,7 +159,7 @@ export async function buildCaseCoach(assessmentId: string): Promise<CaseCoachRes
   // action and the demand gate, so the two can no longer contradict each other.
   const treatmentPosture = deriveTreatmentPosture({
     facts,
-    completionSignal: await hasTreatmentCompletionSignal(prisma, assessmentId),
+    completionSignal: await hasTreatmentCompletionSignal(db, assessmentId),
   })
 
   const insights: CoachInsight[] = []
@@ -173,22 +168,15 @@ export async function buildCaseCoach(assessmentId: string): Promise<CaseCoachRes
   // 1) SOL urgency — the highest-stakes clock on the case.
   if (s.sol.daysRemaining != null) {
     const d = s.sol.daysRemaining
-    const expiresOn = s.sol.expiresAt ? new Date(s.sol.expiresAt).toLocaleDateString() : null
     if (d < 0) {
-      // Already lapsed. Counting down past zero would render as "leaves -412 days",
-      // which reads as a distant deadline rather than the emergency it is.
-      const elapsed = Math.abs(d)
       insights.push({
         key: 'sol_expired',
-        title: 'Filing deadline has passed. Confirm status immediately',
+        title: 'Estimated filing date has passed — ask counsel to verify now',
         category: 'deadline',
         priority: PRIORITY_FROM_SCORE(100),
         priorityScore: 100,
-        why: `The statute of limitations ran ${elapsed} day${elapsed === 1 ? '' : 's'} ago${expiresOn ? ` (${expiresOn})` : ''}. Confirm whether suit was filed, or whether a tolling or delayed-discovery argument applies, before any further work or client communication.`,
-        impact:
-          s.sol.status === 'expired'
-            ? 'Claim may be time-barred unless suit was already filed or the period is tolled'
-            : 'A longer deadline may still apply. An attorney must confirm before the claim is treated as late',
+        why: 'Counsel should verify the applicable filing deadline, filing status, and any exceptions before treating the claim as late.',
+        impact: 'Urgent attorney review; this estimate does not determine whether the claim is timely',
         valueImpact: 'high',
         actions: ['schedule_followup', 'assign_paralegal'],
       })
@@ -196,12 +184,12 @@ export async function buildCaseCoach(assessmentId: string): Promise<CaseCoachRes
       const score = d <= 30 ? 100 : d <= 90 ? 92 : d <= 180 ? 78 : 60
       insights.push({
         key: 'sol_urgency',
-        title: d <= 90 ? 'Protect the filing deadline now' : 'Calendar and monitor the filing deadline',
+        title: d <= 90 ? 'Ask counsel to verify the filing deadline now' : 'Verify the filing deadline before relying on it',
         category: 'deadline',
         priority: PRIORITY_FROM_SCORE(score),
         priorityScore: score,
-        why: `The statute of limitations leaves ${d} day${d === 1 ? '' : 's'}. Missing it forfeits the entire claim regardless of merits.`,
-        impact: `SOL expires in ${d} days${expiresOn ? ` (${expiresOn})` : ''}`,
+        why: 'An estimated filing date warrants review. Have counsel confirm the governing rule, relevant dates, and any exceptions.',
+        impact: 'Protects against relying on an unverified filing estimate',
         valueImpact: 'high',
         actions: d <= 90 ? ['schedule_followup', 'assign_paralegal'] : ['schedule_followup'],
       })
@@ -305,8 +293,8 @@ export async function buildCaseCoach(assessmentId: string): Promise<CaseCoachRes
       category: 'damages',
       priority: 'high',
       priorityScore: 72,
-      why: 'No future medical costs are documented yet. A treating-physician estimate of future care is often the single largest lever on general damages.',
-      impact: 'Comparable cases settle 20–30% higher with documented future care',
+      why: 'If future care is relevant, ask for clinical documentation and review any cost support with counsel.',
+      impact: 'Supports review of potential future care without assuming a need or cost',
       valueImpact: 'high',
       actions: ['schedule_followup', 'assign_paralegal'],
     })
@@ -338,7 +326,7 @@ export async function buildCaseCoach(assessmentId: string): Promise<CaseCoachRes
         priority: 'high',
         priorityScore: 70,
         why: `Documentation is ${s.documentation.grade.toLowerCase()} (${s.documentation.score}/100) with no critical gaps outstanding, and treatment is complete. The file is ready to assemble the demand.`,
-        impact: `Targets settlement around ${formatMoney(s.estimatedValue.expected)}`,
+        impact: 'Supports attorney review of the demand package',
         valueImpact: 'high',
         actions: ['assign_paralegal', 'schedule_followup'],
       })
@@ -384,7 +372,7 @@ export async function buildCaseCoach(assessmentId: string): Promise<CaseCoachRes
   const solInsight = ranked.find((i) => i.key === 'sol_urgency' || i.key === 'sol_expired')
   if (solInsight) {
     try {
-      const assessment = await prisma.assessment.findUnique({
+      const assessment = await db.assessment.findUnique({
         where: { id: assessmentId },
         select: { venueState: true, claimType: true, facts: true },
       })
@@ -409,15 +397,10 @@ export async function buildCaseCoach(assessmentId: string): Promise<CaseCoachRes
       }
       solInsight.authority = solAuthoritySummary(authority)
       solInsight.why = appendSolAuthorityToWhy(solInsight.why, authority)
-    } catch (error: any) {
-      logger.warn('SOL citation grounding skipped', {
-        assessmentId,
-        error: error?.message || String(error),
-      })
+    } catch {
+      logger.warn('SOL citation grounding skipped', { reason: 'authority_unavailable' })
     }
   }
-
-  logger.info('Built case coach', { assessmentId, insights: ranked.length })
 
   return {
     assessmentId,

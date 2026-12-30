@@ -290,6 +290,8 @@ model Assessment {
   // Enables optimistic concurrency ("ours wins") and lets external systems that
   // sync FROM us order and de-duplicate changes. Never decreases.
   revision        Int     @default(0)
+  aiJobLanes      CaseAiJobLane[]
+  coachTaskSync   CaseCoachTaskSync?
   // Origin of the most recent authoritative write (web | mobile | rose_ai |
   // attorney | admin | cms_inbound | reconcile | api | system). Provenance used
   // by conflict resolution and surfaced on the change feed.
@@ -3044,6 +3046,11 @@ model FirmWorkflowStep {
   conditionOp    String?
   conditionValue String?
 
+  // Server-owned AI adaptation controls, not firm-editor inputs. IDs refer to
+  // immutable FirmWorkflowStep primary keys within this blueprint.
+  controlClass        String   @default("unclassified")
+  prerequisiteStepIds String[] @default([])
+
   sortOrder Int @default(0)
 
   @@index([stageId])
@@ -3075,6 +3082,7 @@ model CaseWorkflow {
   aiAdaptedAt      DateTime?
   aiAdaptRationale String?   @db.Text
   aiAdaptRunId     String?
+  aiAdaptRevision  Int       @default(0)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -3116,6 +3124,12 @@ model CaseWorkflowItem {
   sourceTaskId         String?
   templateId           String?
 
+  // Immutable blueprint step provenance and case-local prerequisite IDs.
+  // Legacy/custom rows remain unclassified; do not infer class from prose.
+  sourceWorkflowStepId String?
+  controlClass         String   @default("unclassified")
+  prerequisiteStepIds  String[] @default([])
+
   status        String    @default("pending") // pending, done, skipped
   completedAt   DateTime?
   completedById String?
@@ -3127,10 +3141,28 @@ model CaseWorkflowItem {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  reviewSuggestions WorkflowReviewSuggestion[]
+
   @@index([caseWorkflowId])
   @@index([assignedFirmMemberId, status])
   @@index([sourceTaskId])
   @@map("case_workflow_items")
+}
+
+// A suggestion is never a workflow step or task and carries no completion,
+// assignment, deadline, stage, or approval authority.
+model WorkflowReviewSuggestion {
+  id            String           @id @default(cuid())
+  stepId        String
+  step          CaseWorkflowItem @relation(fields: [stepId], references: [id], onDelete: Cascade)
+  stepRevision  DateTime
+  actionCode    String
+  sourceRef     String
+  policyVersion Int
+  createdAt     DateTime         @default(now())
+
+  @@unique([stepId, actionCode, sourceRef])
+  @@map("workflow_review_suggestions")
 }
 
 // Firm billing rates for time tracking. A rate is either a role default
@@ -6894,4 +6926,85 @@ model LienNegotiation {
   @@index([lienHolderId, createdAt])
   @@index([assessmentId, createdAt])
   @@map("lien_negotiations")
+}
+
+/// One material target and a shared dispatch cooldown per case/tenant/operation.
+model CaseAiJobLane {
+  tenantId        String
+  assessmentId    String
+  assessment      Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  operation       String
+  latestJobId     String?
+  nextDispatchAt  DateTime?
+  jobs            CaseAiJob[]
+
+  @@id([tenantId, assessmentId, operation])
+  @@index([assessmentId])
+  @@map("case_ai_job_lanes")
+}
+
+/// No source documents, prompt, raw provider output or errors are stored.
+model CaseAiJob {
+  id              String   @id @default(cuid())
+  tenantId        String
+  assessmentId    String
+  operation       String
+  lane            CaseAiJobLane @relation(fields: [tenantId, assessmentId, operation], references: [tenantId, assessmentId, operation], onDelete: Cascade)
+  actorUserId     String
+  trigger         String
+  provider        String
+  model           String
+  promptVersion   String
+  policyVersion   String
+  fingerprint     String
+  status          String   @default("queued")
+  attempts        Int      @default(0)
+  leaseVersion    Int      @default(0)
+  leaseUntil      DateTime?
+  holdUntil       DateTime?
+  availableAt     DateTime
+  expiresAt       DateTime
+  failureCode     String?
+  /// Validated display-only output, never actionable state.
+  cachedResult    Json?
+  cacheUntil      DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([tenantId, assessmentId, operation, fingerprint, promptVersion, policyVersion], map: "case_ai_jobs_material_key")
+  @@index([status, availableAt])
+  @@index([status, leaseUntil])
+  @@index([assessmentId, status])
+  @@index([tenantId, status])
+  @@index([provider, status])
+  @@map("case_ai_jobs")
+}
+
+/// Conservative token debits are retained independently from case/cache deletion.
+model CaseAiTokenDebit {
+  id            String   @id @default(cuid())
+  assessmentId  String
+  tenantId      String
+  provider      String
+  tokens        Int
+  reservedAt    DateTime @default(now())
+
+  @@index([provider, reservedAt])
+  @@index([tenantId, reservedAt])
+  @@index([assessmentId, reservedAt])
+  @@map("case_ai_token_debits")
+}
+
+/// Coalesces authorized material events for local, deterministic reconciliation.
+/// The queue stores no case facts, model payloads, or provider credentials.
+model CaseCoachTaskSync {
+  assessmentId String     @id
+  assessment   Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  generation   String
+  attempts     Int        @default(0)
+  availableAt  DateTime   @default(now())
+  failedAt     DateTime?
+
+  @@index([failedAt, availableAt])
+  @@map("case_coach_task_sync")
 }

@@ -1,18 +1,9 @@
 /**
  * AI Case Manager — the proactive sweep.
  *
- * The self-driving Case Coach loop (`syncCaseCoachTasks`) already runs on
- * new-info events (doc upload, answer saved, task completed). This sweep closes
- * the gap: it periodically walks EVERY retained/active case and re-runs the loop
- * so the AI Case Manager keeps every file moving even when nothing happened to
- * trigger an event — surfacing new tasks, materializing intelligent-question
- * tasks, and flagging demand-ready cases.
- *
- * Safety:
- *  - `syncCaseCoachTasks` is itself retention-gated + idempotent, so this is
- *    safe to run repeatedly (it never duplicates a task the attorney handled).
- *  - New AI tasks respect the review gate (held for a case manager to approve).
- *  - Processed sequentially with a cap + small delay to bound DB/LLM load.
+ * The sweep repairs missing task admissions for retained cases without
+ * restarting pending retries or terminal generations. Demand readiness and
+ * other maintenance remain separate from transactional task reconciliation.
  *
  * Toggles (env):
  *  - AI_CASE_MANAGER_ENABLED=off        disable the sweep entirely
@@ -20,10 +11,12 @@
  */
 import { prisma } from './prisma'
 import { logger } from './logger'
-import { syncCaseCoachTasks } from './case-coach-loop'
+import { runCaseCoachMaintenance } from './case-coach-loop'
+import { recoverCoachTaskSync } from './case-coach-task-sync-queue'
 
 const RETAINED_INTRO_STATUSES = ['ACCEPTED', 'accepted']
 const ACTIVE_LEAD_STATUSES = ['contacted', 'consulted', 'retained']
+let lastSweptAssessmentId: string | undefined
 
 export interface AiCaseManagerSweepResult {
   processed: number
@@ -68,17 +61,21 @@ export async function runAiCaseManagerSweep(): Promise<AiCaseManagerSweepResult>
     return { processed: 0, skipped: true, reason: 'AI Case Manager disabled' }
   }
 
-  const ids = await enumerateRetainedAssessmentIds()
-  const batch = ids.slice(0, sweepMax())
+  const ids = (await enumerateRetainedAssessmentIds()).sort()
+  const cursor = lastSweptAssessmentId
+  const afterCursor = cursor === undefined ? 0 : ids.findIndex((id) => id > cursor)
+  const start = afterCursor < 0 ? 0 : afterCursor
+  const batch = [...ids.slice(start), ...ids.slice(0, start)].slice(0, sweepMax())
   let processed = 0
   for (const assessmentId of batch) {
     try {
-      // requireRetained stays true (default) so intake-only cases are never touched.
-      await syncCaseCoachTasks(assessmentId, { trigger: 'sweep' })
+      await recoverCoachTaskSync(prisma, assessmentId)
+      await runCaseCoachMaintenance(assessmentId)
       processed += 1
-    } catch (error: any) {
-      logger.warn('AI Case Manager sweep case failed', { assessmentId, error: error?.message })
+    } catch {
+      logger.warn('AI Case Manager sweep case failed', { reason: 'maintenance_failed' })
     }
+    lastSweptAssessmentId = assessmentId
     // Gentle pacing so a large caseload doesn't spike DB/LLM load.
     await new Promise((r) => setTimeout(r, 50))
   }

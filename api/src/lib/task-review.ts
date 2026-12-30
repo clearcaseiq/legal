@@ -7,6 +7,7 @@
  * case's firm are notified to review. Flip AI_TASK_REVIEW_GATE=off to let AI
  * tasks run live once the AI is trusted.
  */
+import type { Prisma } from '@prisma/client'
 import { prisma } from './prisma'
 import { logger } from './logger'
 import { createNotificationEvent } from './platform-notifications'
@@ -31,21 +32,25 @@ interface Reviewer {
   email: string | null
 }
 
-async function firmCaseManagers(lawFirmId: string | null): Promise<Reviewer[]> {
+async function firmCaseManagers(lawFirmId: string | null, tx?: Pick<Prisma.TransactionClient, 'firmMember'>): Promise<Reviewer[]> {
   if (!lawFirmId) return []
-  const rows = await (prisma as any).firmMember
+  const rows = await (tx ?? prisma).firmMember
     .findMany({
-      where: { lawFirmId, role: 'case_manager', status: { in: ['active', 'invited'] } },
+      where: {
+        lawFirmId, role: 'case_manager',
+        ...(tx ? { status: 'active', user: { isActive: true } } : { status: { in: ['active', 'invited'] } }),
+      },
       include: { user: { select: { id: true, firstName: true, lastName: true, email: true } } },
     })
-    .catch(() => [])
-  return (rows as any[])
-    .filter((m) => m.userId && m.user)
-    .map((m) => ({
-      userId: m.userId as string,
-      name: [m.user.firstName, m.user.lastName].filter(Boolean).join(' ').trim() || m.user.email || 'Case manager',
-      email: (m.user.email as string) || null,
-    }))
+    .catch((error: unknown) => {
+      if (tx) throw error
+      return []
+    })
+  return rows.flatMap(({ userId, user }) => userId && user ? [{
+    userId,
+    name: [user.firstName, user.lastName].filter(Boolean).join(' ').trim() || user.email || 'Case manager',
+    email: user.email || null,
+  }] : [])
 }
 
 /**
@@ -111,17 +116,51 @@ export async function notifyTaskReviewers(params: {
     return
   }
 
-  const count = titles.length
-  const preview = titles.slice(0, 5).map((t) => `• ${t}`).join('\n')
-  const subject = `Review ${count} task${count > 1 ? 's' : ''} from ${AI_AUTHOR_SHORT_NAME}`
-  const body =
-    `${AI_AUTHOR_SHORT_NAME}, your AI Case Manager, raised ${count} task${count > 1 ? 's' : ''} for ${params.caseLabel || 'a case'} that need your review before they go live:\n\n` +
-    `${preview}${count > 5 ? `\n…and ${count - 5} more` : ''}\n\n` +
-    `Open the case Tasks to approve or edit them.`
+  const { subject, body } = taskReviewMessage(titles, params.caseLabel)
 
   await fanOutToReviewers(reviewers, { assessmentId: params.assessmentId, eventType: 'ai_tasks.review', subject, body })
 
-  logger.info('Notified reviewers of AI tasks', { assessmentId: params.assessmentId, reviewers: reviewers.length, count })
+  logger.info('Notified reviewers of AI tasks', { assessmentId: params.assessmentId, reviewers: reviewers.length, count: titles.length })
+}
+
+function taskReviewMessage(titles: string[], label?: string | null) {
+  const count = titles.length
+  const preview = titles.slice(0, 5).map((title) => `• ${title}`).join('\n')
+  return {
+    subject: `Review ${count} task${count > 1 ? 's' : ''} from ${AI_AUTHOR_SHORT_NAME}`,
+    body: `${AI_AUTHOR_SHORT_NAME}, your AI Case Manager, raised ${count} task${count > 1 ? 's' : ''} for ${label || 'a case'} that need your review before they go live:\n\n` +
+      `${preview}${count > 5 ? `\n…and ${count - 5} more` : ''}\n\nOpen the case Tasks to approve or edit them.`,
+  }
+}
+
+/** Write the existing notification outbox in the same commit as the pending
+ * tasks. Its delivery sweep handles both channels after the commit. */
+export async function persistTaskReviewNotifications(
+  tx: Pick<Prisma.TransactionClient, 'firmMember' | 'user' | 'platformNotificationEvent'>,
+  params: { assessmentId: string; lawFirmId: string | null; attorneyUserId: string | null; taskTitles: string[] },
+) {
+  const titles = params.taskTitles.filter(Boolean)
+  if (!titles.length) return
+  const managers = await firmCaseManagers(params.lawFirmId, tx)
+  const fallback = !managers.length && params.attorneyUserId ? await tx.user.findUnique({
+    where: { id: params.attorneyUserId, isActive: true }, select: { id: true, email: true },
+  }) : null
+  const reviewers = managers.length ? managers : fallback ? [{ userId: fallback.id, email: fallback.email }] : []
+  if (!reviewers.length) return
+  // The same body can be delivered over email. Keep all case and task details
+  // inside the authenticated case workspace.
+  const subject = `Review ${titles.length} task${titles.length > 1 ? 's' : ''} from ${AI_AUTHOR_SHORT_NAME}`
+  const body = 'New tasks are awaiting review. Open the case Tasks to approve or edit them.'
+  const recipients = new Map(reviewers.map((reviewer) => [reviewer.userId, reviewer.email]))
+  await tx.platformNotificationEvent.createMany({
+    data: [...recipients].flatMap(([userId, email]) => {
+      const base = { userId, assessmentId: params.assessmentId, role: 'attorney', eventType: 'ai_tasks.review', subject, body, status: 'pending' }
+      return [
+        { ...base, channel: 'in_app', recipient: email || `user:${userId}` },
+        ...(email ? [{ ...base, channel: 'email', recipient: email }] : []),
+      ]
+    }),
+  })
 }
 
 /**

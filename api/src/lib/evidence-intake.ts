@@ -22,7 +22,7 @@ import { isAcceptedUpload } from './upload-filter'
 import { persistUpload } from './object-storage'
 import { processEvidenceFileForExtraction, shouldAutoProcessEvidence } from './evidence-processing'
 import { runCaseRecalculation } from './case-recalculation'
-import { syncCaseCoachTasks } from './case-coach-loop'
+import { scheduleCoachTaskSync } from './case-coach-task-sync'
 import { syncPlaintiffDocumentRequestStatuses } from './document-request-status'
 import { recordAssistanceDocumentSubmission } from './assistance-document-intake'
 
@@ -130,6 +130,7 @@ export async function fileClaimantEvidence(params: FileEvidenceParams): Promise<
       priority: 5,
     },
   })
+  await scheduleCoachTaskSync(assessmentId, 'document_upload')
 
   if (shouldAutoProcessEvidence(evidenceFile.category, evidenceFile.mimetype)) {
     void processEvidenceFileForExtraction(evidenceFile.id).catch((error: any) => {
@@ -162,9 +163,9 @@ export function fanOutCaseUpdates(assessmentId: string, files: FiledEvidence[]):
       logger.warn('Analysis after claimant documents failed', { assessmentId, error: error?.message }),
     )
 
-  void runCaseRecalculation(assessmentId, 'document_upload').finally(() => {
-    void syncCaseCoachTasks(assessmentId, { trigger: 'document_upload' })
-  })
+  void runCaseRecalculation(assessmentId, 'document_upload').then(async (result) => {
+    if (result) await scheduleCoachTaskSync(assessmentId, 'document_upload')
+  }).catch(() => undefined)
   void syncPlaintiffDocumentRequestStatuses(assessmentId)
   // One timeline entry for the batch rather than one per file, so a claimant
   // sending six photos does not bury the rest of the case history.

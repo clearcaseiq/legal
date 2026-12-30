@@ -54,12 +54,13 @@ export type VersionedUnderwritingInput = {
 
 export async function loadVersionedUnderwritingInput(
   assessmentId: string,
+  db: Pick<typeof prisma, 'assessment'> = prisma,
 ): Promise<VersionedUnderwritingInput | null> {
   const inputCapturedAt = new Date()
   // One relational read keeps the revision, facts, and all prediction inputs
   // together. Loading liability separately could pair a newly saved liability
   // record with the prior assessment revision during a concurrent update.
-  const assessment = await prisma.assessment.findUnique({
+  const assessment = await db.assessment.findUnique({
     where: { id: assessmentId },
     select: {
       id: true,
@@ -98,6 +99,6 @@ export async function loadVersionedUnderwritingInput(
   }
 }
 
-export async function loadUnderwritingInput(assessmentId: string): Promise<UnderwritingInput | null> {
-  return (await loadVersionedUnderwritingInput(assessmentId))?.input ?? null
+export async function loadUnderwritingInput(assessmentId: string, db?: Pick<typeof prisma, 'assessment'>): Promise<UnderwritingInput | null> {
+  return (await loadVersionedUnderwritingInput(assessmentId, db))?.input ?? null
 }

@@ -23,7 +23,7 @@ import {
   shouldAutoProcessEvidence,
   textDocumentMime,
 } from '../lib/evidence-processing'
-import { syncCaseCoachTasks } from '../lib/case-coach-loop'
+import { scheduleCoachTaskSync } from '../lib/case-coach-task-sync'
 import { analyzeImageRelevance, analyzePdfRelevance, analyzeVideoRelevance, type VisionRelevanceResult } from '../lib/evidence-vision'
 import { evidenceCategoriesForListing, syncPlaintiffDocumentRequestStatuses } from '../lib/document-request-status'
 import { recordAssistanceDocumentSubmission } from '../lib/assistance-document-intake'
@@ -643,8 +643,7 @@ router.post('/upload', uploadLimiter, optionalAuthMiddleware, upload.single('fil
         assessmentId,
         files: [{ originalName: evidenceFile.originalName, category: evidenceFile.category }],
       })
-      // Loop: a new document is "new info" — re-run the coach (retention-gated).
-      void syncCaseCoachTasks(assessmentId, { trigger: 'document_upload' })
+      await scheduleCoachTaskSync(assessmentId, 'document_upload')
     }
     res.status(201).json({ ...evidenceFile, vision: visionResult })
   } catch (error: any) {
@@ -857,12 +856,14 @@ router.post('/upload-multiple', uploadLimiter, optionalAuthMiddleware, upload.ar
       }
     }
 
-    if (assessmentId) {
+    if (assessmentId && completedPaths.size > 0) {
       void runAnalysisForAssessment(assessmentId)
-      // Chain the coach after recalculation so it sees evidence merged into facts.
-      void runCaseRecalculation(assessmentId, 'document_upload').finally(() => {
-        void syncCaseCoachTasks(assessmentId, { trigger: 'document_upload' })
-      })
+      // Persist admission before responding. Re-admit after a successful
+      // recalculation so the worker also sees evidence merged into case facts.
+      await scheduleCoachTaskSync(assessmentId, 'document_upload')
+      void runCaseRecalculation(assessmentId, 'document_upload').then(async (result) => {
+        if (result) await scheduleCoachTaskSync(assessmentId, 'document_upload')
+      }).catch(() => undefined)
       // Advance any attorney "Request from client" document requests this batch
       // fulfills so they no longer show as pending on the attorney side (CP-330).
       void syncPlaintiffDocumentRequestStatuses(assessmentId)

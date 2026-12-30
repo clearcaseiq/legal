@@ -60,15 +60,17 @@ export function gapKeysClosedByTitles(titles: string[]): Map<string, string> {
   return closed
 }
 
-export async function gapKeysClosedByCompletedWork(assessmentId: string): Promise<Map<string, string>> {
+export async function gapKeysClosedByCompletedWork(
+  assessmentId: string, db: Pick<typeof prisma, 'caseTask' | 'caseWorkflow'> = prisma,
+): Promise<Map<string, string>> {
   const [tasks, workflow] = await Promise.all([
-    prisma.caseTask
+    db.caseTask
       .findMany({
         where: { assessmentId, mergedIntoId: null, status: 'done' },
         select: { title: true },
       })
       .catch(() => [] as Array<{ title: string }>),
-    (prisma as any).caseWorkflow
+    (db as any).caseWorkflow
       ?.findUnique({
         where: { assessmentId },
         include: {
