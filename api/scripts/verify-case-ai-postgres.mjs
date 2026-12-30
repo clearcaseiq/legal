@@ -61,6 +61,7 @@ try {
   await Promise.race([test(), exited.then(() => { throw new Error('Temporary PostgreSQL exited') })])
   call(process.execPath, [
     '../node_modules/vitest/vitest.mjs', 'run', 'src/lib/case-ai-jobs.test.ts',
+    'src/lib/case-coach-task-sync-queue.test.ts',
   ], { env: { ...process.env, CASE_AI_TEST_DATABASE_URL: `${base}case_ai_test` } })
   if (process.argv.includes('--schema-sync')) {
     // The deploy entrypoint uses db push; the historical migration lock belongs

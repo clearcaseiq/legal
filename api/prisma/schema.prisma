@@ -291,6 +291,7 @@ model Assessment {
   // sync FROM us order and de-duplicate changes. Never decreases.
   revision        Int     @default(0)
   aiJobLanes      CaseAiJobLane[]
+  coachTaskSync   CaseCoachTaskSync?
   // Origin of the most recent authoritative write (web | mobile | rose_ai |
   // attorney | admin | cms_inbound | reconcile | api | system). Provenance used
   // by conflict resolution and surfaced on the change feed.
@@ -6992,4 +6993,18 @@ model CaseAiTokenDebit {
   @@index([tenantId, reservedAt])
   @@index([assessmentId, reservedAt])
   @@map("case_ai_token_debits")
+}
+
+/// Coalesces authorized material events for local, deterministic reconciliation.
+/// The queue stores no case facts, model payloads, or provider credentials.
+model CaseCoachTaskSync {
+  assessmentId String     @id
+  assessment   Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  generation   String
+  attempts     Int        @default(0)
+  availableAt  DateTime   @default(now())
+  failedAt     DateTime?
+
+  @@index([failedAt, availableAt])
+  @@map("case_coach_task_sync")
 }
