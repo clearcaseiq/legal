@@ -4,7 +4,7 @@
  */
 import { useMemo, useState } from 'react'
 import { BadgeCheck, Bot, Loader2, Play } from 'lucide-react'
-import { approveAllLeadTasks, getCaseCoach } from '../../lib/api'
+import { approveAllLeadTasks, runCaseCoach } from '../../lib/api'
 import CaseCoachPanel from './CaseCoachPanel'
 import { isAiTask } from './TaskOriginBadge'
 
@@ -53,7 +53,7 @@ export default function CaseRosePanel({ leadId, tasks, reloadTasks, onGoTasks }:
   const runRose = async () => {
     setRunning(true)
     try {
-      await getCaseCoach(leadId)
+      await runCaseCoach(leadId)
       await reloadTasks()
       setCoachKey((k) => k + 1)
       flash('ok', 'Rose reviewed this case and updated next actions.')

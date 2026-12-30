@@ -419,7 +419,7 @@ export function isDemandAutodraftEnabled(): boolean {
  *
  * Drafts once and only once. The cheap `count` below just avoids a pointless
  * LLM call; the guarantee comes from the unique `autoDraftKey`, because this
- * function runs concurrently (per evidence upload, on case open, and on the
+ * function runs concurrently (per evidence upload, on manual refresh, and on the
  * sweep) with an LLM round-trip in the middle, so a read-then-write check would
  * let several runs all see zero letters and all insert one. A losing race is a
  * no-op: no second letter, and no second review notification.
@@ -431,7 +431,7 @@ export function isDemandAutodraftEnabled(): boolean {
  * so nothing Rose wrote can be finalized until a person has read it.
  */
 /**
- * Uploads, case opens and the sweep can all reach the auto-draft at once, and
+ * Uploads, manual refreshes and the sweep can all reach the auto-draft at once, and
  * each would pay for a full narration before the unique key discards all but
  * one. Concurrent calls in this process share one attempt; across instances the
  * generation lease admits one, and a case whose draft came back unusable waits
@@ -654,16 +654,7 @@ export async function syncCaseCoachTasks(
     logger.warn('Case stage sync failed', { assessmentId, error: e?.message })
   }
 
-  // Richer workflow patches when open gaps drift (debounced). Fail-safe.
-  try {
-    const { maybeReadaptWorkflowOnGapChange } = await import('./workflow-adapt')
-    await maybeReadaptWorkflowOnGapChange({
-      assessmentId,
-      trigger: opts?.trigger || 'coach_sync',
-    })
-  } catch (e: any) {
-    logger.warn('Workflow gap-change adapt failed', { assessmentId, error: e?.message })
-  }
-
+  // Provider work is admitted by authorized case-event handlers. System
+  // sweeps and actorless reconciliation must not infer an egress principal.
   return coach
 }

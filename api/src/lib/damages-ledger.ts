@@ -119,8 +119,8 @@ function emptySummary(measure: MedicalSpecialsMeasure = 'billed'): DamagesSummar
 }
 
 /** The measure the case has chosen for past medical specials. */
-export async function caseMedicalMeasure(assessmentId: string): Promise<MedicalSpecialsMeasure> {
-  const row = await prisma.assessment
+export async function caseMedicalMeasure(assessmentId: string, db: Pick<typeof prisma, 'assessment'> = prisma): Promise<MedicalSpecialsMeasure> {
+  const row = await db.assessment
     .findUnique({ where: { id: assessmentId }, select: { facts: true } })
     .catch(() => null)
   if (!row?.facts) return 'billed'
@@ -132,10 +132,10 @@ export async function caseMedicalMeasure(assessmentId: string): Promise<MedicalS
 }
 
 /** Aggregate the ledger for one case. */
-export async function summarizeDamages(assessmentId: string): Promise<DamagesSummary> {
+export async function summarizeDamages(assessmentId: string, db: Pick<typeof prisma, 'assessment' | 'damageItem'> = prisma): Promise<DamagesSummary> {
   const [items, measure] = await Promise.all([
-    (prisma as any).damageItem.findMany({ where: { assessmentId } }).catch(() => [] as any[]),
-    caseMedicalMeasure(assessmentId),
+    (db as any).damageItem.findMany({ where: { assessmentId } }).catch(() => [] as any[]),
+    caseMedicalMeasure(assessmentId, db),
   ])
   return summarizeDamageItems(items as any[], measure)
 }

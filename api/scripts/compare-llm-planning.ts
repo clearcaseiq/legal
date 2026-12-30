@@ -11,12 +11,14 @@
  * apply-rate via applyWorkflowAdaptPlan, latency, and rough token cost.
  *
  * Usage (from api/):
+ *   npx tsx scripts/compare-llm-planning.ts --dry-run  # no provider calls
  *   npx tsx scripts/compare-llm-planning.ts
  *   npx tsx scripts/compare-llm-planning.ts --out ../tmp/llm-planning-bakeoff.json
  *   npx tsx scripts/compare-llm-planning.ts --providers openai,claude
  *
  * Requires at least one provider key. Set ANTHROPIC_API_KEY to include Claude.
  */
+import assert from 'node:assert/strict'
 import fs from 'fs'
 import path from 'path'
 import OpenAI from 'openai'
@@ -24,12 +26,9 @@ import { ENV } from '../src/env'
 import {
   applyWorkflowAdaptPlan,
   buildAdaptPrompt,
-  type AdaptOp,
-  type AdaptPlan,
-  type WorkflowItemDraft,
+  parseAdaptPlan,
 } from '../src/lib/workflow-adapt'
-import { toGapKeysOnlyCaseIntelligence } from '../src/lib/llm-prompt-sanitize'
-import type { CaseIntelligence } from '../src/lib/case-intelligence'
+import { wireChoices, type ReviewChoice } from '../src/lib/workflow-policy'
 
 type ProviderId = 'openai' | 'claude' | 'baichuan' | 'deepseek'
 
@@ -161,257 +160,40 @@ async function completeAnthropic(params: {
   }
 }
 
-function standardSteps(): WorkflowItemDraft[] {
-  return [
-    {
-      phaseName: 'Intake & Setup',
-      phaseOrder: 0,
-      stageName: 'Case Opening',
-      stageOrder: 0,
-      title: 'Open matter & run conflict check',
-      description: null,
-      stepType: 'task',
-      aiSignal: null,
-      assigneeRole: 'case_manager',
-      assignedFirmMemberId: null,
-      dueOffsetDays: 0,
-      dueDate: null,
-      required: true,
-      templateId: null,
-      sortOrder: 0,
-    },
-    {
-      phaseName: 'Intake & Setup',
-      phaseOrder: 0,
-      stageName: 'Case Opening',
-      stageOrder: 0,
-      title: 'Send retainer to client',
-      description: null,
-      stepType: 'document',
-      aiSignal: null,
-      assigneeRole: 'attorney',
-      assignedFirmMemberId: null,
-      dueOffsetDays: 1,
-      dueDate: null,
-      required: true,
-      templateId: null,
-      sortOrder: 1,
-    },
-    {
-      phaseName: 'Intake & Setup',
-      phaseOrder: 0,
-      stageName: 'Case Opening',
-      stageOrder: 0,
-      title: 'Confirm signed representation agreement',
-      description: null,
-      stepType: 'document',
-      aiSignal: null,
-      assigneeRole: 'attorney',
-      assignedFirmMemberId: null,
-      dueOffsetDays: 2,
-      dueDate: null,
-      required: true,
-      templateId: null,
-      sortOrder: 2,
-    },
-    {
-      phaseName: 'Intake & Setup',
-      phaseOrder: 0,
-      stageName: 'Case Opening',
-      stageOrder: 0,
-      title: 'Send client welcome packet',
-      description: null,
-      stepType: 'task',
-      aiSignal: null,
-      assigneeRole: 'intake_specialist',
-      assignedFirmMemberId: null,
-      dueOffsetDays: 3,
-      dueDate: null,
-      required: false,
-      templateId: null,
-      sortOrder: 3,
-    },
-    {
-      phaseName: 'Intake & Setup',
-      phaseOrder: 0,
-      stageName: 'Records & Claims',
-      stageOrder: 1,
-      title: 'Request police / incident report',
-      description: null,
-      stepType: 'task',
-      aiSignal: null,
-      assigneeRole: 'paralegal',
-      assignedFirmMemberId: null,
-      dueOffsetDays: 3,
-      dueDate: null,
-      required: false,
-      templateId: null,
-      sortOrder: 0,
-    },
-    {
-      phaseName: 'Intake & Setup',
-      phaseOrder: 0,
-      stageName: 'Records & Claims',
-      stageOrder: 1,
-      title: 'Open insurance claims (liability + UM/UIM)',
-      description: null,
-      stepType: 'task',
-      aiSignal: null,
-      assigneeRole: 'case_manager',
-      assignedFirmMemberId: null,
-      dueOffsetDays: 5,
-      dueDate: null,
-      required: true,
-      templateId: null,
-      sortOrder: 1,
-    },
-    {
-      phaseName: 'Treatment & Investigation',
-      phaseOrder: 1,
-      stageName: 'Evidence & Records',
-      stageOrder: 2,
-      title: 'All medical records & bills received',
-      description: null,
-      stepType: 'ai_milestone',
-      aiSignal: 'documents_complete',
-      assigneeRole: null,
-      assignedFirmMemberId: null,
-      dueOffsetDays: null,
-      dueDate: null,
-      required: false,
-      templateId: null,
-      sortOrder: 0,
-    },
-  ]
-}
-
-function fixtureIntel(partial: {
-  id: string
-  claimType: string
-  gapKeys: string[]
-  known?: Array<{ key: string; label: string; value: string }>
-}): { id: string; intel: CaseIntelligence; expectHints: string[] } {
-  const gaps = partial.gapKeys.map((key) => ({
-    key,
-    label: key,
-    category: key.includes('medical') || key.includes('hipaa') ? 'medical' : 'evidence',
-    severity: 4,
-    valueImpact: 'high' as const,
-    rationale: 'synthetic',
-    actions: [] as any[],
-    resolved: false,
-  }))
-  const raw = {
-    assessmentId: `bakeoff_${partial.id}`,
-    claimType: partial.claimType,
-    claimTypeKey: partial.claimType,
-    generatedAt: new Date().toISOString(),
-    modelVersion: 'bakeoff',
-    summary: {
-      severity: { label: 'moderate', score: 50 },
-      estimatedValue: { low: 0, expected: 0, high: 0 },
-      attorneyInterest: 0.5,
-      liability: { grade: 'B', score: 70 },
-      caseStrength: 60,
-      sol: { daysRemaining: 600, expiresAt: null, status: 'ok' },
-      medical: '',
-      evidence: '',
-      documentation: { score: 40, grade: 'C' },
-      economic: { medicalBills: 0, futureMedical: 0, lostWages: 0 },
-    },
-    known: partial.known || [
-      { key: 'claim_type', label: 'Case type', value: partial.claimType },
-      { key: 'venue', label: 'Venue', value: 'Los Angeles, CA' },
-      { key: 'evidence', label: 'Evidence on file', value: 'None uploaded yet' },
-      { key: 'sol', label: 'SOL remaining', value: '600 days' },
-    ],
-    gaps,
-    narrative: 'SHOULD_NOT_APPEAR_IN_KEYS_ONLY cervical herniation MRI',
-  } as CaseIntelligence
-
-  const intel = toGapKeysOnlyCaseIntelligence(raw)
-  const expectHints: string[] = []
-  if (partial.gapKeys.some((k) => /hipaa/i.test(k))) expectHints.push('add_hipaa')
-  if (partial.gapKeys.some((k) => /police/i.test(k))) expectHints.push('keep_or_touch_police')
-  if (partial.gapKeys.some((k) => /um_uim|insurance/i.test(k))) expectHints.push('insurance_claim')
-  return { id: partial.id, intel, expectHints }
-}
-
 const FIXTURES = [
-  fixtureIntel({
+  {
     id: 'auto_day1_hipaa',
-    claimType: 'auto',
     gapKeys: ['gap_hipaa_auth', 'gap_medical_records', 'gap_police_report'],
-  }),
-  fixtureIntel({
+  },
+  {
     id: 'auto_no_police',
-    claimType: 'auto',
     gapKeys: ['gap_medical_records', 'gap_um_uim', 'gap_hipaa_auth'],
-    known: [
-      { key: 'claim_type', label: 'Case type', value: 'auto' },
-      { key: 'venue', label: 'Venue', value: 'Orange County, CA' },
-      { key: 'evidence', label: 'Evidence on file', value: 'Photos' },
-      { key: 'um_uim', label: 'UM/UIM', value: 'Available' },
-      { key: 'sol', label: 'SOL remaining', value: '500 days' },
-    ],
-  }),
-  fixtureIntel({
+  },
+  {
     id: 'premises_records',
-    claimType: 'premises',
     gapKeys: ['gap_medical_records', 'gap_photos', 'gap_hipaa_auth'],
-  }),
+  },
 ]
 
-function sanitizeOps(raw: unknown): AdaptOp[] {
-  if (!Array.isArray(raw)) return []
-  const out: AdaptOp[] = []
-  for (const item of raw) {
-    const op = String((item as any)?.op || '').toLowerCase()
-    if (op === 'skip' && (item as any).matchTitle) {
-      out.push({ op: 'skip', matchTitle: String((item as any).matchTitle), reason: (item as any).reason })
-    } else if (op === 'add' && ((item as any).step?.title || (item as any).title)) {
-      out.push({
-        op: 'add',
-        afterTitle: (item as any).afterTitle ?? null,
-        step: {
-          title: String((item as any).step?.title || (item as any).title),
-          description: (item as any).step?.description,
-          stepType: (item as any).step?.stepType || 'task',
-          assigneeRole: (item as any).step?.assigneeRole,
-          dueOffsetDays: (item as any).step?.dueOffsetDays,
-          required: Boolean((item as any).step?.required),
-        },
-        reason: (item as any).reason,
-      })
-    } else if (op === 'rename' && (item as any).matchTitle && (item as any).title) {
-      out.push({
-        op: 'rename',
-        matchTitle: String((item as any).matchTitle),
-        title: String((item as any).title),
-        description: (item as any).description,
-        reason: (item as any).reason,
-      })
-    } else if (op === 'reschedule' && (item as any).matchTitle != null) {
-      out.push({
-        op: 'reschedule',
-        matchTitle: String((item as any).matchTitle),
-        dueOffsetDays: Number((item as any).dueOffsetDays) || 0,
-        reason: (item as any).reason,
-      })
-    }
-  }
-  return out
+function eligibleChoices(fixture: (typeof FIXTURES)[number]) {
+  const choices: ReviewChoice[] = [
+    { stepId: 'synthetic-evidence-1', sourceRef: 'missing_police_report' },
+    { stepId: 'synthetic-evidence-2', sourceRef: 'missing_scene_photos' },
+  ]
+  return choices.filter(({ sourceRef }) => fixture.gapKeys.some((key) =>
+    sourceRef === 'missing_scene_photos' ? key === 'gap_photos' : key === 'gap_police_report',
+  ))
 }
 
 async function runOne(params: {
   spec: ProviderSpec
-  fixture: (typeof FIXTURES)[0]
+  fixture: (typeof FIXTURES)[number]
 }): Promise<ProviderRun> {
   const { spec } = params
-  const steps = standardSteps()
-  const userPrompt = buildAdaptPrompt(params.fixture.intel as any, steps)
+  const eligible = eligibleChoices(params.fixture)
+  const userPrompt = buildAdaptPrompt(eligible, 2)
   const system =
-    'You are a senior PI case manager. Always respond with valid JSON as specified. Never fabricate facts. Prefer minimal, high-value patches over large rewrites.'
+    'Select only from the supplied fixed review choices. Return valid JSON as specified. Do not write prose or modify workflow steps.'
   const messages = spec.mergeSystemIntoUser
     ? [{ role: 'user' as const, content: `${system}\n\n${userPrompt}` }]
     : [
@@ -468,32 +250,27 @@ async function runOne(params: {
 
     const latencyMs = Date.now() - started
     let jsonParsed = false
-    let plan: AdaptPlan = { rationale: '', ops: [] }
+    let response: unknown
     let parseError: string | undefined
     try {
       const cleaned = extractJsonText(text)
-      const parsed = JSON.parse(cleaned)
-      plan = {
-        rationale: String(parsed.rationale || ''),
-        ops: sanitizeOps(parsed.ops),
-      }
+      response = JSON.parse(cleaned)
       jsonParsed = true
     } catch (e: any) {
       jsonParsed = false
       parseError = e?.message || 'json_parse_failed'
     }
-    const applied = jsonParsed
-      ? applyWorkflowAdaptPlan(steps, plan, new Date('2026-01-01T00:00:00.000Z'))
-      : { applied: [], rejected: [], rationale: '', items: steps }
+    const plan = jsonParsed ? parseAdaptPlan(response, eligible) : null
+    const applied = plan ? applyWorkflowAdaptPlan(plan, eligible, 2) : null
 
     return {
       provider: spec.id,
       model: spec.model,
       fixtureId: params.fixture.id,
-      ok: jsonParsed,
-      error: jsonParsed
+      ok: !!applied,
+      error: applied
         ? undefined
-        : parseError ||
+        : (jsonParsed ? 'invalid_proposal' : parseError) ||
           `finish=${finishReason || '?'} contentLen=${text.length} reasoningTokens=${reasoningTokens ?? '?'}`,
       latencyMs,
       promptTokens,
@@ -504,13 +281,11 @@ async function runOne(params: {
           ? estimateCost(spec.model, promptTokens, completionTokens)
           : undefined,
       jsonParsed,
-      opCount: plan.ops.length,
-      appliedCount: applied.applied.length,
-      rejectedCount: applied.rejected.length,
-      rejectedReasons: applied.rejected.map((r) => r.reason),
-      ops: plan.ops.map((o) => o.op),
-      rationale: plan.rationale.slice(0, 240),
-      rawPreview: text.slice(0, 200),
+      opCount: plan?.ops.length ?? 0,
+      appliedCount: applied?.ops.length ?? 0,
+      rejectedCount: applied ? 0 : (plan?.ops.length || Number(jsonParsed)),
+      rejectedReasons: jsonParsed && !applied ? ['invalid_proposal'] : [],
+      ops: applied?.ops.map((o) => o.actionCode) ?? [],
     }
   } catch (e: any) {
     return {
@@ -618,6 +393,21 @@ function resolveProviders(filter?: Set<string>): ProviderSpec[] {
 }
 
 async function main() {
+  if (process.argv.includes('--dry-run')) {
+    for (const fixture of FIXTURES) {
+      const eligible = eligibleChoices(fixture)
+      const prompt = buildAdaptPrompt(eligible, 2)
+      const anonymous = wireChoices(eligible)
+      assert.deepEqual(JSON.parse(prompt).choices, anonymous)
+      assert.ok(eligible.every(({ stepId }) => !prompt.includes(stepId)))
+      const response = { ops: anonymous.map((choice) => ({ ...choice, actionCode: 'review_evidence_availability' })) }
+      const applied = applyWorkflowAdaptPlan(parseAdaptPlan(response, eligible), eligible, 2)
+      assert.equal(applied?.ops.length, eligible.length)
+    }
+    console.log(JSON.stringify({ fixtures: FIXTURES.length, providerCalls: 0 }))
+    return
+  }
+
   const outIdx = process.argv.indexOf('--out')
   const outPath =
     outIdx >= 0 && process.argv[outIdx + 1]

@@ -14,6 +14,7 @@
  */
 import { prisma } from './prisma'
 import { logger } from './logger'
+import type { WorkflowControlClass } from './workflow-policy'
 
 type BlueprintStep = {
   title: string
@@ -23,6 +24,7 @@ type BlueprintStep = {
   assigneeRole?: string
   dueOffsetDays?: number | null
   required?: boolean
+  controlClass?: WorkflowControlClass
 }
 
 type BlueprintStage = { name: string; steps: BlueprintStep[] }
@@ -46,18 +48,18 @@ export const DEFAULT_PI_WORKFLOW: {
         {
           name: 'Case Opening',
           steps: [
-            { title: 'Open matter & run conflict check', stepType: 'task', assigneeRole: 'case_manager', dueOffsetDays: 0, required: true },
-            { title: 'Send retainer to client', stepType: 'document', assigneeRole: 'attorney', dueOffsetDays: 1, required: true },
-            { title: 'Confirm signed representation agreement', stepType: 'document', assigneeRole: 'attorney', dueOffsetDays: 2, required: true },
+            { title: 'Open matter & run conflict check', stepType: 'task', assigneeRole: 'case_manager', dueOffsetDays: 0, required: true, controlClass: 'conflict' },
+            { title: 'Send retainer to client', stepType: 'document', assigneeRole: 'attorney', dueOffsetDays: 1, required: true, controlClass: 'retainer' },
+            { title: 'Confirm signed representation agreement', stepType: 'document', assigneeRole: 'attorney', dueOffsetDays: 2, required: true, controlClass: 'retainer' },
             { title: 'Send client welcome packet', stepType: 'task', assigneeRole: 'intake_specialist', dueOffsetDays: 3 },
           ],
         },
         {
           name: 'Records & Claims',
           steps: [
-            { title: 'Request police / incident report', stepType: 'task', assigneeRole: 'paralegal', dueOffsetDays: 3 },
-            { title: 'Send letters of representation to providers', stepType: 'task', assigneeRole: 'paralegal', dueOffsetDays: 5 },
-            { title: 'Open insurance claims (liability + UM/UIM)', stepType: 'task', assigneeRole: 'case_manager', dueOffsetDays: 5, required: true },
+            { title: 'Request police / incident report', stepType: 'task', assigneeRole: 'paralegal', dueOffsetDays: 3, controlClass: 'evidence_police_report' },
+            { title: 'Send letters of representation to providers', stepType: 'task', assigneeRole: 'paralegal', dueOffsetDays: 5, controlClass: 'legal' },
+            { title: 'Open insurance claims (liability + UM/UIM)', stepType: 'task', assigneeRole: 'case_manager', dueOffsetDays: 5, required: true, controlClass: 'prerequisite' },
           ],
         },
       ],
@@ -76,7 +78,7 @@ export const DEFAULT_PI_WORKFLOW: {
         {
           name: 'Evidence & Records',
           steps: [
-            { title: 'Gather photos, witness statements & scene evidence', stepType: 'task', assigneeRole: 'paralegal', dueOffsetDays: 14 },
+            { title: 'Gather photos, witness statements & scene evidence', stepType: 'task', assigneeRole: 'paralegal', dueOffsetDays: 14, controlClass: 'evidence_scene_photos' },
             { title: 'All medical records & bills received', stepType: 'ai_milestone', aiSignal: 'documents_complete', dueOffsetDays: null },
           ],
         },
@@ -89,9 +91,9 @@ export const DEFAULT_PI_WORKFLOW: {
         {
           name: 'Demand Package',
           steps: [
-            { title: 'Compile special damages summary', stepType: 'task', assigneeRole: 'paralegal', dueOffsetDays: 55 },
-            { title: 'Draft demand letter', stepType: 'task', assigneeRole: 'attorney', dueOffsetDays: 60, required: true },
-            { title: 'Attorney review & approve demand', stepType: 'milestone', assigneeRole: 'attorney', dueOffsetDays: 63, required: true },
+            { title: 'Compile special damages summary', stepType: 'task', assigneeRole: 'paralegal', dueOffsetDays: 55, controlClass: 'billing' },
+            { title: 'Draft demand letter', stepType: 'task', assigneeRole: 'attorney', dueOffsetDays: 60, required: true, controlClass: 'attorney_controlled' },
+            { title: 'Attorney review & approve demand', stepType: 'milestone', assigneeRole: 'attorney', dueOffsetDays: 63, required: true, controlClass: 'approval' },
             { title: 'Demand sent to carrier', stepType: 'ai_milestone', aiSignal: 'demand_sent', dueOffsetDays: null },
           ],
         },
@@ -107,7 +109,7 @@ export const DEFAULT_PI_WORKFLOW: {
             { title: 'Adjuster offer received', stepType: 'ai_milestone', aiSignal: 'offer_received', dueOffsetDays: null },
             { title: 'Evaluate offer vs. case value', stepType: 'task', assigneeRole: 'attorney', dueOffsetDays: 75 },
             { title: 'Counter & negotiate', stepType: 'task', assigneeRole: 'attorney', dueOffsetDays: 80 },
-            { title: 'Client approval of settlement terms', stepType: 'milestone', assigneeRole: 'case_manager', dueOffsetDays: 85, required: true },
+            { title: 'Client approval of settlement terms', stepType: 'milestone', assigneeRole: 'case_manager', dueOffsetDays: 85, required: true, controlClass: 'approval' },
           ],
         },
       ],
@@ -182,6 +184,7 @@ export async function ensureDefaultFirmWorkflow(
                 assigneeRole: step.assigneeRole || null,
                 dueOffsetDays: step.dueOffsetDays ?? null,
                 required: Boolean(step.required),
+                controlClass: step.controlClass ?? 'unclassified',
                 sortOrder: ti,
               })),
             },

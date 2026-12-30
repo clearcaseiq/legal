@@ -3691,6 +3691,11 @@ export async function getCaseCoach(leadId: string): Promise<CaseCoach> {
   return data.coach
 }
 
+export async function runCaseCoach(leadId: string): Promise<CaseCoach> {
+  const { data } = await api.post<{ coach: CaseCoach }>(`/v1/attorney-dashboard/leads/${leadId}/coach/run`)
+  return data.coach
+}
+
 export async function runCaseCoachAction(
   leadId: string,
   payload: { title: string; action: CaseIntelligenceGapAction; priority?: CoachPriority; requestedDoc?: string },
@@ -9566,6 +9571,7 @@ export interface CaseWorkflowStep {
   completedAt: string | null
   /** CaseTask linked via wfitem:<stepId> — day-to-day work lives on Tasks. */
   linkedTaskId: string | null
+  reviewSuggestions?: Array<{ id: string; title: string; description: string; reviewOnly: true }>
 }
 
 export interface CaseWorkflowStage {

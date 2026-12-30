@@ -10,6 +10,7 @@
  * Idempotent: a case can only have one workflow (CaseWorkflow.assessmentId is
  * unique), so re-invoking is a no-op once applied.
  */
+import { randomUUID } from 'node:crypto'
 import { prisma } from './prisma'
 import { logger } from './logger'
 import {
@@ -24,7 +25,13 @@ import {
   syncWorkflowStepTasks,
   WORKFLOW_ITEM_TASK_PREFIX,
 } from './workflow-step-tasks'
-import { adaptWorkflowDraftForCase, type WorkflowItemDraft } from './workflow-adapt'
+import {
+  fixedReviewCopy,
+  reviewChoices,
+  REVIEW_SOURCES,
+  WORKFLOW_POLICY_VERSION,
+  type WorkflowItemDraft,
+} from './workflow-policy'
 import { isManualIntakeCase } from './attorney-case-origin'
 import { resolveTaskWorkKey } from './task-identity'
 
@@ -156,6 +163,10 @@ export async function applyFirmWorkflowToCase(params: {
       if (!evaluateStepCondition(step, conditionCtx)) continue
       if (!keepStep(step.title)) continue
       draftItems.push({
+        id: randomUUID(),
+        sourceWorkflowStepId: step.id || null,
+        controlClass: step.controlClass || 'unclassified',
+        prerequisiteStepIds: step.prerequisiteStepIds ?? [],
         phaseName: group.phaseName,
         phaseOrder: group.phaseOrder,
         stageName: group.stage.name,
@@ -180,31 +191,15 @@ export async function applyFirmWorkflowToCase(params: {
     stageOrder++
   }
 
-  // Optional GPT planning layer: patch the blueprint snapshot for this case.
-  // Fail-safe — on any error/skip we keep the deterministic draft.
-  const adapted = await adaptWorkflowDraftForCase({
-    assessmentId,
-    items: draftItems,
-    startDate: start,
-  }).catch((e: any) => {
-    logger.warn('Workflow AI adapt failed; using blueprint snapshot', {
-      assessmentId,
-      error: e?.message || String(e),
-    })
-    return {
-      items: draftItems,
-      adapted: false,
-      rationale: null,
-      aiRunId: null,
-      appliedCount: 0,
-    }
-  })
-  const items = adapted.items
-    .filter((it) => keepStep(it.title))
-    .map(({ id: _id, status: _status, custom, ...rest }) => ({
-      ...rest,
-      custom: Boolean(custom),
-    }))
+  // Initial creation is deterministic. Review planning only uses persisted
+  // step IDs and a fresh, authorized case revision.
+  const caseIdBySourceId = new Map(draftItems.map((it) => [it.sourceWorkflowStepId, it.id]))
+  const items = draftItems.map((it) => ({
+    ...it,
+    // Preserve missing (e.g. conditional) edges as unavailable. Never turn
+    // a missing prerequisite into permission to recommend downstream work.
+    prerequisiteStepIds: it.prerequisiteStepIds?.map((id) => caseIdBySourceId.get(id) ?? `unavailable:${id}`),
+  }))
 
   try {
     const created = await (prisma as any).caseWorkflow.create({
@@ -217,9 +212,6 @@ export async function applyFirmWorkflowToCase(params: {
         startDate: start,
         appliedById: params.appliedById || null,
         appliedAt: new Date(),
-        aiAdaptedAt: adapted.adapted ? new Date() : null,
-        aiAdaptRationale: adapted.rationale,
-        aiAdaptRunId: adapted.aiRunId,
         items: { create: items },
       },
     })
@@ -227,8 +219,6 @@ export async function applyFirmWorkflowToCase(params: {
       assessmentId,
       workflowId: workflow.id,
       itemCount: items.length,
-      aiAdapted: adapted.adapted,
-      aiAdaptOps: adapted.appliedCount,
     })
     // Surface required / active-stage steps on the Tasks tab immediately.
     await syncWorkflowStepTasks(assessmentId).catch((e: any) => {
@@ -257,6 +247,45 @@ export async function serializeCaseWorkflow(cw: any) {
     (a: any, b: any) =>
       (a.phaseOrder ?? 0) - (b.phaseOrder ?? 0) || a.stageOrder - b.stageOrder || a.sortOrder - b.sortOrder
   )
+
+  // Detached suggestions never participate in progress or task reconciliation.
+  // Suppress stale entries when their anchor changes or its stage closes.
+  const reviewByStepId = new Map<string, Array<NonNullable<ReturnType<typeof fixedReviewCopy>> & {
+    id: string; actionCode: string; sourceRef: string
+  }>>()
+  const currentReviewChoices = reviewChoices(items, new Set(['missing_police_report', 'missing_scene_photos']))
+  if (currentReviewChoices.length) {
+    const suggestions = await prisma.workflowReviewSuggestion.findMany({
+      where: {
+        stepId: { in: currentReviewChoices.map((choice) => choice.stepId) },
+        policyVersion: WORKFLOW_POLICY_VERSION,
+      },
+      orderBy: { id: 'asc' },
+    })
+    const categories = [...new Set(Object.values(REVIEW_SOURCES).flatMap((source) => [...source.categories]))]
+    const verifiedEvidence = suggestions.length && cw.assessmentId
+      ? await prisma.evidenceFile.findMany({
+        where: {
+          assessmentId: cw.assessmentId, isVerified: true,
+          OR: [{ category: { in: categories } }, { subcategory: { in: categories } }],
+        },
+        select: { category: true, subcategory: true },
+      }) : []
+    const verified = new Set(verifiedEvidence.flatMap((file) => [file.category, file.subcategory]))
+    const byId = new Map<string, WorkflowItemDraft>(items.map((it: WorkflowItemDraft) => [it.id!, it]))
+    for (const suggestion of suggestions) {
+      const step = byId.get(suggestion.stepId)
+      if (step?.updatedAt?.getTime() !== suggestion.stepRevision.getTime()) continue
+      if (!currentReviewChoices.some((c) => c.stepId === suggestion.stepId && c.sourceRef === suggestion.sourceRef)) continue
+      const source = REVIEW_SOURCES[suggestion.sourceRef as keyof typeof REVIEW_SOURCES]
+      if (source?.categories.some((category) => verified.has(category))) continue
+      const copy = fixedReviewCopy(suggestion.actionCode, suggestion.sourceRef)
+      if (!copy) continue
+      const reviews = reviewByStepId.get(suggestion.stepId) ?? []
+      reviews.push({ ...copy, id: suggestion.id, actionCode: suggestion.actionCode, sourceRef: suggestion.sourceRef })
+      reviewByStepId.set(suggestion.stepId, reviews)
+    }
+  }
 
   // Derive AI-milestone statuses once if any ai_milestone steps are present.
   const hasAi = items.some((i: any) => i.stepType === 'ai_milestone' && i.aiSignal)
@@ -348,6 +377,7 @@ export async function serializeCaseWorkflow(cw: any) {
       status: aiStatusFor(it),
       completedAt: it.completedAt,
       linkedTaskId: linkedTaskByItemId.get(it.id) || it.sourceTaskId || null,
+      reviewSuggestions: reviewByStepId.get(it.id) ?? [],
     })
   }
 
@@ -404,7 +434,8 @@ export async function serializeCaseWorkflow(cw: any) {
     appliedAt: cw.appliedAt,
     status: cw.status,
     aiAdaptedAt: cw.aiAdaptedAt || null,
-    aiAdaptRationale: cw.aiAdaptRationale || null,
+    // Historical model prose may contain case details. Do not serve it to clients.
+    aiAdaptRationale: null,
     totalSteps: total,
     completedSteps: done,
     currentPhaseOrder,
