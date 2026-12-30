@@ -2838,7 +2838,16 @@ export async function getFirmActivity(): Promise<{ mentions: ActivityItem[]; dis
 
 // ---- Workflow + referrals --------------------------------------------------------
 
-export type WorkflowStep = { id: string; title: string; status: 'pending' | 'done' | 'skipped'; assignedName: string | null; dueDate: string | null; required: boolean; readOnly?: boolean }
+export type WorkflowStep = {
+  id: string
+  title: string
+  status: 'pending' | 'done' | 'skipped'
+  assignedName: string | null
+  dueDate: string | null
+  required: boolean
+  readOnly?: boolean
+  reviewSuggestions?: Array<{ id: string; title: string; description: string; reviewOnly: true }>
+}
 
 export type CaseWorkflow = {
   id: string

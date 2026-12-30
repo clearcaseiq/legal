@@ -166,8 +166,8 @@ function toView(record: any | null): LiabilityView {
 }
 
 /** Read the case's liability record (defaults when none exists yet). */
-export async function getLiabilityRecord(assessmentId: string): Promise<LiabilityView> {
-  const record = await (prisma as any).liabilityRecord
+export async function getLiabilityRecord(assessmentId: string, db: Pick<typeof prisma, 'liabilityRecord'> = prisma): Promise<LiabilityView> {
+  const record = await (db as any).liabilityRecord
     .findUnique({ where: { assessmentId } })
     .catch(() => null)
   return toView(record)

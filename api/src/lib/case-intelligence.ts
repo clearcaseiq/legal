@@ -715,8 +715,13 @@ export function applyCompletedWork(gaps: CaseGap[], closedByWork: Map<string, st
     .sort((a, b) => (a.resolved ? 1 : 0) - (b.resolved ? 1 : 0))
 }
 
-export async function buildCaseIntelligence(assessmentId: string): Promise<CaseIntelligence | null> {
-  const assessment = await prisma.assessment.findUnique({
+export type CaseIntelligenceLoadOptions =
+  | { readOnly?: boolean; db?: undefined }
+  | { readOnly: true; db: Pick<typeof prisma, 'assessment' | 'damageItem' | 'liabilityRecord' | 'caseTask' | 'caseWorkflow' | 'caseWorkflowItem' | 'evidenceFile'> }
+
+export async function buildCaseIntelligence(assessmentId: string, options: CaseIntelligenceLoadOptions = {}): Promise<CaseIntelligence | null> {
+  const db = options.db ?? prisma
+  const assessment = await db.assessment.findUnique({
     where: { id: assessmentId },
     include: {
       insuranceDetails: { where: { archivedAt: null } },
@@ -725,10 +730,10 @@ export async function buildCaseIntelligence(assessmentId: string): Promise<CaseI
   })
   if (!assessment) return null
 
-  // Fold all Intelligent Question answers (liability, medical, damages,
-  // insurance, AI free-text) into facts before underwriting so Overview moves.
-  await syncAllQuestionAnswersToCaseFacts(assessmentId).catch(() => undefined)
-  const input = await loadUnderwritingInput(assessmentId)
+  // Save handlers write answers through. Legacy reconciliation is opt-out for
+  // callers that must be strictly read-only (e.g. the Rose recommendation GET).
+  if (!options.readOnly) await syncAllQuestionAnswersToCaseFacts(assessmentId).catch(() => undefined)
+  const input = await loadUnderwritingInput(assessmentId, db)
   if (!input) return null
   const facts = input.facts
   const insuranceDetails = (assessment as any).insuranceDetails || []
@@ -737,8 +742,8 @@ export async function buildCaseIntelligence(assessmentId: string): Promise<CaseI
   let underwriting
   try {
     underwriting = underwriteCase(input)
-  } catch (error: any) {
-    logger.warn('Underwriting failed while building case intelligence', { assessmentId, error: error?.message })
+  } catch {
+    logger.warn('Underwriting failed while building case intelligence', { reason: 'underwriting_unavailable' })
     return null
   }
 
@@ -847,9 +852,9 @@ export async function buildCaseIntelligence(assessmentId: string): Promise<CaseI
 
   // Structured ledgers (Phase B). Best-effort — never block intelligence on them.
   const [damagesSummary, liabilityView, closedByWork] = await Promise.all([
-    summarizeDamages(assessmentId).catch(() => null),
-    getLiabilityRecord(assessmentId).catch(() => null),
-    gapKeysClosedByCompletedWork(assessmentId).catch(() => new Map<string, string>()),
+    summarizeDamages(assessmentId, db).catch(() => null),
+    getLiabilityRecord(assessmentId, db).catch(() => null),
+    gapKeysClosedByCompletedWork(assessmentId, db).catch(() => new Map<string, string>()),
   ])
 
   const builtGaps = buildGaps({

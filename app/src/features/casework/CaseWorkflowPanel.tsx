@@ -758,6 +758,16 @@ function StepItem({
           )}
         </div>
         {step.description && <p className="mt-0.5 text-xs text-slate-500">{step.description}</p>}
+        {!!step.reviewSuggestions?.length && (
+          <ul aria-label="Optional AI reviews" className="mt-2 space-y-1">
+            {step.reviewSuggestions.map((suggestion) => (
+              <li key={suggestion.id} className="rounded border border-sky-100 bg-sky-50 px-2 py-1 text-xs text-slate-600">
+                <p className="font-medium">Optional review: {suggestion.title}</p>
+                <p>{suggestion.description}</p>
+              </li>
+            ))}
+          </ul>
+        )}
         {taskDriven && (
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
             {onOpenTask ? (

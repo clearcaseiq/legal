@@ -419,7 +419,7 @@ export function evaluateDemandGate(input: DemandGateInput): DemandGate {
  * Batched because the work queue evaluates a whole caseload at once.
  */
 export async function loadTreatmentCompletionSignals(
-  prisma: PrismaClient,
+  prisma: Pick<PrismaClient, 'caseTask' | 'caseWorkflowItem'>,
   assessmentIds: string[],
 ): Promise<Set<string>> {
   const ids = Array.from(new Set(assessmentIds.filter(Boolean)))
@@ -470,7 +470,7 @@ export async function loadTreatmentCompletionSignals(
 
 /** Single-case convenience wrapper around {@link loadTreatmentCompletionSignals}. */
 export async function hasTreatmentCompletionSignal(
-  prisma: PrismaClient,
+  prisma: Pick<PrismaClient, 'caseTask' | 'caseWorkflowItem'>,
   assessmentId: string,
 ): Promise<boolean> {
   if (!assessmentId) return false

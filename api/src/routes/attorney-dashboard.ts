@@ -220,7 +220,7 @@ import { buildAttorneyWorkQueue } from '../lib/attorney-work-queue'
 import { buildReadinessAutomationPlan, filterPlanForStage } from '../lib/readiness-automation'
 import { exportCaseToConnectionSafe } from '../lib/cms'
 import { applyFirmWorkflowToCase, serializeCaseWorkflow } from '../lib/case-workflow'
-import { adaptExistingCaseWorkflow } from '../lib/workflow-adapt'
+import { readCaseAiCache, scheduleCaseAiEvent } from '../lib/case-ai-lifecycle'
 import {
   closeRelatedOpenTasksForWorkflowItem,
   reconcileWorkflowProgress,
@@ -264,6 +264,7 @@ import {
   syncQuestionTaskProposals,
 } from '../lib/question-task-proposals'
 import { syncCaseCoachTasks, resolveCaseAssignees } from '../lib/case-coach-loop'
+import { buildCaseCoach } from '../lib/case-coach'
 import {
   diffTaskEdits,
   normalizeDismissReason,
@@ -369,7 +370,7 @@ import { askCaseAssistant } from '../services/case-assistant'
 import { buildCaseAssistantContext } from '../lib/case-assistant-context'
 import { isAiCaseManagerEnabled } from '../lib/ai-case-manager-sweep'
 import { syncQuestionTasks, syncSingleQuestionTask } from '../lib/question-tasks'
-import { narrateCaseCoach } from '../services/case-coach-narrator'
+import { applyCachedRoseWording, deterministicCaseCoach, roseWordingInput } from '../services/case-coach-narrator'
 import {
   resolveHourlyRate,
   computeAmount,
@@ -610,6 +611,14 @@ const STAFF_PERMISSION_DENIED = {
 /** Firm the acting user belongs to, whether they reached the case as an attorney or as staff. */
 function actorFirmId(auth: { attorney?: any; firmMember?: any }): string | null {
   return auth.attorney?.lawFirmId ?? auth.firmMember?.lawFirmId ?? null
+}
+
+function caseAiEventScope(req: any, auth: { attorney?: any; firmMember?: any; lead: { assessmentId: string } }) {
+  const tenantId = actorFirmId(auth)
+  const actorUserId = req.user?.id
+  return tenantId && typeof actorUserId === 'string' && actorUserId
+    ? { tenantId, actorUserId, assessmentId: auth.lead.assessmentId }
+    : null
 }
 
 /** Shared fields for an attorney-activity event raised on a lead's case. */
@@ -8918,6 +8927,7 @@ router.post('/leads/:leadId/evidence/:fileId/review', authMiddleware, firmGate('
         .catch((e: any) => logger.warn('Reopen after evidence withdrawn failed', { fileId, error: e?.message }))
     }
 
+    await scheduleCaseAiEvent(caseAiEventScope(req, auth), reviewed ? 'evidence_verified' : 'evidence_withdrawn')
     res.json(updated)
   } catch (error: any) {
     logger.error('Failed to review evidence file', { error: error.message, leadId: req.params.leadId, fileId: req.params.fileId })
@@ -14565,6 +14575,7 @@ router.put('/leads/:leadId/intelligence/questions/answer', authMiddleware, async
       trigger: 'answer_saved',
     })
 
+    await scheduleCaseAiEvent(caseAiEventScope(req, auth), 'answer_saved')
     res.json({
       answer: {
         questionKey: saved.questionKey,
@@ -14840,6 +14851,7 @@ router.post('/leads/:leadId/intelligence/gaps/:gapKey/state', authMiddleware, as
         metadata: JSON.stringify({ gapKey, reason: reason || null, until, byName }),
       },
     })
+    await scheduleCaseAiEvent(caseAiEventScope(req, auth), 'gap_state_changed')
     res.json({ ok: true, gapKey, state, until })
   } catch (error: any) {
     logger.error('Failed to update gap state', { error: error.message })
@@ -14848,30 +14860,43 @@ router.post('/leads/:leadId/intelligence/gaps/:gapKey/state', authMiddleware, as
 })
 
 // ---- AI Case Coach (Phase 2) ----
-// Ranked, per-case "next best action" feed built on the deterministic registry,
-// then narrated by the LLM (fail-safe to deterministic copy).
+// Passive display: no answer backfill, task automation, AI work admission, or provider call.
 router.get('/leads/:leadId/coach', authMiddleware, async (req: any, res) => {
   try {
     const { leadId } = req.params
     const auth = await getAuthorizedLead(req, leadId, { allowFirmMember: true })
     if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
-    const { lead, attorney } = auth
-
-    // One loop iteration: (re)build the coach and auto-assign the top actions as
-    // tasks (retention-gated + idempotent inside syncCaseCoachTasks).
-    const coach = await syncCaseCoachTasks(lead.assessmentId, {
-      attorneyId: attorney?.id,
-      actor: req.user,
-      trigger: 'coach_view',
-    })
+    const coach = await buildCaseCoach(auth.lead.assessmentId, { readOnly: true })
     if (!coach) return res.status(404).json({ error: 'Case data not available yet' })
 
-    const intelligence = await buildCaseIntelligence(lead.assessmentId)
-    const narrated = intelligence ? await narrateCaseCoach(intelligence, coach) : { ...coach, narrationSource: 'deterministic' as const }
-    res.json({ coach: narrated })
+    const cached = await readCaseAiCache(caseAiEventScope(req, auth), 'coach_narrate', roseWordingInput(coach))
+    res.setHeader('Cache-Control', 'no-store')
+    res.json({ coach: applyCachedRoseWording(coach, cached) })
   } catch (error: any) {
     logger.error('Failed to build case coach', { error: error.message })
     res.status(500).json({ error: 'Failed to build case coach' })
+  }
+})
+
+// Explicit refresh retains the original task/review behavior without making a
+// view an automation trigger. Provider work, when registered, uses the queue.
+router.post('/leads/:leadId/coach/run', authMiddleware, async (req: any, res) => {
+  try {
+    const auth = await getAuthorizedLead(req, req.params.leadId, { staffCan: 'manage' })
+    if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
+    if ('assistance' in auth && auth.assistance) return res.status(403).json({ error: 'Not authorized to run the Case Coach' })
+    const coach = await syncCaseCoachTasks(auth.lead.assessmentId, {
+      attorneyId: auth.attorney?.id,
+      actor: req.user,
+      trigger: 'manual',
+    })
+    if (!coach) return res.status(404).json({ error: 'Case data not available yet' })
+    await scheduleCaseAiEvent(caseAiEventScope(req, auth), 'manual')
+    res.setHeader('Cache-Control', 'no-store')
+    res.json({ coach: deterministicCaseCoach(coach) })
+  } catch (error: any) {
+    logger.error('Failed to run the Case Coach', { error: error.message })
+    res.status(500).json({ error: 'Failed to run the Case Coach' })
   }
 })
 
@@ -14998,6 +15023,7 @@ router.post('/leads/:leadId/workflow/apply', authMiddleware, async (req: any, re
     if (!result.created && result.reason === 'no_workflow') {
       return res.status(400).json({ error: 'Your firm has not applied a workflow yet' })
     }
+    if (result.created) await scheduleCaseAiEvent(caseAiEventScope(req, auth), 'workflow_applied')
 
     const cw = await (prisma as any).caseWorkflow.findUnique({
       where: { assessmentId: lead.assessmentId },
@@ -15010,7 +15036,7 @@ router.post('/leads/:leadId/workflow/apply', authMiddleware, async (req: any, re
   }
 })
 
-// Re-run GPT planning against the existing case workflow (pending steps only).
+// Schedule planning through the same admission path as case changes.
 router.post('/leads/:leadId/workflow/adapt', authMiddleware, async (req: any, res) => {
   try {
     const { leadId } = req.params
@@ -15018,21 +15044,21 @@ router.post('/leads/:leadId/workflow/adapt', authMiddleware, async (req: any, re
     if (auth.error) return res.status(auth.error.status).json({ error: auth.error.message })
     const { lead } = auth
 
-    const result = await adaptExistingCaseWorkflow({ assessmentId: lead.assessmentId })
-    if (result.reason === 'no_workflow') {
-      return res.status(404).json({ error: 'No workflow on this case' })
-    }
-
     const cw = await (prisma as any).caseWorkflow.findUnique({
       where: { assessmentId: lead.assessmentId },
       include: { items: true },
     })
-    res.json({
-      adapted: result.adapted,
-      appliedCount: result.appliedCount,
-      rationale: result.rationale,
-      aiRunId: result.aiRunId,
-      workflow: cw ? await serializeCaseWorkflow(cw) : null,
+    if (!cw) return res.status(404).json({ error: 'No workflow on this case' })
+    const scope = caseAiEventScope(req, auth)
+    if (!scope || cw.lawFirmId !== scope.tenantId) return res.status(403).json({ error: 'Not authorized to adapt this workflow' })
+    const { queued } = await scheduleCaseAiEvent(scope, 'manual', ['workflow_adapt'])
+    res.status(queued ? 202 : 200).json({
+      queued,
+      adapted: false,
+      appliedCount: 0,
+      rationale: null,
+      aiRunId: null,
+      workflow: await serializeCaseWorkflow(cw),
     })
   } catch (error: any) {
     logger.error('Failed to adapt case workflow', { error: error.message })
@@ -16464,6 +16490,7 @@ router.patch('/leads/:leadId/tasks/:id', authMiddleware, async (req: any, res) =
         actor: req.user,
         trigger: 'task_completed',
       })
+      await scheduleCaseAiEvent(caseAiEventScope(req, auth), 'task_completed')
     }
 
     res.json(stageUnlock ? { ...record, stageUnlock } : record)

@@ -4,7 +4,7 @@
  * figures an attorney needs on the go, and links to the web section for the
  * heavier editing.
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ActivityIndicator,
   Alert,
@@ -1680,29 +1680,38 @@ export function WorkflowCard({ leadId }: { leadId: string }) {
             stage.steps.map((step) => {
               const done = step.status === 'done'
               return (
-                <TouchableOpacity
-                  key={step.id}
-                  style={styles.stepRow}
-                  onPress={() => void toggle(step)}
-                  disabled={busyId === step.id || step.readOnly || step.status === 'skipped'}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: done }}
-                  activeOpacity={0.7}
-                >
-                  {busyId === step.id ? (
-                    <ActivityIndicator size="small" color={colors.primary} />
-                  ) : (
-                    <Ionicons name={done ? 'checkmark-circle' : 'ellipse-outline'} size={20} color={done ? colors.success : colors.primary} />
-                  )}
-                  <View style={styles.listItemBody}>
-                    <Text style={[styles.stepTitle, done && styles.stepDone]}>{step.title}</Text>
-                    <Text style={styles.listItemMeta}>
-                      {[stage.name, step.assignedName, step.dueDate ? `Due ${shortDate(step.dueDate)}` : null, step.status === 'skipped' ? 'Skipped' : null]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </Text>
-                  </View>
-                </TouchableOpacity>
+                <Fragment key={step.id}>
+                  <TouchableOpacity
+                    style={styles.stepRow}
+                    onPress={() => void toggle(step)}
+                    disabled={busyId === step.id || step.readOnly || step.status === 'skipped'}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: done }}
+                    activeOpacity={0.7}
+                  >
+                    {busyId === step.id ? (
+                      <ActivityIndicator size="small" color={colors.primary} />
+                    ) : (
+                      <Ionicons name={done ? 'checkmark-circle' : 'ellipse-outline'} size={20} color={done ? colors.success : colors.primary} />
+                    )}
+                    <View style={styles.listItemBody}>
+                      <Text style={[styles.stepTitle, done && styles.stepDone]}>{step.title}</Text>
+                      <Text style={styles.listItemMeta}>
+                        {[stage.name, step.assignedName, step.dueDate ? `Due ${shortDate(step.dueDate)}` : null, step.status === 'skipped' ? 'Skipped' : null]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                  {step.reviewSuggestions?.map((suggestion) => (
+                    <View key={suggestion.id} style={styles.stepRow}>
+                      <View style={styles.listItemBody}>
+                        <Text style={styles.stepTitle}>Optional review: {suggestion.title}</Text>
+                        <Text style={styles.listItemMeta}>{suggestion.description}</Text>
+                      </View>
+                    </View>
+                  ))}
+                </Fragment>
               )
             })
           )}

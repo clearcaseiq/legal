@@ -41,7 +41,7 @@ describe('case coach SOL insights', () => {
     vi.mocked(prisma.caseTask.findMany).mockResolvedValue([] as any)
   })
 
-  it('reports a lapsed deadline as expired rather than counting down past zero', async () => {
+  it('prioritizes attorney review for a passed estimate without asserting expiration', async () => {
     intelMock.mockResolvedValue(intelligence(-412) as any)
 
     const result = await buildCaseCoach('assess-1')
@@ -49,19 +49,23 @@ describe('case coach SOL insights', () => {
 
     expect(sol).toBeDefined()
     expect(sol?.priority).toBe('critical')
-    expect(sol?.why).toContain('ran 412 days ago')
-    expect(sol?.why).not.toContain('-412')
+    expect(sol?.title).toContain('Estimated filing date')
+    expect(sol?.why).toContain('Counsel should verify')
+    expect(sol?.impact).toContain('does not determine whether the claim is timely')
+    expect(JSON.stringify(sol)).not.toMatch(/ran 412 days ago|-412|time-barred/)
     expect(result?.insights.some((i) => i.key === 'sol_urgency')).toBe(false)
   })
 
-  it('still counts down a deadline that has not passed', async () => {
+  it('ranks an upcoming estimated date without stating a conclusive deadline', async () => {
     intelMock.mockResolvedValue(intelligence(45) as any)
 
     const result = await buildCaseCoach('assess-1')
     const sol = result?.insights.find((i) => i.key === 'sol_urgency')
 
     expect(sol).toBeDefined()
-    expect(sol?.why).toContain('leaves 45 days')
+    expect(sol?.why).toContain('estimated filing date')
+    expect(sol?.why).toContain('counsel confirm')
+    expect(JSON.stringify(sol)).not.toMatch(/leaves 45 days|forfeits/)
     expect(result?.insights.some((i) => i.key === 'sol_expired')).toBe(false)
   })
 
