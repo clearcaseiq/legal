@@ -7,6 +7,7 @@ import { useState } from 'react'
 import { useLeadTimeline } from '../hooks/useLeadTimeline'
 import { Phone, MessageSquare, Calendar, Download, ChevronDown, ChevronRight, FileText } from 'lucide-react'
 import { formatCurrency } from '../lib/formatters'
+import { formatCalendarDate } from '../lib/calendarDate'
 import { useHeuristics } from '../contexts/HeuristicsContext'
 import { caseStrengthLabel } from '../lib/heuristics'
 import { CallPlaintiffModal, MessagePlaintiffModal, ScheduleConsultModal } from './CaseCommandModals'
@@ -173,7 +174,7 @@ export default function PostAcceptanceView({
   const activityItems: { time: string; label: string }[] = []
   const incidentDateForTimeline = facts?.incident?.date
   const submittedAt = selectedLead?.submittedAt || selectedLead?.assessment?.createdAt
-  if (incidentDateForTimeline) activityItems.push({ time: formatShortDate(String(incidentDateForTimeline)), label: 'Accident' })
+  if (incidentDateForTimeline) activityItems.push({ time: formatCalendarDate(String(incidentDateForTimeline), { month: 'short', day: 'numeric', year: 'numeric' }, 'en-US') ?? '—', label: 'Accident' })
   if (submittedAt) activityItems.push({ time: formatShortDate(String(submittedAt)), label: 'Intake submitted' })
   if (selectedLead?.status === 'contacted' || selectedLead?.status === 'consulted' || selectedLead?.status === 'retained') {
     activityItems.push({ time: submittedAt ? formatShortDate(String(submittedAt)) : '—', label: 'Case accepted' })
@@ -455,7 +456,7 @@ export default function PostAcceptanceView({
         <h3 className="text-sm font-semibold text-gray-900 mb-3">Treatment Timeline</h3>
         {(() => {
           const incidentDateStr = facts?.incident?.date
-            ? new Date(facts.incident.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+            ? formatCalendarDate(facts.incident.date, { month: 'short', day: 'numeric', year: 'numeric' }, 'en-US')
             : null
           const timelineEntries: { date: string; label: string }[] = []
           if (incidentDateStr) timelineEntries.push({ date: incidentDateStr, label: 'Accident' })
